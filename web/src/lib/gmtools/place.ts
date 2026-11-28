@@ -3,6 +3,7 @@
 import { create } from '@bufbuild/protobuf';
 import {
 	CreateTokenIntentSchema,
+	GridKind,
 	Role,
 	RemoveTokenIntentSchema,
 	Vec2Schema,
@@ -43,14 +44,20 @@ export function parseCell(text: string): CellInput {
 }
 
 export const GRID_UNKNOWN = 'The map grid size is not known yet, so a cell cannot be chosen.';
+export const GRID_NONE = 'This map has no grid, so a cell cannot be chosen.';
+export const GRID_HEX = 'This map has a hex grid. Choosing a cell by column and row works on square grids only.';
 
 /** Why Place is off, or "" when it can be pressed. */
 export function placeBlockedReason(
-	map: Pick<MapTarget, 'sceneId' | 'cellSize'> | null,
+	map: Pick<MapTarget, 'sceneId' | 'cellSize' | 'gridKind'> | null,
 	column: string,
 	row: string
 ): string {
 	if (!map) return 'There is no active map to place on.';
+	// cellCentre is square-grid arithmetic. A hex or missing grid would put the token off its
+	// cell, so those maps are refused rather than guessed at.
+	if (map.gridKind === GridKind.HEX_ROWS || map.gridKind === GridKind.HEX_COLUMNS) return GRID_HEX;
+	if (map.gridKind === GridKind.NONE) return GRID_NONE;
 	if (!(map.cellSize > 0)) return GRID_UNKNOWN;
 	const c = parseCell(column);
 	if (!c.ok) return `Column: ${c.reason}`;
@@ -78,7 +85,8 @@ export function buildCreateTokenKind(
 	map: MapTarget | null,
 	creatureId: string,
 	column: string,
-	row: string
+	row: string,
+	hidden = false
 ): IntentKind | null {
 	if (!map || placeBlockedReason(map, column, row) !== '') return null;
 	const c = parseCell(column);
@@ -91,7 +99,8 @@ export function buildCreateTokenKind(
 			sceneId: map.sceneId,
 			levelId: map.levelId,
 			creatureId,
-			position: create(Vec2Schema, at)
+			position: create(Vec2Schema, at),
+			hidden
 		})
 	};
 }
@@ -101,13 +110,16 @@ export interface RemovableToken {
 	name: string;
 }
 
-/** The tokens of the active scene, by name. */
+export const NO_ACTIVE_MAP = 'There is no active map, so there are no tokens to show.';
+
+/** The tokens of the active scene, by name. With no active scene there are none to list. */
 export function removableTokens(
 	tokens: Readonly<Record<string, Pick<Token, 'tokenId' | 'name' | 'sceneId'>>>,
 	activeSceneId: string
 ): RemovableToken[] {
+	if (activeSceneId === '') return [];
 	return Object.values(tokens)
-		.filter((t) => activeSceneId === '' || t.sceneId === activeSceneId)
+		.filter((t) => t.sceneId === activeSceneId)
 		.map((t) => ({ tokenId: t.tokenId, name: t.name.trim() || 'Unknown' }))
 		.sort((a, b) => a.name.localeCompare(b.name) || a.tokenId.localeCompare(b.tokenId));
 }

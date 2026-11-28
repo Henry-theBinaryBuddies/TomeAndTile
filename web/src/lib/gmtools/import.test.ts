@@ -1,7 +1,13 @@
 import { create, toBinary } from '@bufbuild/protobuf';
 import { describe, expect, it, vi } from 'vitest';
 import { CreatureSchema, ImportResultSchema, WarningSchema } from '@tomeandtile/contracts';
-import { MAX_IMPORT_BYTES, checkImportFile, importCreature, importFailureText } from './import';
+import {
+	IMPORT_TIMEOUT_MS,
+	MAX_IMPORT_BYTES,
+	checkImportFile,
+	importCreature,
+	importFailureText
+} from './import';
 
 const file = (text = '{}', name = 'goblin.json') =>
 	new File([text], name, { type: 'application/json' });
@@ -99,7 +105,8 @@ describe('importCreature', () => {
 			[503, 'busy']
 		] as const) {
 			const out = await importCreature(options({ fetch: fail(status, { code, message: 'x' }) }));
-			expect(out).toEqual({ ok: false, reason: code });
+			// Only bad_creature carries the server's message: it names the field to fix.
+			expect(out).toEqual(code === 'bad_creature' ? { ok: false, reason: code, detail: 'x' } : { ok: false, reason: code });
 		}
 	});
 
@@ -118,16 +125,128 @@ describe('importCreature', () => {
 
 describe('importFailureText', () => {
 	it('has plain words for every code the server sends', () => {
-		for (const code of ['empty_file', 'file_too_large', 'wrong_type', 'bad_creature', 'format_not_supported_yet', 'too_many_creatures', 'bad_body', 'unauthorized', 'not_permitted', 'unknown_campaign', 'upload_timeout', 'busy', 'method_not_allowed', 'network', 'bad_response']) {
+		for (const code of ['empty_file', 'file_too_large', 'wrong_type', 'bad_creature', 'format_not_supported_yet', 'too_many_creatures', 'bad_body', 'unauthorized', 'not_permitted', 'unknown_campaign', 'upload_timeout', 'busy', 'method_not_allowed', 'no_active_map', 'network', 'bad_response']) {
 			const text = importFailureText(code);
 			expect(text, code).not.toContain('_');
 			expect(text, code).not.toMatch(/failed\. Try again\.$/);
 		}
 	});
 
+	it('tells the GM to open a map when there is no active map to import into', () => {
+		expect(importFailureText('no_active_map')).toMatch(/Open a map first/);
+		expect(importFailureText('no_active_map')).not.toMatch(/Reload/);
+	});
+
 	it('has a fallback for an unknown code and for an unknown status', () => {
 		expect(importFailureText('weird_code')).toBe('The import failed. Try again.');
 		expect(importFailureText('http_418')).toMatch(/could not use that file/);
 		expect(importFailureText('http_500')).toMatch(/problem/);
+	});
+});
+
+describe('bad_creature names the field', () => {
+	const bad = (message: unknown) => fail(400, { code: 'bad_creature', message });
+
+	it('keeps the server message as detail, as text, cut to a safe length', async () => {
+		const out = await importCreature(options({ fetch: bad('armor_class must be 0 to 40, got 99') }));
+		expect(out).toEqual({ ok: false, reason: 'bad_creature', detail: 'armor_class must be 0 to 40, got 99' });
+		const long = await importCreature(options({ fetch: bad('x'.repeat(1000)) }));
+		expect(!long.ok && long.detail?.length).toBe(300);
+	});
+
+	it('has no detail when the message is missing, empty or not text', async () => {
+		for (const message of [undefined, '', '   ', 42]) {
+			expect(await importCreature(options({ fetch: bad(message) }))).toEqual({ ok: false, reason: 'bad_creature' });
+		}
+	});
+
+	it('does not keep the message of any other code', async () => {
+		expect(await importCreature(options({ fetch: fail(403, { code: 'not_permitted', message: 'secret words' }) }))).toEqual({
+			ok: false,
+			reason: 'not_permitted'
+		});
+	});
+
+	it('puts the field in the words shown, and falls back to the generic text without it', () => {
+		expect(importFailureText('bad_creature', 'armor_class must be 0 to 40')).toBe(
+			'The server could not use that file as a creature: armor_class must be 0 to 40'
+		);
+		expect(importFailureText('bad_creature')).toMatch(/Check that it is a creature export/);
+		// The server's message is never shown for another code.
+		expect(importFailureText('busy', 'secret words')).not.toContain('secret');
+	});
+});
+
+describe('stopping a send', () => {
+	// A fetch that never answers until it is aborted, as a stalled upload would.
+	const stalled = () =>
+		vi.fn(
+			(_url: string, init?: RequestInit) =>
+				new Promise<Response>((_resolve, reject) => {
+					init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+				})
+		) as unknown as typeof fetch;
+
+	it('has a time limit well under the server\'s own 120 seconds', () => {
+		expect(IMPORT_TIMEOUT_MS).toBeLessThan(120_000);
+	});
+
+	it('stops a send that takes too long and says so', async () => {
+		const out = await importCreature(options({ fetch: stalled(), timeoutMs: 20 }));
+		expect(out).toEqual({ ok: false, reason: 'upload_timeout' });
+	});
+
+	it('stops when the caller aborts, and says cancelled, not network', async () => {
+		const controller = new AbortController();
+		const pending = importCreature(options({ fetch: stalled(), signal: controller.signal }));
+		controller.abort();
+		expect(await pending).toEqual({ ok: false, reason: 'cancelled' });
+	});
+
+	it('does not send at all when the caller had already aborted', async () => {
+		const controller = new AbortController();
+		controller.abort();
+		const f = stalled();
+		const out = await importCreature(options({ fetch: f, signal: controller.signal }));
+		expect(out).toEqual({ ok: false, reason: 'cancelled' });
+		expect(f).not.toHaveBeenCalled();
+	});
+
+	it('has words for cancelled and clears its timer when the answer comes in time', async () => {
+		expect(importFailureText('cancelled')).toBe('The import was cancelled.');
+		const out = await importCreature(options({ fetch: ok(reply()), timeoutMs: 20 }));
+		expect(out.ok).toBe(true);
+		await new Promise((r) => setTimeout(r, 40));
+	});
+});
+
+describe('the Adventurer\'s Anvil fixtures', () => {
+	// The five exports kept unchanged in contracts/fixtures/anvil, read as the raw bytes the
+	// browser would send.
+	const raw = import.meta.glob('../../../../contracts/fixtures/anvil/*.json', {
+		query: '?raw',
+		import: 'default',
+		eager: true
+	}) as Record<string, string>;
+	const files = Object.entries(raw).map(([path, text]) => ({ name: path.split('/').pop()!, text }));
+
+	it('finds all five', () => {
+		expect(files).toHaveLength(5);
+	});
+
+	it('may be sent: not empty, under 1 MiB, and named .json', () => {
+		for (const f of files) {
+			expect(checkImportFile({ size: new Blob([f.text]).size, name: f.name }), f.name).toBeNull();
+		}
+	});
+
+	it('are posted unchanged, byte for byte', async () => {
+		for (const f of files) {
+			const sent = ok(reply({ creature: create(CreatureSchema, { creatureId: 'c1', name: f.name }) }));
+			const out = await importCreature(options({ fetch: sent, file: file(f.text, f.name) }));
+			expect(out.ok, f.name).toBe(true);
+			const init = (sent as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1] as RequestInit;
+			expect(await (init.body as Blob).text(), f.name).toBe(f.text);
+		}
 	});
 });

@@ -13,6 +13,9 @@ export const MAX_IMPORT_BYTES = 1024 * 1024;
 /** Longest note shown. The server's notes are short; this only guards the page. */
 const MAX_NOTE_CHARS = 300;
 
+/** How long a send may take before it is stopped. The server stops reading a body after 120 s. */
+export const IMPORT_TIMEOUT_MS = 60_000;
+
 /** The server's own `code`, or one of `wrong_type`, `network`, `bad_response`, `http_<status>`. */
 export type ImportFailure = string;
 
@@ -24,7 +27,17 @@ export interface ImportDone {
 	/** What the importer could not map. Plain text, never HTML. */
 	notes: string[];
 }
-export type ImportOutcome = ImportDone | { ok: false; reason: ImportFailure };
+export interface ImportFailed {
+	ok: false;
+	reason: ImportFailure;
+	/**
+	 * For `bad_creature` only: the server's message, which names the field that was wrong. Plain
+	 * text, cut short. The server's words are shown for this one code because it is the only way
+	 * the GM can tell which field to fix.
+	 */
+	detail?: string;
+}
+export type ImportOutcome = ImportDone | ImportFailed;
 
 /** The parts of a `File` the helper uses, so tests need no real file. */
 export interface ImportFile {
@@ -40,7 +53,10 @@ export interface ImportOptions {
 	file: ImportFile & Blob;
 	/** Defaults to the browser's `fetch`. */
 	fetch?: typeof fetch;
+	/** Aborting this stops the send; the answer is `cancelled`. */
 	signal?: AbortSignal;
+	/** Defaults to `IMPORT_TIMEOUT_MS`. */
+	timeoutMs?: number;
 }
 
 /** Why a file cannot be sent at all, or null if it may be tried. The server checks again. */
@@ -65,15 +81,23 @@ const MESSAGES: Record<string, string> = {
 	not_permitted: 'Only the GM can import creatures.',
 	unknown_campaign: 'The server does not know this campaign. Reload the page and try again.',
 	upload_timeout: 'The upload took too long and was stopped. Check your connection and try again.',
+	cancelled: 'The import was cancelled.',
 	busy: 'The server is busy with other imports. Try again in a moment.',
 	method_not_allowed: 'The page and the server do not agree on how to import. Reload the page and try again.',
 	// Not from the server.
+	no_active_map: 'There is no active map to import into. Open a map first, then try again.',
 	network: 'Could not reach the server. Check your connection and try again.',
 	bad_response: 'The server answered, but not in a way this page understands. Try again.'
 };
 
-/** Plain-language text for a failure. The server's own words are never shown. */
-export function importFailureText(reason: ImportFailure): string {
+/**
+ * Plain-language text for a failure. The server's own words are shown for one code only,
+ * `bad_creature`, so the GM can see which field to fix.
+ */
+export function importFailureText(reason: ImportFailure, detail?: string): string {
+	if (reason === 'bad_creature' && detail) {
+		return `The server could not use that file as a creature: ${detail}`;
+	}
 	const known = MESSAGES[reason];
 	if (known) return known;
 	const status = /^http_(\d{3})$/.exec(reason)?.[1];
@@ -86,15 +110,21 @@ export function importFailureText(reason: ImportFailure): string {
 	return 'The import failed. Try again.';
 }
 
-async function failureOf(response: Response): Promise<ImportFailure> {
+async function failureOf(response: Response): Promise<ImportFailed> {
 	try {
 		const body: unknown = await response.json();
-		const code = (body as { code?: unknown } | null)?.code;
-		if (typeof code === 'string' && /^[a-z_]{1,40}$/.test(code)) return code;
+		const { code, message } = (body ?? {}) as { code?: unknown; message?: unknown };
+		if (typeof code === 'string' && /^[a-z_]{1,40}$/.test(code)) {
+			const detail =
+				code === 'bad_creature' && typeof message === 'string'
+					? message.trim().slice(0, MAX_NOTE_CHARS)
+					: '';
+			return detail ? { ok: false, reason: code, detail } : { ok: false, reason: code };
+		}
 	} catch {
 		// Not JSON (a proxy's error page, say): fall through to the status.
 	}
-	return `http_${response.status}`;
+	return { ok: false, reason: `http_${response.status}` };
 }
 
 export async function importCreature(options: ImportOptions): Promise<ImportOutcome> {
@@ -103,31 +133,53 @@ export async function importCreature(options: ImportOptions): Promise<ImportOutc
 
 	const doFetch = options.fetch ?? globalThis.fetch.bind(globalThis);
 	const url = `${options.baseUrl}/campaigns/${encodeURIComponent(options.campaignId)}/imports`;
-	let response: Response;
-	try {
-		response = await doFetch(url, {
-			method: 'POST',
-			headers: { Authorization: `Bearer ${options.token}`, 'Content-Type': 'application/json' },
-			body: options.file,
-			signal: options.signal
-		});
-	} catch {
-		return { ok: false, reason: 'network' };
-	}
-	if (!response.ok) return { ok: false, reason: await failureOf(response) };
+	// One controller for both ways of stopping: the caller's signal and the time limit.
+	const controller = new AbortController();
+	let timedOut = false;
+	const timer = setTimeout(() => {
+		timedOut = true;
+		controller.abort();
+	}, options.timeoutMs ?? IMPORT_TIMEOUT_MS);
+	const stop = () => controller.abort();
+	if (options.signal?.aborted) stop();
+	else options.signal?.addEventListener('abort', stop, { once: true });
 
 	try {
-		const result = fromBinary(ImportResultSchema, new Uint8Array(await response.arrayBuffer()));
-		if (!result.creature) return { ok: false, reason: 'bad_response' };
-		return {
-			ok: true,
-			name: result.creature.name.trim() || 'Unknown',
-			replaced: result.replaced,
-			notes: result.notes
-				.map((n) => (n.message.trim() || n.code).slice(0, MAX_NOTE_CHARS))
-				.filter((t) => t !== '')
-		};
-	} catch {
-		return { ok: false, reason: 'bad_response' };
+		// Already stopped: nothing is sent.
+		if (controller.signal.aborted) return { ok: false, reason: 'cancelled' };
+		let response: Response;
+		try {
+			response = await doFetch(url, {
+				method: 'POST',
+				headers: { Authorization: `Bearer ${options.token}`, 'Content-Type': 'application/json' },
+				body: options.file,
+				signal: controller.signal
+			});
+		} catch {
+			if (timedOut) return { ok: false, reason: 'upload_timeout' };
+			if (controller.signal.aborted) return { ok: false, reason: 'cancelled' };
+			return { ok: false, reason: 'network' };
+		}
+		if (!response.ok) return await failureOf(response);
+
+		try {
+			const result = fromBinary(ImportResultSchema, new Uint8Array(await response.arrayBuffer()));
+			if (!result.creature) return { ok: false, reason: 'bad_response' };
+			return {
+				ok: true,
+				name: result.creature.name.trim() || 'Unknown',
+				replaced: result.replaced,
+				notes: result.notes
+					.map((n) => (n.message.trim() || n.code).slice(0, MAX_NOTE_CHARS))
+					.filter((t) => t !== '')
+			};
+		} catch {
+			if (timedOut) return { ok: false, reason: 'upload_timeout' };
+			if (controller.signal.aborted) return { ok: false, reason: 'cancelled' };
+			return { ok: false, reason: 'bad_response' };
+		}
+	} finally {
+		clearTimeout(timer);
+		options.signal?.removeEventListener('abort', stop);
 	}
 }

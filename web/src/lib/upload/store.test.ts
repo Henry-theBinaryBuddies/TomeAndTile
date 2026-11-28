@@ -1,6 +1,6 @@
 import { create } from '@bufbuild/protobuf';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AssetRefSchema, IntentRejectedSchema } from '@tomeandtile/contracts';
+import { AssetRefSchema, GridKind, IntentRejectedSchema } from '@tomeandtile/contracts';
 import type { MapTarget } from '../net';
 import type { SetMapImageResult } from './flow';
 import {
@@ -18,7 +18,8 @@ const target = (backgroundAssetId = ''): MapTarget => ({
 	levelId: 'level',
 	backgroundAssetId,
 	cellSize: 0,
-	gridOffset: { x: 0, y: 0 }
+	gridOffset: { x: 0, y: 0 },
+	gridKind: GridKind.SQUARE
 });
 
 const options = (): StartOptions => ({

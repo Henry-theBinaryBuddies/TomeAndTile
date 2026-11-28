@@ -1,11 +1,22 @@
 import { create } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
-import { Role, CreatureSchema, CreateTokenIntentSchema, RemoveTokenIntentSchema, TokenSchema, Vec2Schema } from '@tomeandtile/contracts';
+import {
+	CreatureSchema,
+	CreateTokenIntentSchema,
+	GridKind,
+	RemoveTokenIntentSchema,
+	Role,
+	TokenSchema,
+	Vec2Schema
+} from '@tomeandtile/contracts';
 import type { MapTarget } from '../net';
 import {
 	buildCreateTokenKind,
 	buildRemoveTokenKind,
 	canUseGmTools,
+	GRID_HEX,
+	GRID_NONE,
+	NO_ACTIVE_MAP,
 	cellCentre,
 	creatureEntries,
 	parseCell,
@@ -20,7 +31,8 @@ const map: MapTarget = {
 	levelId: 'l1',
 	backgroundAssetId: '',
 	cellSize: 70,
-	gridOffset: { x: 10, y: 20 }
+	gridOffset: { x: 10, y: 20 },
+	gridKind: GridKind.SQUARE
 };
 const creature = (creatureId: string, name: string, summary = '') =>
 	create(CreatureSchema, { creatureId, name, summary });
@@ -75,6 +87,28 @@ describe('placing a creature', () => {
 		);
 	});
 
+	it('sends the token hidden only when the GM asked for that', () => {
+		const visible = buildCreateTokenKind(map, 'g', '0', '0');
+		const ambush = buildCreateTokenKind(map, 'g', '0', '0', true);
+		expect(visible?.case === 'createToken' && visible.value.hidden).toBe(false);
+		expect(ambush?.case === 'createToken' && ambush.value.hidden).toBe(true);
+	});
+
+	it('is refused on a hex or gridless map, where square-cell arithmetic would be wrong', () => {
+		for (const kind of [GridKind.HEX_ROWS, GridKind.HEX_COLUMNS]) {
+			expect(placeBlockedReason({ ...map, gridKind: kind }, '0', '0')).toBe(GRID_HEX);
+			expect(buildCreateTokenKind({ ...map, gridKind: kind }, 'g', '0', '0')).toBeNull();
+		}
+		expect(placeBlockedReason({ ...map, gridKind: GridKind.NONE }, '0', '0')).toBe(GRID_NONE);
+		expect(buildCreateTokenKind({ ...map, gridKind: GridKind.NONE }, 'g', '0', '0')).toBeNull();
+	});
+
+	it('reads an unspecified grid kind as square', () => {
+		const loose = { ...map, gridKind: GridKind.UNSPECIFIED };
+		expect(placeBlockedReason(loose, '0', '0')).toBe('');
+		expect(buildCreateTokenKind(loose, 'g', '1', '1')).not.toBeNull();
+	});
+
 	it('sends nothing, and says why, without a map, a grid or a good cell', () => {
 		expect(placeBlockedReason(null, '0', '0')).toMatch(/no active map/);
 		expect(placeBlockedReason({ ...map, cellSize: 0 }, '0', '0')).toMatch(/grid size is not known/);
@@ -97,6 +131,11 @@ describe('removing a token', () => {
 
 	it('lists the active scene tokens by name', () => {
 		expect(removableTokens(tokens, 's1').map((t) => t.name)).toEqual(['Amy', 'Unknown', 'Zed']);
+	});
+
+	it('lists nothing when there is no active map, instead of every token of every map', () => {
+		expect(removableTokens(tokens, '')).toEqual([]);
+		expect(NO_ACTIVE_MAP).toMatch(/no active map/);
 	});
 
 	it('names the token in the question and sends RemoveTokenIntent with its id', () => {

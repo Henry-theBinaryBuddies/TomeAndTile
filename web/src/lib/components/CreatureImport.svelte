@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { getGameClient, getUploadSession } from '../net';
 	import { httpBaseFromSocketUrl } from '../upload';
 	import { importCreature, importFailureText, type ImportOutcome } from '../gmtools';
@@ -10,6 +11,9 @@
 	let picker = $state<HTMLInputElement>();
 	let pending = $state(false);
 	let outcome = $state<ImportOutcome | null>(null);
+	// Lets the GM stop a send that is taking too long. The helper also stops it on its own timer.
+	let controller: AbortController | null = null;
+	onDestroy(() => controller?.abort());
 
 	async function onPick(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
@@ -18,18 +22,23 @@
 		const campaignId = $gameState.mapTarget?.campaignId ?? '';
 		if (!file || pending) return;
 		if (campaignId === '') {
-			outcome = { ok: false, reason: 'unknown_campaign' };
+			outcome = { ok: false, reason: 'no_active_map' };
 			return;
 		}
 		pending = true;
 		outcome = null;
 		const session = getUploadSession();
-		outcome = await importCreature({
+		controller = new AbortController();
+		const mine = controller;
+		const result = await importCreature({
 			baseUrl: httpBaseFromSocketUrl(session.socketUrl),
 			campaignId,
 			token: session.token,
-			file
+			file,
+			signal: mine.signal
 		});
+		if (controller === mine) controller = null;
+		outcome = result;
 		pending = false;
 	}
 </script>
@@ -46,6 +55,9 @@
 		disabled={pending}
 	/>
 	<button type="button" disabled={pending} onclick={() => picker?.click()}>Choose a creature file</button>
+	{#if pending}
+		<button type="button" onclick={() => controller?.abort()}>Cancel</button>
+	{/if}
 	<p class="note" role="status" aria-live="polite">
 		{#if pending}Sending the file to the server…{/if}
 		{#if outcome?.ok}
@@ -59,7 +71,7 @@
 		</ul>
 	{/if}
 	{#if outcome && !outcome.ok}
-		<p class="error" role="alert">{importFailureText(outcome.reason)}</p>
+		<p class="error" role="alert">{importFailureText(outcome.reason, outcome.detail)}</p>
 	{/if}
 </section>
 

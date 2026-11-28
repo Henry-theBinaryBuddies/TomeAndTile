@@ -15,25 +15,25 @@
 	let filter = $state('');
 	let column = $state('0');
 	let row = $state('0');
-	let sentIds = $state<string[]>([]);
+	// Only the last thing sent from here: an old refusal goes away with the next try.
+	let sentId = $state<string | null>(null);
+	let hidden = $state(false);
 	let note = $state('');
 
 	const entries = $derived(creatureEntries($gameState.creatures, filter));
 	const blocked = $derived(placeBlockedReason($gameState.mapTarget, column, row));
 	const rejection = $derived(
-		$lastRejection && sentIds.includes($lastRejection.clientIntentId)
+		$lastRejection && sentId !== null && $lastRejection.clientIntentId === sentId
 			? rejectionText($lastRejection.code)
 			: ''
 	);
 
 	function place(creatureId: string) {
-		const kind = buildCreateTokenKind($gameState.mapTarget, creatureId, column, row);
+		const kind = buildCreateTokenKind($gameState.mapTarget, creatureId, column, row, hidden);
 		if (!kind) return;
-		const id = client.send(kind);
-		if (id) {
-			sentIds = [...sentIds, id];
-			note = 'Sent to the server.';
-		} else note = 'Not connected. Nothing was sent.';
+		client.clearRejection();
+		sentId = client.send(kind);
+		note = sentId ? 'Sent to the server.' : 'Not connected. Nothing was sent.';
 	}
 </script>
 
@@ -43,6 +43,10 @@
 		<label>Column <input class="num" inputmode="numeric" autocomplete="off" bind:value={column} /></label>
 		<label>Row <input class="num" inputmode="numeric" autocomplete="off" bind:value={row} /></label>
 	</div>
+	<label class="hide">
+		<input type="checkbox" bind:checked={hidden} />
+		Hidden from players (an ambush)
+	</label>
 	<p class="note" id="place-reason">{blocked}</p>
 	<label class="filter">
 		Filter by name
@@ -88,6 +92,11 @@
 		flex-wrap: wrap;
 	}
 	label {
+		display: flex;
+		gap: 0.4rem;
+		align-items: center;
+	}
+	.hide {
 		display: flex;
 		gap: 0.4rem;
 		align-items: center;

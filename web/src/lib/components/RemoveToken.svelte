@@ -3,6 +3,7 @@
 	import { getGameClient } from '../net';
 	import { rejectionText } from '../chat';
 	import {
+		NO_ACTIVE_MAP,
 		buildRemoveTokenKind,
 		removableTokens,
 		removeQuestion,
@@ -16,10 +17,11 @@
 
 	const tokens = $derived(removableTokens($gameState.tokens, $gameState.activeSceneId));
 	let asking = $state<RemovableToken | null>(null);
-	let sentIds = $state<string[]>([]);
+	// Only the last thing sent from here: an old refusal goes away with the next try.
+	let sentId = $state<string | null>(null);
 	let note = $state('');
 	const rejection = $derived(
-		$lastRejection && sentIds.includes($lastRejection.clientIntentId)
+		$lastRejection && sentId !== null && $lastRejection.clientIntentId === sentId
 			? rejectionText($lastRejection.code)
 			: ''
 	);
@@ -38,11 +40,9 @@
 	}
 
 	function remove(token: RemovableToken) {
-		const id = client.send(buildRemoveTokenKind(token.tokenId));
-		if (id) {
-			sentIds = [...sentIds, id];
-			note = 'Sent to the server.';
-		} else note = 'Not connected. Nothing was sent.';
+		client.clearRejection();
+		sentId = client.send(buildRemoveTokenKind(token.tokenId));
+		note = sentId ? 'Sent to the server.' : 'Not connected. Nothing was sent.';
 		asking = null;
 	}
 
@@ -57,7 +57,9 @@
 
 <section class="remove" aria-labelledby="remove-title">
 	<h3 id="remove-title">Tokens on this map</h3>
-	{#if tokens.length === 0}
+	{#if $gameState.activeSceneId === ''}
+		<p class="note">{NO_ACTIVE_MAP}</p>
+	{:else if tokens.length === 0}
 		<p class="note">There are no tokens on this map.</p>
 	{:else}
 		<ul aria-label="Tokens on this map">
