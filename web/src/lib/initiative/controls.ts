@@ -9,6 +9,7 @@ import {
 	SetInitiativeIntentSchema,
 	StartEncounterIntentSchema,
 	type Combatant,
+	type Encounter,
 	type Token
 } from '@tomeandtile/contracts';
 import type { IntentKind } from '../net';
@@ -20,11 +21,13 @@ export interface StartChoice {
 	name: string;
 	/** True for a token with a character or monster behind it; false for props. */
 	isCreature: boolean;
+	/** The token is hidden on the map (the server sends it to the GM only). */
+	hidden: boolean;
 }
 
 /** The tokens of the active scene, by name, for the "who is in the fight" checklist. */
 export function startChoices(
-	tokens: Readonly<Record<string, Pick<Token, 'tokenId' | 'name' | 'sceneId' | 'creatureId'>>>,
+	tokens: Readonly<Record<string, Pick<Token, 'tokenId' | 'name' | 'sceneId' | 'creatureId' | 'hidden'>>>,
 	activeSceneId: string
 ): StartChoice[] {
 	return Object.values(tokens)
@@ -32,7 +35,8 @@ export function startChoices(
 		.map((t) => ({
 			tokenId: t.tokenId,
 			name: t.name.trim() || 'Unknown',
-			isCreature: t.creatureId !== ''
+			isCreature: t.creatureId !== '',
+			hidden: t.hidden
 		}))
 		.sort((a, b) => a.name.localeCompare(b.name) || a.tokenId.localeCompare(b.tokenId));
 }
@@ -40,6 +44,14 @@ export function startChoices(
 /** Ids to tick for "Select all creatures". */
 export function creatureIds(choices: readonly StartChoice[]): string[] {
 	return choices.filter((c) => c.isCreature).map((c) => c.tokenId);
+}
+
+/**
+ * Names of ticked tokens that are hidden on the map. Only a heads-up: the turn order is shared
+ * with the table, so the GM should know a hidden token is going into it. Nothing is blocked.
+ */
+export function hiddenTicked(choices: readonly StartChoice[], ticked: readonly string[]): string[] {
+	return choices.filter((c) => c.hidden && ticked.includes(c.tokenId)).map((c) => c.name);
 }
 
 export const NOTHING_TICKED = 'Tick at least one token to start.';
@@ -75,6 +87,29 @@ export function canEndTurn(
 ): boolean {
 	if (role === Role.GM) return true;
 	return userId !== '' && !!currentToken && currentToken.controllerUserIds.includes(userId);
+}
+
+/** Where the encounter is: the same turn in the same round has the same key. */
+export function turnKey(e: Pick<Encounter, 'encounterId' | 'round' | 'turnIndex'>): string {
+	return `${e.encounterId}:${e.round}:${e.turnIndex}`;
+}
+
+/** An End turn sent from this bar. `turn` is the turn it was sent on. */
+export interface PendingEndTurn {
+	intentId: string;
+	turn: string;
+}
+
+/**
+ * End turn stays off after it was sent, until the server moves the turn on or refuses it.
+ * Without this a double-click sends two End turns and skips a combatant.
+ */
+export function endTurnLocked(
+	pending: PendingEndTurn | null,
+	nowTurn: string,
+	rejectedIntentId: string | null
+): boolean {
+	return pending !== null && pending.turn === nowTurn && rejectedIntentId !== pending.intentId;
 }
 
 export function canControlEncounter(role: Role): boolean {

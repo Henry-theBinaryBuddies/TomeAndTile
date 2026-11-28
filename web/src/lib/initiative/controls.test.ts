@@ -4,6 +4,7 @@ import {
 	CombatantSchema,
 	EndEncounterIntentSchema,
 	EndTurnIntentSchema,
+	EncounterSchema,
 	Role,
 	SetInitiativeIntentSchema,
 	StartEncounterIntentSchema,
@@ -19,10 +20,13 @@ import {
 	canEndTurn,
 	canMove,
 	creatureIds,
+	endTurnLocked,
+	hiddenTicked,
 	moveChanges,
 	parseInitiative,
 	startBlockedReason,
-	startChoices
+	startChoices,
+	turnKey
 } from './controls';
 
 const token = (tokenId: string, name: string, over: Parameters<typeof create<typeof TokenSchema>>[1] = {}) =>
@@ -154,5 +158,67 @@ describe('moving among equal initiatives', () => {
 		const twice = [comb('a', 10, 0), comb('b', 10, 1), comb('a', 10, 2)];
 		expect(canMove(twice, 1, 'up')).toBe(false);
 		expect(moveChanges(twice, 1, 'down')).toEqual([]);
+	});
+});
+
+describe('a hidden token ticked at Start', () => {
+	const withHidden = startChoices(
+		{
+			a: token('a', 'Aria'),
+			ambush: token('ambush', 'Ambusher', { hidden: true }),
+			spy: token('spy', 'Spy', { hidden: true })
+		},
+		's1'
+	);
+
+	it('marks which tokens are hidden', () => {
+		expect(withHidden.map((c) => [c.name, c.hidden])).toEqual([
+			['Ambusher', true],
+			['Aria', false],
+			['Spy', true]
+		]);
+	});
+
+	it('is named only when it is ticked', () => {
+		expect(hiddenTicked(withHidden, [])).toEqual([]);
+		expect(hiddenTicked(withHidden, ['a'])).toEqual([]);
+		expect(hiddenTicked(withHidden, ['a', 'spy', 'ambush'])).toEqual(['Ambusher', 'Spy']);
+	});
+
+	it('does not stop Start: it is a heads-up', () => {
+		expect(buildStartKind('s1', withHidden, ['ambush'])).not.toBeNull();
+		expect(startBlockedReason(['ambush'], 's1')).toBe('');
+	});
+});
+
+describe('End turn after it was sent', () => {
+	const at = (round: number, turnIndex: number) =>
+		turnKey(create(EncounterSchema, { encounterId: 'enc-1', round, turnIndex }));
+
+	it('has a key per turn and round', () => {
+		expect(at(1, 0)).not.toBe(at(1, 1));
+		expect(at(1, 0)).not.toBe(at(2, 0));
+		expect(at(2, 3)).toBe(at(2, 3));
+	});
+
+	it('is open before anything was sent', () => {
+		expect(endTurnLocked(null, at(1, 0), null)).toBe(false);
+	});
+
+	it('is off while the turn is still the one it was sent on, so a double-click sends once', () => {
+		const pending = { intentId: 'i-1', turn: at(1, 0) };
+		expect(endTurnLocked(pending, at(1, 0), null)).toBe(true);
+	});
+
+	it('opens again when the server moves the turn on', () => {
+		const pending = { intentId: 'i-1', turn: at(1, 0) };
+		expect(endTurnLocked(pending, at(1, 1), null)).toBe(false);
+		expect(endTurnLocked(pending, at(2, 0), null)).toBe(false);
+	});
+
+	it('opens again when the server refuses that intent, not another one', () => {
+		const pending = { intentId: 'i-1', turn: at(1, 0) };
+		expect(endTurnLocked(pending, at(1, 0), 'i-1')).toBe(false);
+		expect(endTurnLocked(pending, at(1, 0), 'i-9')).toBe(true);
 	});
 });

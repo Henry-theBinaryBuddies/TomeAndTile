@@ -4,6 +4,7 @@
 	import {
 		buildStartKind,
 		creatureIds,
+		hiddenTicked,
 		startBlockedReason,
 		startChoices
 	} from '../initiative';
@@ -18,6 +19,8 @@
 	// A token that left the map cannot stay ticked.
 	const live = $derived(ticked.filter((id) => choices.some((c) => c.tokenId === id)));
 	const blocked = $derived(startBlockedReason(live, $gameState.activeSceneId));
+	// A heads-up only: it blocks nothing.
+	const hiddenNames = $derived(hiddenTicked(choices, live));
 	let sentId = $state<string | null>(null);
 	let note = $state('');
 
@@ -63,7 +66,7 @@
 								checked={live.includes(choice.tokenId)}
 								onchange={() => toggle(choice.tokenId)}
 							/>
-							<span>{choice.name}</span>
+							<span>{choice.name}{choice.hidden ? ' (hidden on the map)' : ''}</span>
 						</label>
 					</li>
 				{/each}
@@ -72,6 +75,12 @@
 	</fieldset>
 	<button type="submit" disabled={blocked !== ''} aria-describedby="start-reason">Start encounter</button>
 	<p id="start-reason" class="note">{blocked}</p>
+	{#if hiddenNames.length > 0}
+		<p class="note" role="status">
+			Hidden on the map and ticked: {hiddenNames.join(', ')}. The turn order is shown to
+			everyone, so check they should be in this fight.
+		</p>
+	{/if}
 	<p class="note" role="status" aria-live="polite">
 		{sentId && !rejection ? 'Sent to the server.' : note}
 	</p>

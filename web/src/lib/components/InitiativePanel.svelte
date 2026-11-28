@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
 	import { getGameClient, type IntentKind } from '../net';
 	import { rejectionText } from '../chat';
 	import { canEditConditions, conditionLabel, conditionList, roundOf, shortList } from '../conditions';
@@ -14,11 +14,15 @@
 		canEndTurn,
 		canMove,
 		currentEncounter,
+		endTurnLocked,
 		initiativeView,
 		moveChanges,
 		parseInitiative,
+		rowKeys,
 		turnAnnouncement,
-		type MoveDirection
+		turnKey,
+		type MoveDirection,
+		type PendingEndTurn
 	} from '../initiative';
 
 	const client = getGameClient();
@@ -26,6 +30,8 @@
 
 	const encounter = $derived(currentEncounter($panelState.encounters, $panelState.activeSceneId));
 	const view = $derived(encounter ? initiativeView(encounter, $panelState.tokens) : null);
+	// One key per row that stays with its combatant when the order changes.
+	const keys = $derived(view ? rowKeys(view.rows) : []);
 	const isGm = $derived(canEditConditions($panelState.role));
 	const gmEncounter = $derived(canControlEncounter($panelState.role));
 	const currentToken = $derived(
@@ -45,35 +51,102 @@
 			? rejectionText($lastRejection.code)
 			: ''
 	);
-	function send(kind: IntentKind) {
+	function send(kind: IntentKind): string | null {
 		note = '';
+		// An old refusal must not stay on screen once the GM tries something else.
+		client.clearRejection();
 		const id = client.send(kind);
 		if (id) sentIds = [...sentIds, id];
 		else note = 'Not connected. Nothing was sent.';
+		return id;
+	}
+
+	// End turn is off between the click and the server's answer (a new turn, or a refusal).
+	let pendingEndTurn = $state<PendingEndTurn | null>(null);
+	const endTurnOff = $derived(
+		encounter
+			? endTurnLocked(
+					pendingEndTurn,
+					turnKey(encounter),
+					$lastRejection && pendingEndTurn?.intentId === $lastRejection.clientIntentId
+						? $lastRejection.clientIntentId
+						: null
+				)
+			: false
+	);
+	function endTurn() {
+		if (!encounter || endTurnOff) return;
+		const id = send(buildEndTurnKind(encounter.encounterId));
+		pendingEndTurn = id ? { intentId: id, turn: turnKey(encounter) } : null;
 	}
 
 	let confirmingEnd = $state(false);
-	let editingOrder = $state(false);
-	// Draft initiative text per row, shown only while the order is being edited.
-	let drafts = $state<Record<number, string>>({});
-	function draftFor(index: number, initiative: number): string {
-		return drafts[index] ?? String(initiative);
+	let keepButton = $state<HTMLButtonElement>();
+	let endButton = $state<HTMLButtonElement>();
+	async function askEnd() {
+		confirmingEnd = true;
+		await tick();
+		keepButton?.focus();
 	}
-	function setInitiative(index: number, tokenId: string, order: number) {
+	async function cancelEnd() {
+		confirmingEnd = false;
+		await tick();
+		endButton?.focus();
+	}
+
+	let editingOrder = $state(false);
+	// Draft initiative text per row (by row key, so it stays with its combatant), shown only while
+	// the order is being edited. Closing the editing mode drops every unsent draft.
+	let drafts = $state<Record<string, string>>({});
+	function draftFor(key: string, initiative: number): string {
+		return drafts[key] ?? String(initiative);
+	}
+	function toggleEditOrder() {
+		editingOrder = !editingOrder;
+		if (!editingOrder) drafts = {};
+	}
+	function setInitiative(key: string, tokenId: string, initiative: number, order: number) {
 		if (!encounter) return;
-		const parsed = parseInitiative(drafts[index] ?? '');
+		// What the box shows is what is sent: an untouched box sends the number it already holds.
+		const parsed = parseInitiative(draftFor(key, initiative));
 		if (!parsed.ok) {
 			note = parsed.reason;
 			return;
 		}
 		send(buildSetInitiativeKind(encounter.encounterId, tokenId, parsed.value, order));
-		delete drafts[index];
+		delete drafts[key];
 	}
+
+	// After a move the server re-sends the order and the row jumps. The row follows its combatant
+	// (it is keyed by it), but a browser drops the focus of an element that is moved, so the
+	// focus is put back on the same combatant's button for a moment after the move.
+	let follow: { key: string; dir: MoveDirection } | null = null;
+	let followTimer: ReturnType<typeof setTimeout> | undefined;
 	function move(index: number, dir: MoveDirection) {
-		if (!encounter) return;
+		if (!encounter || !keys[index]) return;
+		follow = { key: keys[index], dir };
+		clearTimeout(followTimer);
+		followTimer = setTimeout(() => (follow = null), 1000);
 		for (const c of moveChanges(encounter.combatants, index, dir))
 			send(buildSetInitiativeKind(encounter.encounterId, c.tokenId, c.initiative, c.order));
 	}
+	onDestroy(() => clearTimeout(followTimer));
+	$effect(() => {
+		void view;
+		const want = follow;
+		if (!want) return;
+		tick().then(() => {
+			const button = (d: MoveDirection) =>
+				document.querySelector<HTMLButtonElement>(
+					`[data-move-key="${CSS.escape(want.key)}"][data-move-dir="${d}"]`
+				);
+			const same = button(want.dir);
+			const other = button(want.dir === 'up' ? 'down' : 'up');
+			// At the end of a tied group the button is off: stay on the one that still works.
+			const target = same && !same.disabled ? same : other && !other.disabled ? other : null;
+			(target ?? document.getElementById(`init-${want.key}`))?.focus();
+		});
+	});
 	function onMoveKey(e: KeyboardEvent, index: number) {
 		if (e.isComposing || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
 		e.preventDefault();
@@ -81,13 +154,16 @@
 	}
 
 	// Which row's full condition list is open, and which row's editor.
-	let expanded = $state<number | null>(null);
-	let editing = $state<{ tokenId: string; index: number } | null>(null);
+	// Both are kept by row key, so a move does not hand them to another combatant.
+	let expanded = $state<string | null>(null);
+	let editing = $state<{ tokenId: string; key: string } | null>(null);
 	async function closeEditor() {
-		const index = editing?.index;
+		const key = editing?.key ?? '';
 		editing = null;
 		await tick();
-		document.querySelector<HTMLButtonElement>(`[data-edit-conditions="${index}"]`)?.focus();
+		document
+			.querySelector<HTMLButtonElement>(`[data-edit-conditions="${CSS.escape(key)}"]`)
+			?.focus();
 	}
 </script>
 
@@ -97,7 +173,8 @@
 		<!-- Spoken when the turn or the round changes. -->
 		<p class="sr-only" aria-live="polite" aria-atomic="true">{turnAnnouncement(view)}</p>
 		<ol class="order" aria-label="Turn order">
-			{#each view.rows as row (row.index)}
+			{#each view.rows as row, i (keys[i])}
+				{@const key = keys[i]}
 				{@const list = conditionList(
 					$panelState.tokens[row.tokenId],
 					undefined,
@@ -113,22 +190,22 @@
 							class="edit"
 							onsubmit={(e) => {
 								e.preventDefault();
-								setInitiative(row.index, row.tokenId, encounter?.combatants[row.index]?.order ?? 0);
+								setInitiative(key, row.tokenId, row.initiative, encounter?.combatants[row.index]?.order ?? 0);
 							}}
 						>
-							<label class="sr-only" for="init-{row.index}">Initiative for {row.name}</label>
+							<label class="sr-only" for="init-{key}">Initiative for {row.name}</label>
 							<input
-								id="init-{row.index}"
+								id="init-{key}"
 								class="num"
 								inputmode="numeric"
 								autocomplete="off"
-								value={draftFor(row.index, row.initiative)}
-								oninput={(e) => (drafts[row.index] = e.currentTarget.value)}
+								value={draftFor(key, row.initiative)}
+								oninput={(e) => (drafts[key] = e.currentTarget.value)}
 								onkeydown={(e) => {
 									if (e.key === 'Escape' && !e.isComposing) {
 										e.preventDefault();
 										e.stopPropagation();
-										delete drafts[row.index];
+										delete drafts[key];
 										e.currentTarget.value = String(row.initiative);
 									}
 								}}
@@ -140,6 +217,8 @@
 									class="more"
 									disabled={!canMove(encounter.combatants, row.index, 'up')}
 									aria-label={`Move ${row.name} up among equal initiatives`}
+									data-move-key={key}
+									data-move-dir="up"
 									onkeydown={(e) => onMoveKey(e, row.index)}
 									onclick={() => move(row.index, 'up')}>▲</button
 								>
@@ -148,6 +227,8 @@
 									class="more"
 									disabled={!canMove(encounter.combatants, row.index, 'down')}
 									aria-label={`Move ${row.name} down among equal initiatives`}
+									data-move-key={key}
+									data-move-dir="down"
 									onkeydown={(e) => onMoveKey(e, row.index)}
 									onclick={() => move(row.index, 'down')}>▼</button
 								>
@@ -162,17 +243,17 @@
 						<!-- Everything for screen readers; the visible short list is hidden from them. -->
 						<span class="sr-only">Conditions: {short.full}</span>
 						<span class="conds" aria-hidden="true" title={short.full}>
-							{(expanded === row.index ? list.items.map(conditionLabel) : short.shown.map((i) => i.name)).join(', ')}
+							{(expanded === key ? list.items.map(conditionLabel) : short.shown.map((i) => i.name)).join(', ')}
 						</span>
 						{#if short.hidden > 0}
 							<button
 								type="button"
 								class="more"
-								aria-expanded={expanded === row.index}
+								aria-expanded={expanded === key}
 								aria-label={`Show all ${list.items.length} conditions for ${row.name}`}
-								onclick={() => (expanded = expanded === row.index ? null : row.index)}
+								onclick={() => (expanded = expanded === key ? null : key)}
 							>
-								{expanded === row.index ? 'less' : `+${short.hidden}`}
+								{expanded === key ? 'less' : `+${short.hidden}`}
 							</button>
 						{/if}
 					{/if}
@@ -180,9 +261,9 @@
 						<button
 							type="button"
 							class="more"
-							data-edit-conditions={row.index}
+							data-edit-conditions={key}
 							aria-label={`Edit conditions for ${row.name}`}
-							onclick={() => (editing = { tokenId: row.tokenId, index: row.index })}
+							onclick={() => (editing = { tokenId: row.tokenId, key })}
 						>
 							Edit
 						</button>
@@ -193,16 +274,25 @@
 		{#if encounter && (showEndTurn || gmEncounter)}
 			<div class="controls">
 				{#if showEndTurn}
-					<button type="button" onclick={() => send(buildEndTurnKind(encounter.encounterId))}>
-						End turn
-					</button>
+					<button type="button" disabled={endTurnOff} onclick={endTurn}>End turn</button>
 				{/if}
 				{#if gmEncounter}
-					<button type="button" aria-pressed={editingOrder} onclick={() => (editingOrder = !editingOrder)}>
+					<button type="button" aria-pressed={editingOrder} onclick={toggleEditOrder}>
 						{editingOrder ? 'Done editing order' : 'Edit order'}
 					</button>
 					{#if confirmingEnd}
-						<span role="group" aria-label="Confirm ending the encounter">
+						<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+						<span
+							role="group"
+							aria-label="Confirm ending the encounter"
+							onkeydown={(e) => {
+								if (e.key === 'Escape' && !e.isComposing) {
+									e.preventDefault();
+									e.stopPropagation();
+									cancelEnd();
+								}
+							}}
+						>
 							End the encounter?
 							<button
 								type="button"
@@ -211,10 +301,10 @@
 									confirmingEnd = false;
 								}}>Yes, end it</button
 							>
-							<button type="button" onclick={() => (confirmingEnd = false)}>Keep going</button>
+							<button type="button" bind:this={keepButton} onclick={cancelEnd}>Keep going</button>
 						</span>
 					{:else}
-						<button type="button" onclick={() => (confirmingEnd = true)}>End encounter</button>
+						<button type="button" bind:this={endButton} onclick={askEnd}>End encounter</button>
 					{/if}
 				{/if}
 			</div>
