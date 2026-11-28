@@ -15,6 +15,10 @@
 	--panel-min-h: 10rem;
 	--panel-min-w: 15rem;
 	--tabs-h: 3.5rem;
+	/* The strip the home bar or a notch covers. Needs viewport-fit=cover (app.html) to be non-zero. */
+	--safe-bottom: env(safe-area-inset-bottom, 0px);
+	--safe-left: env(safe-area-inset-left, 0px);
+	--safe-right: env(safe-area-inset-right, 0px);
 	--control: 2.25rem;
 	color-scheme: dark;
 }
@@ -270,8 +274,9 @@ body {
 	bottom: 0;
 	display: flex;
 	gap: 0.6rem; /* targets are at least 8 px apart */
-	height: var(--tabs-h);
-	padding: 0 0.4rem env(safe-area-inset-bottom, 0px);
+	/* The bar is as tall as the buttons plus the home-bar strip, so the buttons keep their size. */
+	height: calc(var(--tabs-h) + var(--safe-bottom));
+	padding: 0 max(0.4rem, var(--safe-right)) var(--safe-bottom) max(0.4rem, var(--safe-left));
 	background: var(--panel-head);
 	border-top: 1px solid var(--border);
 }
@@ -295,9 +300,9 @@ body {
 .phone-sheet {
 	position: fixed;
 	z-index: 25;
-	left: 0;
-	right: 0;
-	bottom: calc(var(--tabs-h) + env(safe-area-inset-bottom, 0px));
+	left: var(--safe-left);
+	right: var(--safe-right);
+	bottom: calc(var(--tabs-h) + var(--safe-bottom));
 	/* Tall enough for a stat block and the ability list; dvh follows the browser bars on a phone. */
 	height: min(55vh, 28rem);
 	height: min(62dvh, 32rem);
@@ -363,8 +368,8 @@ body {
 	border-top: 1px solid var(--border);
 }
 
-/* ---- touch targets (#113): every control is at least 44 px on a phone or a touch screen ---- */
-@media (max-width: 640px), (pointer: coarse) {
+/* ---- touch targets (#113): every control is at least 44 px on a phone-width window ---- */
+@media (max-width: 640px) {
 	:root {
 		--control: 2.95rem; /* 44.25 px at the 15 px root */
 	}

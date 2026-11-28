@@ -55,6 +55,28 @@
 		});
 	});
 
+	// On a phone this panel is hidden, not removed, while another tab is open. A hidden log has no
+	// height, so new lines cannot be scrolled to; when the tab opens again the log shows its
+	// newest entry (and anyone who scrolled up is back at the bottom, as after a tab change).
+	// The same covers a panel that was collapsed or floated and is shown again.
+	$effect(() => {
+		const el = logEl;
+		if (!el || typeof ResizeObserver === 'undefined') return;
+		let hidden = el.clientHeight === 0;
+		const watch = new ResizeObserver(() => {
+			const nowHidden = el.clientHeight === 0;
+			if (hidden && !nowHidden) {
+				stickToBottom = true;
+				el.scrollTop = el.scrollHeight;
+			} else if (!nowHidden && stickToBottom) {
+				el.scrollTop = el.scrollHeight;
+			}
+			hidden = nowHidden;
+		});
+		watch.observe(el);
+		return () => watch.disconnect();
+	});
+
 	// ---- chat form ----
 	let chatText = $state('');
 	let chatNote = $state('');
@@ -191,32 +213,32 @@
 
 	<!-- On a phone the dice roller starts folded, so the log keeps most of the sheet (#113). -->
 	<details class="roller" open={rollerOpen} ontoggle={(e) => (rollerOpen = e.currentTarget.open)}>
-	<summary>Roll dice</summary>
-	<form class="roll-form" onsubmit={submitRoll}>
-		<label class="dice">
-			<span>Dice</span>
-			<input type="text" autocomplete="off" placeholder="d20+5" bind:value={notation} />
-		</label>
-		<label class="mode">
-			<span>Mode</span>
-			<select bind:value={mode}>
-				<option value={RollMode.NORMAL}>Normal</option>
-				<option value={RollMode.ADVANTAGE}>Advantage</option>
-				<option value={RollMode.DISADVANTAGE}>Disadvantage</option>
-			</select>
-		</label>
-		<label class="label">
-			<span>Label</span>
-			<input type="text" autocomplete="off" placeholder="Optional" bind:value={label} />
-		</label>
-		{#if isGm}
-			<label class="check">
-				<input type="checkbox" bind:checked={hidden} />
-				<span>Hide from players</span>
+		<summary>Roll dice</summary>
+		<form class="roll-form" onsubmit={submitRoll}>
+			<label class="dice">
+				<span>Dice</span>
+				<input type="text" autocomplete="off" placeholder="d20+5" bind:value={notation} />
 			</label>
-		{/if}
-		<button type="submit">Roll</button>
-	</form>
+			<label class="mode">
+				<span>Mode</span>
+				<select bind:value={mode}>
+					<option value={RollMode.NORMAL}>Normal</option>
+					<option value={RollMode.ADVANTAGE}>Advantage</option>
+					<option value={RollMode.DISADVANTAGE}>Disadvantage</option>
+				</select>
+			</label>
+			<label class="label">
+				<span>Label</span>
+				<input type="text" autocomplete="off" placeholder="Optional" bind:value={label} />
+			</label>
+			{#if isGm}
+				<label class="check">
+					<input type="checkbox" bind:checked={hidden} />
+					<span>Hide from players</span>
+				</label>
+			{/if}
+			<button type="submit">Roll</button>
+		</form>
 	</details>
 	{#if rollNote || rollRejection}
 		<p class="error" role="alert">{rollNote || rollRejection}</p>

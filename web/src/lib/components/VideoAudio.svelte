@@ -39,7 +39,7 @@
 	.blocked {
 		position: fixed;
 		left: 50%;
-		bottom: calc(var(--tabs-h) + 0.5rem);
+		bottom: calc(var(--tabs-h) + var(--safe-bottom) + 0.5rem);
 		transform: translateX(-50%);
 		z-index: 50;
 		display: flex;
