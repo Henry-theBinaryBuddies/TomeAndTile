@@ -1716,6 +1716,63 @@ mod use_ability {
     }
 
     #[test]
+    fn healing_dice_are_a_healing_roll_on_every_outcome_and_redacted_like_damage_rolls() {
+        let mut c = armed();
+        let heal = pb::EffectStep {
+            step: Some(pb::effect_step::Step::Flat(pb::FlatStep {
+                damage: Vec::new(),
+                healing_dice: "1d8+2".into(),
+            })),
+        };
+        let mut mend = ability("mend", pb::TargetShape::Creatures, vec![heal]);
+        mend.targeting.as_mut().unwrap().max_targets = 2;
+        let alice = c.creatures.iter_mut().find(|x| x.creature_id == "c-alice");
+        alice.expect("c-alice").abilities.push(mend);
+        // Faces 5 for the one healing die: 5 + 2 = 7.
+        let events = run_with(
+            &mut c,
+            "alice",
+            use_ab("t-alice", "mend", &["t-alice", "t-goblin"]),
+            &mut Scripted::new(&[4]),
+        )
+        .unwrap();
+        let full = resolution_of(&events[0]);
+        assert_eq!(full.outcomes.len(), 2);
+        for o in &full.outcomes {
+            assert!(o.damage_rolls.is_empty(), "healing is not a damage roll");
+            assert_eq!(o.healing_rolls.len(), 1);
+            let r = &o.healing_rolls[0];
+            assert_eq!(r.purpose, pb::RollPurpose::Healing as i32);
+            assert_eq!((r.notation.as_str(), r.total), ("1d8+2", 7));
+            assert_eq!(r.label, "mend healing");
+            assert_eq!(r.roller_user_id, "alice");
+            assert_eq!(r.roller_creature_id, "c-alice");
+            assert!(!r.roll_id.is_empty());
+        }
+        // The same roll, copied to both targets, so one id.
+        assert_eq!(
+            full.outcomes[0].healing_rolls[0].roll_id,
+            full.outcomes[1].healing_rolls[0].roll_id
+        );
+        assert_ne!(
+            full.outcomes[0].healing_rolls[0].roll_id,
+            String::new(),
+            "ids are minted"
+        );
+        // Alice sees her own dice; bob, who cannot see her sheet, gets the
+        // total only.
+        let mine = copy_for(&c, &events[0], "alice");
+        assert_eq!(
+            resolution_of(&mine).outcomes[0].healing_rolls,
+            full.outcomes[0].healing_rolls
+        );
+        let theirs = copy_for(&c, &events[0], "bob");
+        let r = &resolution_of(&theirs).outcomes[0].healing_rolls[0];
+        assert!(r.dice.is_empty() && r.modifiers.is_empty() && r.notation.is_empty());
+        assert_eq!(r.total, 7);
+    }
+
+    #[test]
     fn monster_attack_on_a_player_blanks_its_rolls_but_keeps_totals_and_own_damage() {
         let mut c = armed();
         let events = run_with(
@@ -3440,6 +3497,10 @@ mod encountering {
         e.combatants.iter().map(|c| c.token_id.as_str()).collect()
     }
 
+    fn orders_of(e: &Encounter) -> Vec<u32> {
+        e.combatants.iter().map(|c| c.order).collect()
+    }
+
     fn upserted(e: &Event) -> &Token {
         match e.kind.as_ref() {
             Some(event::Kind::TokenUpserted(u)) => u.token.as_ref().expect("token"),
@@ -3806,29 +3867,35 @@ mod encountering {
         run(&mut c, "alice", end_turn(&id)).unwrap();
         assert_eq!(c.encounters[0].turn_index, 1, "bob's turn");
 
-        // Same initiative, a later order: the goblin stays last.
+        // Same initiative, a later order: the goblin stays last. `order` is
+        // renumbered to the list positions, not kept as the GM gave it (#135).
         let events = run(&mut c, "gm", set_init(&id, "t-goblin", 12, 5)).unwrap();
         assert_eq!(events.len(), 1);
         let enc = encounter_of(&events[0]);
         assert_eq!(order_of(enc), ["t-alice", "t-bob", "t-goblin"]);
-        assert_eq!(enc.combatants[2].order, 5);
+        assert_eq!(orders_of(enc), [0, 1, 2]);
         assert_eq!(enc.turn_index, 1);
         // Higher initiative: the goblin jumps in front, bob's turn follows him.
         let events = run(&mut c, "gm", set_init(&id, "t-goblin", 20, 9)).unwrap();
         let enc = encounter_of(&events[0]);
         assert_eq!(order_of(enc), ["t-goblin", "t-alice", "t-bob"]);
+        assert_eq!(orders_of(enc), [0, 1, 2]);
         assert_eq!(enc.turn_index, 2);
         assert_eq!(enc.round, 1);
         assert_eq!(c.encounters[0], *enc);
-        // Equal initiative: the lower order acts first.
+        // Equal initiative: the lower order acts first, and the list is
+        // numbered again, so bob's 0 goes in front of alice's 1.
         let events = run(&mut c, "gm", set_init(&id, "t-bob", 12, 0)).unwrap();
         let enc = encounter_of(&events[0]);
-        assert_eq!(order_of(enc), ["t-goblin", "t-alice", "t-bob"]);
+        assert_eq!(order_of(enc), ["t-goblin", "t-bob", "t-alice"]);
+        assert_eq!(orders_of(enc), [0, 1, 2]);
+        assert_eq!(enc.turn_index, 1, "still bob's turn");
         let events = run(&mut c, "gm", set_init(&id, "t-bob", 12, 0)).unwrap();
-        assert_eq!(encounter_of(&events[0]).turn_index, 2);
+        assert_eq!(encounter_of(&events[0]).turn_index, 1);
         let events = run(&mut c, "gm", set_init(&id, "t-alice", 12, 3)).unwrap();
         let enc = encounter_of(&events[0]);
         assert_eq!(order_of(enc), ["t-goblin", "t-bob", "t-alice"]);
+        assert_eq!(orders_of(enc), [0, 1, 2]);
         assert_eq!(enc.turn_index, 1, "still bob's turn");
         let g = c.groups.last().unwrap();
         assert_eq!(g.kind, crate::campaign::GroupKind::NotUndoable);

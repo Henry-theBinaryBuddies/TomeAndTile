@@ -632,6 +632,7 @@ impl Campaign {
         // outcome of that step; every copy gets the same id. Attack steps roll
         // per target, so equal-looking rolls there stay separate rolls.
         let mut shared: HashMap<(u32, usize), String> = HashMap::new();
+        let mut shared_healing: HashMap<(u32, usize), String> = HashMap::new();
         for outcome in &mut resolution.outcomes {
             let step = outcome.step_index;
             let step_shares = matches!(
@@ -651,10 +652,19 @@ impl Campaign {
                     ids.next_id(now_ms)
                 };
             }
+            // The healing roll of a flat step is copied to every outcome of
+            // the step, so it shares one id like the damage rolls.
+            for (n, roll) in outcome.healing_rolls.iter_mut().enumerate() {
+                roll.roll_id = shared_healing
+                    .entry((step, n))
+                    .or_insert_with(|| ids.next_id(now_ms))
+                    .clone();
+            }
             for roll in outcome
                 .roll
                 .iter_mut()
                 .chain(outcome.damage_rolls.iter_mut())
+                .chain(outcome.healing_rolls.iter_mut())
             {
                 roll.roller_user_id = actor.to_string();
                 roll.visibility = RollVisibility::Public as i32;
@@ -1620,8 +1630,9 @@ impl Campaign {
 
     /// `SetInitiativeIntent` (GM only): `not_permitted`, `unknown_encounter`,
     /// `unknown_combatant`. Sets `initiative` and `order`, re-sorts (higher
-    /// initiative first, then lower `order`; equal keys keep their places)
-    /// and keeps the turn with the combatant whose turn it was.
+    /// initiative first, then lower `order`; equal keys keep their places),
+    /// renumbers `order` to 0..n-1 in the new list order (#135) and keeps the
+    /// turn with the combatant whose turn it was.
     fn set_initiative(&mut self, is_gm: bool, s: SetInitiativeIntent) -> Outcome {
         if !is_gm {
             return Err(Rejection::not_permitted());
@@ -1665,6 +1676,11 @@ impl Campaign {
             enc.turn_index = pos as u32;
         }
         enc.combatants = indexed.into_iter().map(|(_, c)| c).collect();
+        // `order` is the list position again, as after a start (#135); the
+        // GM's own value only decided the sort above.
+        for (i, c) in enc.combatants.iter_mut().enumerate() {
+            c.order = u32::try_from(i).unwrap_or(u32::MAX);
+        }
         let enc = enc.clone();
         Ok((
             enc.scene_id.clone(),
