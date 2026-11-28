@@ -3,10 +3,12 @@
 //! It applies simplified rules and checks only the GM role and token control
 //! (the README lists everything it skips). It redacts token hit points and
 //! result cards (monster rolls, damage, sheet warnings) per
-//! viewer and filters the creature sheets in the Snapshot, so the UI can
-//! exercise the health-state view and the refusal paths; none of that is
-//! security. It exists so the web UI and importers can be built before the
-//! real server does. See the crate README.
+//! viewer, filters the creature sheets in the Snapshot and withholds hidden
+//! tokens and GM-only rolls from players, so the UI can exercise the
+//! health-state view, the gaps in `seq` and the refusal paths; none of that
+//! is security. It exists so the web UI and importers can be built before the
+//! real server does, and `tt-server`'s `tests/parity.rs` keeps it honest. See
+//! the crate README.
 //!
 //! Besides the socket it serves a small HTTP asset surface (ADR 0014):
 //! `POST /campaigns/{campaign_id}/assets` stores an image in memory and

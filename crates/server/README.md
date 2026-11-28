@@ -282,7 +282,7 @@ The core is tested in `src/tests.rs`. `tests/serve.rs` checks `/healthz` and `/`
 - hostile input: a message over 64 KiB (before and after joining), garbage after joining, text frames and a second Hello (ignored);
 - a client that stops reading is dropped (broadcast lag, found by flooding until the socket buffers fill; 12000 chats of 2000 characters).
 
-`tests/imports.rs` covers creature import over HTTP and the socket: the five Anvil fixtures, re-import, auth and size errors, the 415 for a Cauldron file, bad creatures changing nothing, the GM's event, a player receiving nothing, and a token taking the creature's hit points. The 120 s timeout and the 503 `busy` answer are not tested end to end.
+`tests/parity.rs` runs the same scripted intents (pregen seed, fixed dice, about 130 scenarios) through `Campaign` and through `tt-mock-server`'s game logic and compares refusal codes, event bodies, warning codes, per-viewer filtering and the final Snapshots, so the web, built against the mock, sees what this server does (#135). `tt-mock-server` is a dev-dependency for that test only; the mock never depends on this crate. Its last test connects both servers' sockets and compares the answers to a `media_token_request` and an intent with no kind. `tests/imports.rs` covers creature import over HTTP and the socket: the five Anvil fixtures, re-import, auth and size errors, the 415 for a Cauldron file, bad creatures changing nothing, the GM's event, a player receiving nothing, and a token taking the creature's hit points. The 120 s timeout and the 503 `busy` answer are not tested end to end.
 
 "Nothing arrives" is asserted with a sentinel chat that must be the next message, never with a sleep.
 
