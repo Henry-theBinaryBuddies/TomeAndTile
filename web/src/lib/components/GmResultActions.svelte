@@ -26,6 +26,8 @@
 
 	const client = getGameClient();
 	const { state: gameState, lastRejection } = client;
+	// Unique per card: two cards never share an element id.
+	const uid = $props.id();
 
 	const show = $derived(showOverrides($gameState.role, undone));
 	const targetNames = $derived(view.targets.map((t) => t.name));
@@ -38,15 +40,33 @@
 	let note = $state('');
 	let undoButton = $state<HTMLButtonElement>();
 	let rerollButton = $state<HTMLButtonElement>();
+	// The safe answer of this card's question ("Keep it"), where focus goes when it opens.
+	let keepButton = $state<HTMLButtonElement>();
 
 	const rejection = $derived(
 		$lastRejection && sentIds.includes($lastRejection.clientIntentId)
 			? rejectionText($lastRejection.code)
 			: ''
 	);
-	const undoRefused = $derived(
-		undoId !== null && $lastRejection !== null && $lastRejection.clientIntentId === undoId
-	);
+	// Remembered when it arrives: a later refusal of something else replaces `lastRejection`, and
+	// a Re-roll that was waiting on this answer must not be left waiting.
+	let undoRefused = $state(false);
+	// The server said this was already undone: Undo and Re-roll have nothing left to do.
+	let knownUndone = $state(false);
+	$effect(() => {
+		const r = $lastRejection;
+		if (!r) return;
+		untrack(() => {
+			if (undoId !== null && r.clientIntentId === undoId) undoRefused = true;
+			if (r.code === 'already_undone' && sentIds.includes(r.clientIntentId)) knownUndone = true;
+		});
+	});
+
+	async function ask(what: 'undo' | 'reroll') {
+		asking = what;
+		await tick();
+		keepButton?.focus();
+	}
 
 	async function stopAsking() {
 		const was = asking;
@@ -61,6 +81,8 @@
 			note = 'This result has no event to undo.';
 			return null;
 		}
+		client.clearRejection();
+		undoRefused = false;
 		const id = client.send(kind);
 		if (!id) {
 			note = 'Not connected. Nothing was sent.';
@@ -123,30 +145,23 @@
 							: undoQuestion(view.abilityName, view.sourceName, targetNames)}
 					</span>
 					<button type="button" onclick={confirm}>Yes</button>
-					<button type="button" onclick={stopAsking}>Keep it</button>
+					<button type="button" bind:this={keepButton} onclick={stopAsking}>Keep it</button>
 				</div>
 			{:else}
-				<button
-					type="button"
-					bind:this={undoButton}
-					onclick={async () => {
-						asking = 'undo';
-						await tick();
-						document.querySelector<HTMLButtonElement>('.gm [role="group"] button:last-of-type')?.focus();
-					}}>Undo</button
-				>
+				<button type="button" bind:this={undoButton} disabled={knownUndone} onclick={() => ask('undo')}>
+					Undo
+				</button>
 				<button
 					type="button"
 					bind:this={rerollButton}
-					disabled={rerollWhy !== ''}
-					aria-describedby={rerollWhy ? `reroll-why-${clientIntentId}` : undefined}
-					onclick={async () => {
-						asking = 'reroll';
-						await tick();
-						document.querySelector<HTMLButtonElement>('.gm [role="group"] button:last-of-type')?.focus();
-					}}>Re-roll</button
+					disabled={rerollWhy !== '' || knownUndone}
+					aria-describedby={rerollWhy ? `reroll-why-${uid}` : knownUndone ? `undone-why-${uid}` : undefined}
+					onclick={() => ask('reroll')}>Re-roll</button
 				>
-				{#if rerollWhy}<span class="why" id="reroll-why-{clientIntentId}">{rerollWhy}</span>{/if}
+				{#if rerollWhy}<span class="why" id="reroll-why-{uid}">{rerollWhy}</span>{/if}
+				{#if knownUndone}
+					<span class="why" id="undone-why-{uid}">The server says this was already undone.</span>
+				{/if}
 			{/if}
 		{/if}
 		<p class="note" role="status" aria-live="polite">{rejection ? '' : note}</p>

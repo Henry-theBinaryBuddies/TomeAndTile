@@ -19,7 +19,6 @@
 	let currentText = $state(untrack(() => current));
 	let tempText = $state(untrack(() => temp));
 	let sentId = $state<string | null>(null);
-	let sentFrom = $state.raw<unknown>(null);
 	let problem = $state('');
 	let form = $state<HTMLElement>();
 
@@ -30,17 +29,17 @@
 			? rejectionText($lastRejection.code)
 			: ''
 	);
-	// The server answers with TokenUpserted, which replaces the token object.
-	const saved = $derived(sentId !== null && !rejection && token !== sentFrom);
+	// "Saved." waits for the TokenUpserted that answers this very intent, not for any update.
+	const saved = $derived(sentId !== null && !rejection && $gameState.tokenUpdateIds.includes(sentId));
 
 	function save() {
-		const parsed = parseHp(currentText, tempText);
+		const parsed = parseHp(currentText, tempText, token?.hpMax);
 		if (!parsed.ok) {
 			problem = parsed.reason;
 			return;
 		}
 		problem = '';
-		sentFrom = token;
+		client.clearRejection();
 		sentId = client.send(buildSetHitPointsKind(tokenId, parsed.current, parsed.temp));
 		if (!sentId) problem = 'Not connected. Nothing was sent.';
 	}
@@ -71,6 +70,9 @@
 	{#if note}<p class="hint">{note}</p>{/if}
 	<label>Current <input class="num" inputmode="numeric" autocomplete="off" bind:value={currentText} /></label>
 	<label>Temporary <input class="num" inputmode="numeric" autocomplete="off" bind:value={tempText} /></label>
+	{#if tempText.trim() === ''}
+		<p class="hint">Temporary left blank is sent as 0, which clears any temporary HP.</p>
+	{/if}
 	<div class="buttons">
 		<button type="submit">Set hit points</button>
 		<button type="button" onclick={onclose}>Cancel</button>

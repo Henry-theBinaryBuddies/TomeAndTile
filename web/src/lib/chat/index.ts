@@ -12,6 +12,7 @@ export {
 	buildUseAgainKind,
 	halvePrefill,
 	hpPrefill,
+	MAX_TEMP_HP,
 	parseHp,
 	rememberUse,
 	rememberedUse,

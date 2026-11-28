@@ -9,6 +9,7 @@ import {
 	UseAbilityIntentSchema
 } from '@tomeandtile/contracts';
 import {
+	MAX_TEMP_HP,
 	REROLL_UNKNOWN,
 	buildSetHitPointsKind,
 	buildUndoKind,
@@ -73,10 +74,32 @@ describe('set hit points', () => {
 	it('never accepts empty, non-numeric, negative or fractional input', () => {
 		for (const bad of ['', ' ', 'x', '-1', '1.5', '1e2', '+3', '9999999']) {
 			expect(parseHp(bad, '0').ok, `current ${bad}`).toBe(false);
+		}
+		// Temporary HP is only blank-is-zero when blank; anything else must be a number.
+		for (const bad of ['x', '-1', '1.5', '1e2', '+3', '9999999']) {
 			expect(parseHp('5', bad).ok, `temp ${bad}`).toBe(false);
 		}
 		expect(parseHp('', '0')).toMatchObject({ ok: false, reason: expect.stringMatching(/^Current HP/) });
-		expect(parseHp('5', '')).toMatchObject({ ok: false, reason: expect.stringMatching(/^Temporary HP/) });
+		expect(parseHp('5', 'x')).toMatchObject({ ok: false, reason: expect.stringMatching(/^Temporary HP/) });
+	});
+
+	it('reads a blank temporary box as 0, so Set HP works without typing a 0', () => {
+		expect(parseHp('7', '')).toEqual({ ok: true, current: 7, temp: 0 });
+		expect(parseHp('7', '   ')).toEqual({ ok: true, current: 7, temp: 0 });
+	});
+
+	it('applies the server limits: temporary HP to 999, current HP to the maximum', () => {
+		expect(MAX_TEMP_HP).toBe(999);
+		expect(parseHp('5', '999')).toEqual({ ok: true, current: 5, temp: 999 });
+		const tooMuchTemp = parseHp('5', '1000');
+		expect(tooMuchTemp).toEqual({ ok: false, reason: 'Temporary HP: enter a whole number from 0 to 999.' });
+		expect(parseHp('20', '0', 20)).toEqual({ ok: true, current: 20, temp: 0 });
+		expect(parseHp('21', '0', 20)).toEqual({
+			ok: false,
+			reason: 'Current HP: enter a whole number from 0 to 20.'
+		});
+		// Without a known maximum the page cannot check it; the server does.
+		expect(parseHp('500', '0').ok).toBe(true);
 	});
 
 	it('starts from the token numbers where the GM has them, and blank where not', () => {
@@ -103,6 +126,26 @@ describe('halve', () => {
 	it('never goes above the maximum, and says what it really gives back', () => {
 		const h = halvePrefill(token({ hpCurrent: 18, hpMax: 20 }), 14);
 		expect(h).toMatchObject({ ok: true, current: 20, giveBack: 2, total: 14 });
+	});
+
+	it('still works when the maximum is known but the current HP is not', () => {
+		// 9 damage: half is 4, so 5 comes back. The page cannot add it to a number it lacks.
+		const h = halvePrefill(token({ hpMax: 20 }), 9);
+		expect(h).toMatchObject({ ok: true, current: null, giveBack: 5, total: 9 });
+		expect(h.ok && h.note).toContain('does not know the current HP: add 5 to it');
+	});
+
+	it('warns that the figure may be too high when the token is at 0 or has temporary HP', () => {
+		const atZero = halvePrefill(token({ hpCurrent: 0, hpMax: 20 }), 14);
+		expect(atZero.ok && atZero.note).toMatch(/at 0 HP.*may be too high/);
+		const withTemp = halvePrefill(token({ hpCurrent: 5, hpMax: 20, hpTemp: 4 }), 14);
+		expect(withTemp.ok && withTemp.note).toMatch(/temporary HP.*may be too high/);
+		const both = halvePrefill(token({ hpCurrent: 0, hpMax: 20, hpTemp: 4 }), 14);
+		expect(both.ok && both.note).toMatch(/at 0 HP/);
+		expect(both.ok && both.note).toMatch(/temporary HP/);
+		// A plain case has no warning, and the plain note stays exactly as it was.
+		const plain = halvePrefill(token({ hpCurrent: 3, hpMax: 20, hpTemp: 0 }), 14);
+		expect(plain.ok && plain.note).toBe('Gives back 7 of 14 damage. Check it and change it if needed.');
 	});
 
 	it('is off when the page does not know the token hit points', () => {

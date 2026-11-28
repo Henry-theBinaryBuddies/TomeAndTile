@@ -8,6 +8,8 @@
 	// The GM's buttons for one target row of a result card. Each opens a form; the card itself
 	// never changes HP or conditions: the token updates when the server's event arrives.
 	let { target }: { target: TargetView } = $props();
+	// Unique per card, so two cards that name the same token never share an element id.
+	const uid = $props.id();
 
 	const { state: gameState } = getGameClient();
 	const token = $derived($gameState.tokens[target.tokenId]);
@@ -36,7 +38,11 @@
 
 	function openHalve() {
 		if (!halve.ok) return;
-		start = { current: String(halve.current), temp: halve.temp, note: halve.note };
+		start = {
+			current: halve.current === null ? '' : String(halve.current),
+			temp: halve.temp,
+			note: halve.note
+		};
 		open = 'halve';
 	}
 </script>
@@ -49,10 +55,10 @@
 				type="button"
 				bind:this={halveButton}
 				disabled={!halve.ok}
-				aria-describedby={halve.ok ? undefined : `halve-why-${target.tokenId}`}
+				aria-describedby={halve.ok ? undefined : `halve-why-${uid}`}
 				onclick={openHalve}>Halve</button
 			>
-			{#if !halve.ok}<span class="why" id="halve-why-{target.tokenId}">{halve.reason}</span>{/if}
+			{#if !halve.ok}<span class="why" id="halve-why-{uid}">{halve.reason}</span>{/if}
 		{/if}
 		<button type="button" bind:this={conditionsButton} onclick={() => (open = 'conditions')}>
 			Edit conditions

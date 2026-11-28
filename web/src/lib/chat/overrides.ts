@@ -53,12 +53,24 @@ function wholeNumber(text: string): number | null {
 	return Number(t);
 }
 
-/** Two whole numbers from 0 up, or nothing is sent. The server checks the limits again. */
-export function parseHp(currentText: string, tempText: string): HpInput {
+/** The server's limit for temporary HP (`MAX_TEMP_HP` in crates/server). It checks again. */
+export const MAX_TEMP_HP = 999;
+
+/**
+ * Two whole numbers, or nothing is sent. The server's limits are applied here too, so the GM
+ * hears about a number that is too big before sending it: current HP from 0 up to the token's
+ * maximum (when this page knows it), temporary HP from 0 to 999. A blank temporary box means 0:
+ * the intent always carries both numbers, and 0 is how temporary HP is cleared. The server
+ * checks the limits again.
+ */
+export function parseHp(currentText: string, tempText: string, maxHp?: number): HpInput {
 	const current = wholeNumber(currentText);
-	if (current === null) return { ok: false, reason: 'Current HP: enter a whole number, 0 or more.' };
-	const temp = wholeNumber(tempText);
-	if (temp === null) return { ok: false, reason: 'Temporary HP: enter a whole number, 0 or more.' };
+	const currentRange = maxHp !== undefined && maxHp >= 0 ? `from 0 to ${maxHp}` : '0 or more';
+	if (current === null || (maxHp !== undefined && maxHp >= 0 && current > maxHp))
+		return { ok: false, reason: `Current HP: enter a whole number ${currentRange}.` };
+	const temp = tempText.trim() === '' ? 0 : wholeNumber(tempText);
+	if (temp === null || temp > MAX_TEMP_HP)
+		return { ok: false, reason: `Temporary HP: enter a whole number from 0 to ${MAX_TEMP_HP}.` };
 	return { ok: true, current, temp };
 }
 
@@ -82,7 +94,15 @@ export function hpPrefill(
 // ---- halve ----
 
 export type HalvePrefill =
-	| { ok: true; current: number; temp: string; giveBack: number; total: number; note: string }
+	| {
+			ok: true;
+			/** The figure for the form, or null when this page does not know the current HP. */
+			current: number | null;
+			temp: string;
+			giveBack: number;
+			total: number;
+			note: string;
+	  }
 	| { ok: false; reason: string };
 
 /**
@@ -98,20 +118,45 @@ export function halvePrefill(
 	token: Pick<Token, 'hpCurrent' | 'hpMax' | 'hpTemp'> | undefined,
 	appliedTotal: number | null
 ): HalvePrefill {
-	if (token?.hpCurrent === undefined || token.hpMax === undefined || token.hpMax <= 0)
+	if (token?.hpMax === undefined || token.hpMax <= 0)
 		return { ok: false, reason: 'Halve needs this token’s hit points, and this page does not have them.' };
 	if (appliedTotal === null || appliedTotal <= 0)
 		return { ok: false, reason: 'There is no damage to halve.' };
-	const wanted = token.hpCurrent + (appliedTotal - Math.floor(appliedTotal / 2));
-	const current = Math.min(wanted, token.hpMax);
+	const back = appliedTotal - Math.floor(appliedTotal / 2);
+	const temp = token.hpTemp !== undefined ? String(token.hpTemp) : '';
+
+	// Damage past 0 is not taken, and temporary HP takes damage first, so the figure can be too
+	// high. The page cannot tell how much (the server did that), so it says so.
+	const cautions: string[] = [];
+	if (token.hpCurrent === 0)
+		cautions.push('This token is at 0 HP, and damage past 0 is not taken, so the figure may be too high.');
+	if (token.hpTemp !== undefined && token.hpTemp > 0)
+		cautions.push('This token has temporary HP, which may have taken some of the damage, so the figure may be too high.');
+
+	if (token.hpCurrent === undefined) {
+		// The maximum is known but the current HP is not: give the GM the damage to add back.
+		return {
+			ok: true,
+			current: null,
+			temp,
+			giveBack: back,
+			total: appliedTotal,
+			note: [
+				`Gives back ${back} of ${appliedTotal} damage. This page does not know the current HP: add ${back} to it.`,
+				...cautions,
+				'Check it and change it if needed.'
+			].join(' ')
+		};
+	}
+	const current = Math.min(token.hpCurrent + back, token.hpMax);
 	const giveBack = current - token.hpCurrent;
 	return {
 		ok: true,
 		current,
-		temp: token.hpTemp !== undefined ? String(token.hpTemp) : '',
+		temp,
 		giveBack,
 		total: appliedTotal,
-		note: `Gives back ${giveBack} of ${appliedTotal} damage. Check it and change it if needed.`
+		note: [`Gives back ${giveBack} of ${appliedTotal} damage.`, ...cautions, 'Check it and change it if needed.'].join(' ')
 	};
 }
 
