@@ -3,7 +3,8 @@
 
 use tt_contracts::v1::{
     event, Combatant, DiceRolled, Encounter, EncounterEnded, EncounterUpdated, EndEncounterIntent,
-    EndTurnIntent, RollMode, RollPurpose, SetInitiativeIntent, StartEncounterIntent,
+    EndTurnIntent, Modifier, RollMode, RollPurpose, RollVisibility, SetInitiativeIntent,
+    StartEncounterIntent,
 };
 
 use crate::dice::{self, Notation};
@@ -15,10 +16,16 @@ fn updated(encounter: &Encounter) -> Group {
     }))
 }
 
-/// Sort into turn order: higher initiative first, then lower `order`. Stable,
-/// so equal keys keep their list order. Renumbers `order` to the new positions.
+/// Sort into turn order after `SetInitiativeIntent`: higher initiative first,
+/// then lower `order`. Stable, so equal keys keep their list order. Renumbers
+/// `order` to the new positions 0..n-1 (the GM's own value only decided the
+/// sort), as the real server does.
 fn sort_combatants(combatants: &mut [Combatant]) {
     combatants.sort_by(|a, b| b.initiative.cmp(&a.initiative).then(a.order.cmp(&b.order)));
+    renumber(combatants);
+}
+
+fn renumber(combatants: &mut [Combatant]) {
     for (i, c) in combatants.iter_mut().enumerate() {
         c.order = u32::try_from(i).unwrap_or(u32::MAX);
     }
@@ -80,9 +87,20 @@ impl Game {
             ));
         }
 
+        // One hidden combatant hides the whole encounter from players, so no
+        // initiative roll reaches them (as in the real server, #133).
+        let any_hidden = ids
+            .iter()
+            .any(|id| self.tokens.iter().any(|t| &t.token_id == *id && t.hidden));
+        let visibility = if any_hidden {
+            RollVisibility::GmOnly
+        } else {
+            RollVisibility::Public
+        };
         // Each DiceRolled is the next event, so its seq names its roll.
         let mut events = Vec::new();
-        let mut combatants = Vec::new();
+        // (initiative, initiative_bonus, list position, combatant)
+        let mut entries: Vec<(i32, i32, usize, Combatant)> = Vec::new();
         for (i, id) in ids.iter().enumerate() {
             let token = self.tokens.iter().find(|t| &t.token_id == *id);
             let (name, creature_id) = token
@@ -97,29 +115,44 @@ impl Game {
             let seq = self.seq + 1 + u64::try_from(i).unwrap_or(0);
             let mut roll = dice::roll(
                 self.rng.as_mut(),
-                &Notation::attack(bonus),
+                &Notation::initiative(bonus),
                 RollMode::Normal,
                 format!("roll-{seq}"),
                 user_id,
                 format!("{name} initiative"),
-            )
-            .ok_or((
-                "not_supported_by_mock",
-                "a roll total was out of range".to_string(),
-            ))?;
+            );
             roll.purpose = RollPurpose::Initiative as i32;
             roll.roller_creature_id = creature_id;
-            combatants.push(Combatant {
-                token_id: (*id).clone(),
-                initiative: roll.total,
-                ..Default::default()
-            });
+            roll.visibility = visibility as i32;
+            // The bonus is named for what it is, as the real server does.
+            roll.modifiers = if bonus == 0 {
+                Vec::new()
+            } else {
+                vec![Modifier {
+                    source: "initiative".to_string(),
+                    value: bonus,
+                }]
+            };
+            entries.push((
+                roll.total,
+                bonus,
+                i,
+                Combatant {
+                    token_id: (*id).clone(),
+                    initiative: roll.total,
+                    ..Default::default()
+                },
+            ));
             events.push((
                 event::Kind::DiceRolled(DiceRolled { roll: Some(roll) }),
                 Vec::new(),
             ));
         }
-        sort_combatants(&mut combatants);
+        // Turn order: initiative, then initiative_bonus (both highest first),
+        // then the order the ids were listed in.
+        entries.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+        let mut combatants: Vec<Combatant> = entries.into_iter().map(|e| e.3).collect();
+        renumber(&mut combatants);
         self.next_encounter += 1;
         let encounter = Encounter {
             encounter_id: format!("encounter-{}", self.next_encounter),
@@ -143,18 +176,37 @@ impl Game {
         user_id: &str,
         e: &EndTurnIntent,
     ) -> Result<Group, Rejection> {
-        // The sender's right depends on the encounter, so a missing one is
-        // reported first, for the GM and players alike.
-        let index = self.encounter_index(&e.encounter_id)?;
+        // The sender's right depends on the encounter. A GM naming a missing
+        // one gets `unknown_encounter`; a player gets `not_permitted` for a
+        // missing one, one they cannot see (a combatant is hidden) and one
+        // whose current combatant they do not control, as in the real server.
+        let is_gm = user_id == GM_USER;
+        let found = self
+            .encounters
+            .iter()
+            .position(|x| x.encounter_id == e.encounter_id)
+            .filter(|i| is_gm || self.encounter_visible_to_players(&self.encounters[*i]));
+        let Some(index) = found else {
+            return Err(if is_gm {
+                (
+                    "unknown_encounter",
+                    format!("no encounter {:?}", e.encounter_id),
+                )
+            } else {
+                not_permitted("you may not end that turn")
+            });
+        };
         let encounter = &self.encounters[index];
         let current = encounter
             .combatants
             .get(encounter.turn_index as usize)
             .map(|c| c.token_id.as_str())
             .unwrap_or_default();
-        let may = user_id == GM_USER
+        let may = is_gm
             || self.tokens.iter().any(|t| {
-                t.token_id == current && t.controller_user_ids.iter().any(|u| u == user_id)
+                t.token_id == current
+                    && !t.hidden
+                    && t.controller_user_ids.iter().any(|u| u == user_id)
             });
         if !may {
             return Err(not_permitted(
@@ -214,6 +266,10 @@ impl Game {
         self.gm_only(user_id, "only the GM may end an encounter")?;
         let index = self.encounter_index(&e.encounter_id)?;
         let ended = self.encounters.remove(index);
+        self.removed_encounter_visible.insert(
+            ended.encounter_id.clone(),
+            self.encounter_visible_to_players(&ended),
+        );
         Ok(Group::one(event::Kind::EncounterEnded(EncounterEnded {
             encounter_id: ended.encounter_id,
         })))

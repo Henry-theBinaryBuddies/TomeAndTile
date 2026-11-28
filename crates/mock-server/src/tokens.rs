@@ -14,6 +14,7 @@ const MAX_CONDITIONS: usize = 32;
 const MAX_TOKENS: usize = 500;
 /// Longest token name, in characters.
 const MAX_NAME_CHARS: usize = 120;
+use crate::MAX_COORDINATE;
 /// Largest temporary hit point value.
 const MAX_TEMP_HP: i32 = 999;
 
@@ -224,14 +225,12 @@ impl Game {
                 }
             }
         };
-        let position = match c.position {
-            Some(p) if p.x.is_finite() && p.y.is_finite() => p,
-            _ => {
-                return Err((
-                    "bad_coordinate",
-                    "position must be set and finite".to_string(),
-                ))
-            }
+        let in_range = |v: f32| v.is_finite() && v.abs() <= MAX_COORDINATE;
+        let Some(position) = c.position.filter(|p| in_range(p.x) && in_range(p.y)) else {
+            return Err((
+                "bad_coordinate",
+                format!("a position within {MAX_COORDINATE} units is required"),
+            ));
         };
         if c.name.chars().count() > MAX_NAME_CHARS {
             return Err((
@@ -239,15 +238,20 @@ impl Game {
                 format!("a token name may have at most {MAX_NAME_CHARS} characters"),
             ));
         }
+        // The GM may be a controller too; a listed user twice counts once.
+        let mut controllers: Vec<String> = Vec::new();
         for user in &c.controller_user_ids {
             let Some(member) = self.template.members.iter().find(|m| &m.user_id == user) else {
                 return Err(("unknown_user", format!("no member {user:?}")));
             };
-            if member.role != Role::Player as i32 {
+            if member.role != Role::Player as i32 && member.role != Role::Gm as i32 {
                 return Err((
                     "invalid_controller",
-                    format!("{user:?} is not a player and cannot control a token"),
+                    format!("{user:?} cannot control a token"),
                 ));
+            }
+            if !controllers.contains(user) {
+                controllers.push(user.clone());
             }
         }
         if self.tokens.len() >= MAX_TOKENS {
@@ -282,8 +286,9 @@ impl Game {
             name,
             position: Some(position),
             size: size as i32,
-            health_state: HealthState::Healthy as i32,
-            controller_user_ids: c.controller_user_ids.clone(),
+            // A prop, or a creature with no hit points, has no health state.
+            health_state: HealthState::Unspecified as i32,
+            controller_user_ids: controllers.clone(),
             hidden: c.hidden,
             ..Default::default()
         };
@@ -296,9 +301,7 @@ impl Game {
             }
             fill_live_state(&mut token, cr);
         }
-        let creature_event = creature
-            .filter(|_| !c.controller_user_ids.is_empty())
-            .cloned();
+        let creature_event = creature.filter(|_| !controllers.is_empty()).cloned();
         let token_id = token.token_id.clone();
         let index = self.tokens.len();
         self.tokens.push(token.clone());
@@ -348,6 +351,8 @@ impl Game {
             ));
         }
         let before = self.tokens.remove(index);
+        self.removed_token_hidden
+            .insert(before.token_id.clone(), before.hidden);
         let mut group = Group::one(event::Kind::TokenRemoved(TokenRemoved {
             token_id: r.token_id.clone(),
         }));

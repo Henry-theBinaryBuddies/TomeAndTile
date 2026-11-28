@@ -10,9 +10,9 @@ use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 use tt_contracts::v1::{
-    client_message, event, intent, server_message, ChatIntent, ClientMessage, Die, Event,
-    HealthState, Hello, Intent, MoveTokenIntent, RollDiceIntent, RollMode, RollVisibility,
-    ServerMessage, SetControllersIntent, Snapshot, Vec2,
+    client_message, event, intent, server_message, ChatIntent, ClientMessage, CreateTokenIntent,
+    Die, Event, HealthState, Hello, Intent, MediaTokenRequest, MoveTokenIntent, RemoveTokenIntent,
+    RollDiceIntent, RollMode, RollVisibility, ServerMessage, SetControllersIntent, Snapshot, Vec2,
 };
 use tt_mock_server::dice::XorShift64Star;
 
@@ -196,11 +196,13 @@ async fn move_token_emits_event_with_distance_and_increasing_seq() {
         other => panic!("expected token_moved, got {other:?}"),
     }
 
+    // A player naming a missing token learns nothing: not_permitted (the
+    // GM would get unknown_token).
     send_intent(&mut ws, "m3", move_intent("nobody", &[(0.0, 0.0)])).await;
     let r = recv_rejected(&mut ws).await;
     assert_eq!(
         (r.code.as_str(), r.client_intent_id.as_str()),
-        ("unknown_token", "m3")
+        ("not_permitted", "m3")
     );
     send_intent(&mut ws, "m4", move_intent("token-aria", &[])).await;
     let r = recv_rejected(&mut ws).await;
@@ -213,8 +215,8 @@ async fn move_token_emits_event_with_distance_and_increasing_seq() {
 #[tokio::test]
 async fn events_reach_every_client_and_late_joiners_see_new_state() {
     let addr = start_server().await;
-    let (mut a, _) = join(addr, "p").await;
-    let (mut b, _) = join(addr, "gm").await;
+    let (mut a, _) = join(addr, "gm").await;
+    let (mut b, _) = join(addr, "p").await;
 
     send_intent(&mut a, "a1", move_intent("token-goblin", &[(455.0, 245.0)])).await;
     let seen_by_a = recv_event(&mut a).await;
@@ -222,7 +224,7 @@ async fn events_reach_every_client_and_late_joiners_see_new_state() {
     assert_eq!(seen_by_a, seen_by_b);
     assert_eq!(seen_by_b.seq, 1);
     assert_eq!(seen_by_b.client_intent_id, "a1");
-    assert_eq!(seen_by_b.actor_user_id, "mock-player");
+    assert_eq!(seen_by_b.actor_user_id, "mock-gm");
 
     let (_c, snapshot) = join(addr, "p").await;
     assert_eq!(snapshot.seq, 1);
@@ -271,6 +273,28 @@ async fn chat_is_broadcast_and_empty_or_long_chat_is_rejected() {
         ("empty_chat", "c2")
     );
 
+    // Whitespace alone is empty too, and the text is posted trimmed.
+    send_intent(
+        &mut ws,
+        "c2b",
+        intent::Kind::Chat(ChatIntent {
+            text: " \t\n ".into(),
+        }),
+    )
+    .await;
+    assert_eq!(recv_rejected(&mut ws).await.code, "empty_chat");
+    send_intent(
+        &mut ws,
+        "c2c",
+        intent::Kind::Chat(ChatIntent {
+            text: "  padded  ".into(),
+        }),
+    )
+    .await;
+    let e = recv_event(&mut ws).await;
+    assert_eq!(e.seq, 2);
+    assert!(matches!(e.kind, Some(event::Kind::ChatPosted(c)) if c.text == "padded"));
+
     send_intent(
         &mut ws,
         "c3",
@@ -290,7 +314,7 @@ async fn chat_is_broadcast_and_empty_or_long_chat_is_rejected() {
         }),
     )
     .await;
-    assert_eq!(recv_event(&mut ws).await.seq, 2);
+    assert_eq!(recv_event(&mut ws).await.seq, 3);
 }
 
 fn rolled(e: Event) -> tt_contracts::v1::RollResult {
@@ -361,7 +385,7 @@ async fn dice_rolls_follow_notation_modes_and_visibility() {
     let r = recv_rejected(&mut ws).await;
     assert_eq!(
         (r.code.as_str(), r.client_intent_id.as_str()),
-        ("bad_notation", "r4")
+        ("dice_syntax", "r4")
     );
 }
 
@@ -448,4 +472,116 @@ async fn text_frames_are_ignored_and_oversized_messages_close() {
     .unwrap()
     .unwrap();
     expect_closed(&mut ws).await;
+}
+
+#[tokio::test]
+async fn media_token_request_is_refused_like_a_server_without_media() {
+    let addr = start_server().await;
+    let (mut ws, _) = join(addr, "p").await;
+    send(
+        &mut ws,
+        client_message::Kind::MediaTokenRequest(MediaTokenRequest {}),
+    )
+    .await;
+    // The request has no id, so the refusal has an empty client_intent_id; it
+    // used no seq.
+    let r = recv_rejected(&mut ws).await;
+    assert_eq!(
+        (r.code.as_str(), r.client_intent_id.as_str()),
+        ("media_not_configured", "")
+    );
+    send_intent(
+        &mut ws,
+        "c1",
+        intent::Kind::Chat(ChatIntent { text: "hi".into() }),
+    )
+    .await;
+    assert_eq!(recv_event(&mut ws).await.seq, 1);
+}
+
+#[tokio::test]
+async fn an_intent_with_no_kind_is_malformed() {
+    let addr = start_server().await;
+    let (mut ws, _) = join(addr, "p").await;
+    send(
+        &mut ws,
+        client_message::Kind::Intent(Intent {
+            client_intent_id: "k1".into(),
+            kind: None,
+        }),
+    )
+    .await;
+    let r = recv_rejected(&mut ws).await;
+    assert_eq!(
+        (r.code.as_str(), r.client_intent_id.as_str()),
+        ("malformed_intent", "k1")
+    );
+}
+
+#[tokio::test]
+async fn hidden_tokens_and_gm_only_rolls_do_not_reach_a_player_but_the_seq_has_gaps() {
+    let addr = start_server().await;
+    let (mut gm, _) = join(addr, "gm").await;
+    let (mut player, _) = join(addr, "p").await;
+
+    // The GM makes a hidden prop (seq 1), moves it (2), rolls a secret die
+    // (3), removes it (4), then chats (5): the player sees only the chat.
+    send_intent(
+        &mut gm,
+        "h1",
+        intent::Kind::CreateToken(CreateTokenIntent {
+            scene_id: "scene-mock".into(),
+            position: Some(Vec2 { x: 0.0, y: 0.0 }),
+            hidden: true,
+            ..Default::default()
+        }),
+    )
+    .await;
+    assert_eq!(recv_event(&mut gm).await.seq, 1);
+    // Late joiners do not get the hidden token in the Snapshot either.
+    let (_late_gm, snapshot) = join(addr, "gm").await;
+    assert!(snapshot.tokens.iter().any(|t| t.token_id == "token-new-1"));
+    let (_late, snapshot) = join(addr, "p").await;
+    assert!(snapshot.tokens.iter().all(|t| t.token_id != "token-new-1"));
+    assert_eq!(snapshot.seq, 1);
+
+    send_intent(&mut gm, "h2", move_intent("token-new-1", &[(70.0, 0.0)])).await;
+    assert_eq!(recv_event(&mut gm).await.seq, 2);
+    send_intent(
+        &mut gm,
+        "h3",
+        roll_intent("1d20", RollMode::Normal, RollVisibility::GmOnly),
+    )
+    .await;
+    let secret = rolled(recv_event(&mut gm).await);
+    assert_eq!(secret.visibility, RollVisibility::GmOnly as i32);
+    send_intent(
+        &mut gm,
+        "h4",
+        intent::Kind::RemoveToken(RemoveTokenIntent {
+            token_id: "token-new-1".into(),
+        }),
+    )
+    .await;
+    assert_eq!(recv_event(&mut gm).await.seq, 4);
+    send_intent(
+        &mut gm,
+        "h5",
+        intent::Kind::Chat(ChatIntent {
+            text: "hello".into(),
+        }),
+    )
+    .await;
+    assert_eq!(recv_event(&mut gm).await.seq, 5);
+
+    let e = recv_event(&mut player).await;
+    assert_eq!((e.seq, e.client_intent_id.as_str()), (5, "h5"));
+}
+
+#[tokio::test]
+async fn a_player_cannot_move_a_token_they_do_not_control() {
+    let addr = start_server().await;
+    let (mut ws, _) = join(addr, "p").await;
+    send_intent(&mut ws, "m1", move_intent("token-goblin", &[(0.0, 0.0)])).await;
+    assert_eq!(recv_rejected(&mut ws).await.code, "not_permitted");
 }

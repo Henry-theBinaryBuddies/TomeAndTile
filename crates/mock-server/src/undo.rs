@@ -104,6 +104,8 @@ impl Game {
                 .position(|t| t.token_id == before.token_id);
             let kind = match before.token {
                 Some(token) => {
+                    // A put-back token is no longer a removed one.
+                    self.removed_token_hidden.remove(&token.token_id);
                     match exists {
                         Some(i) => self.tokens[i] = token.clone(),
                         None => {
@@ -123,7 +125,9 @@ impl Game {
                 }
                 None => {
                     if let Some(i) = exists {
-                        self.tokens.remove(i);
+                        let gone = self.tokens.remove(i);
+                        self.removed_token_hidden
+                            .insert(gone.token_id.clone(), gone.hidden);
                     }
                     event::Kind::TokenRemoved(TokenRemoved {
                         token_id: before.token_id,

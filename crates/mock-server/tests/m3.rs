@@ -410,9 +410,10 @@ async fn choking_ash_successful_save_halves_damage_and_does_not_blind() {
 }
 
 #[tokio::test]
-async fn a_save_with_no_half_damage_deals_none_on_success_and_rolls_no_damage() {
+async fn a_save_with_no_half_damage_deals_none_on_success_but_still_lists_the_damage_roll() {
     // Sacred Flame (DC 13 DEX, no half): the goblin has no DEX proficiency,
-    // so d20 11 + 2 = 13 meets the DC. Nothing is rolled for damage.
+    // so d20 11 + 2 = 13 meets the DC. As in the real server the damage is
+    // still rolled once and listed, but nothing is applied.
     let addr = start(faces(&[11])).await;
     let (mut player, _) = join(addr, "player").await;
     let (mut gm, _) = join(addr, "gm").await;
@@ -427,11 +428,14 @@ async fn a_save_with_no_half_damage_deals_none_on_success_and_rolls_no_damage() 
     let e = event(&mut player).await;
     let o = &resolution(&e).outcomes[0];
     assert_eq!(o.outcome, HitOutcome::SaveSucceeded as i32);
-    assert!(o.damage.is_empty() && o.damage_rolls.is_empty());
+    assert!(o.damage.is_empty());
+    assert_eq!(o.damage_rolls.len(), 1);
     // The goblin's save: the GM sees the modifier, the player only the total.
     let eg = event(&mut gm).await;
     let save_gm = resolution(&eg).outcomes[0].roll.clone().unwrap();
     assert_eq!(save_gm.modifiers.len(), 1);
+    assert_eq!(save_gm.label, "Dexterity save");
+    assert_eq!(save_gm.modifiers[0].source, "Dexterity");
     let save = o.roll.as_ref().unwrap();
     assert!(save.modifiers.is_empty() && save.dice.is_empty() && save.notation.is_empty());
     assert_eq!(save.total, save_gm.total);
@@ -505,9 +509,11 @@ async fn cure_wounds_is_capped_at_max_hit_points() {
     assert_eq!(o.outcome, HitOutcome::Automatic as i32);
     assert_eq!(o.healing, 8);
     assert!(o.roll.is_none() && o.damage.is_empty());
-    assert_eq!(o.damage_rolls.len(), 1);
-    assert_eq!(o.damage_rolls[0].purpose, RollPurpose::Healing as i32);
-    assert_eq!(o.damage_rolls[0].total, 22);
+    // The healing roll is in healing_rolls, not damage_rolls (#135).
+    assert!(o.damage_rolls.is_empty());
+    assert_eq!(o.healing_rolls.len(), 1);
+    assert_eq!(o.healing_rolls[0].purpose, RollPurpose::Healing as i32);
+    assert_eq!(o.healing_rolls[0].total, 22);
     assert_eq!(upserted(&event(&mut player).await).hp_current, Some(28));
 }
 
@@ -812,9 +818,9 @@ async fn create_and_remove_token_rejections() {
             },
         ),
         (
-            "invalid_controller",
+            "bad_coordinate",
             CreateTokenIntent {
-                controller_user_ids: vec!["mock-gm".into()],
+                position: Some(Vec2 { x: 2.0e6, y: 0.0 }),
                 ..base()
             },
         ),
@@ -1104,14 +1110,15 @@ async fn start_encounter_rejections() {
     .await;
     assert_rejected(&mut gm, "unknown_token").await;
     start_encounter(&mut gm, "ok", "scene-mock", &["token-aria"]).await;
-    // Aria has no creature: initiative bonus 0, so the roll is 1d20+0.
+    // Aria has no creature: initiative bonus 0, so the roll is a plain 1d20,
+    // as the real server writes it.
     let e = event(&mut gm).await;
     match e.kind {
         Some(event::Kind::DiceRolled(d)) => {
             let r = d.roll.unwrap();
             assert_eq!(
                 (r.notation.as_str(), r.total, r.roller_creature_id.as_str()),
-                ("1d20+0", 1, "")
+                ("1d20", 1, "")
             );
         }
         other => panic!("expected dice_rolled, got {other:?}"),
