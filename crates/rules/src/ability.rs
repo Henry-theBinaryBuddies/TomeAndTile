@@ -82,7 +82,9 @@
 //!   copy goes in `damage_rolls` of every outcome of that step.
 //! - Flat: one `AUTOMATIC` outcome per target. Damage parts are rolled once
 //!   and copied to every outcome as above, then `healing_dice` is rolled once
-//!   (purpose `HEALING`) and its total, floored at 0, is `TargetOutcome.healing`.
+//!   (purpose `HEALING`). Its total, floored at 0, is offered as healing, and
+//!   the roll itself goes in `healing_rolls` of every outcome of that step
+//!   (never in `damage_rolls`), so a card can show the dice.
 //! - Apply-effect: see [`crate::conditions`]. With an earlier attack or save
 //!   step it adds the condition to that step's targets (an id goes into the
 //!   outcome's `effects_applied`) and adds no outcome; with none it gives each
@@ -670,6 +672,7 @@ pub fn resolve_ability(
                         effects_applied: Vec::new(),
                         dropped_to_zero: false,
                         step_index: *step_index,
+                        healing_rolls: Vec::new(),
                     };
                     pending.push(pending_for(&o, taken, 0));
                     outcomes.push(o);
@@ -683,7 +686,9 @@ pub fn resolve_ability(
                 healing,
             } => {
                 let damage_rolls = roll_parts(damage, rng, source, ability);
-                let healed = healing.as_ref().map_or(0, |expr| {
+                // Kept whole: the result card shows the dice, `healed` is
+                // the total floored at 0.
+                let healing_roll = healing.as_ref().map(|expr| {
                     roll_result(
                         expr,
                         RollMode::Normal,
@@ -692,9 +697,8 @@ pub fn resolve_ability(
                         &source.creature_id,
                         format!("{} healing", ability.name),
                     )
-                    .total
-                    .max(0)
                 });
+                let healed = healing_roll.as_ref().map_or(0, |r| r.total.max(0));
                 let types: Vec<DamageType> = damage.iter().map(|(_, t)| *t).collect();
                 for (n, (token, _)) in effective.iter().enumerate() {
                     let o = TargetOutcome {
@@ -707,6 +711,7 @@ pub fn resolve_ability(
                         effects_applied: Vec::new(),
                         dropped_to_zero: false,
                         step_index: *step_index,
+                        healing_rolls: healing_roll.iter().cloned().collect(),
                     };
                     pending.push(pending_for(&o, full_damage(&damage_rolls, &types), healed));
                     outcomes.push(o);
@@ -1393,7 +1398,30 @@ mod tests {
             assert!(o.damage_rolls.is_empty());
             assert_eq!(p.healing, 13);
             assert!(p.damage.is_empty());
+            // The roll itself is on the outcome, not among the damage rolls.
+            assert_eq!(o.healing_rolls.len(), 1);
+            let roll = &o.healing_rolls[0];
+            assert_eq!(roll.purpose, RollPurpose::Healing as i32);
+            assert_eq!(roll.label, "Cure Wounds healing");
+            assert_eq!((roll.notation.as_str(), roll.total), ("2d8+6", 13));
         }
+    }
+
+    #[test]
+    fn a_flat_step_without_healing_dice_has_no_healing_rolls() {
+        let src = caster(
+            "x",
+            vec![ability(
+                "zap",
+                "Zap",
+                Some(targeting(TargetShape::Creatures, 0.0, 1)),
+                vec![flat_step(vec![part("1d4", DamageType::Force)], "")],
+            )],
+        );
+        let r = run(&src, "zap", &[at("t", 1.0, brannoch())], &[2]).unwrap();
+        let o = &r.resolution.outcomes[0];
+        assert_eq!(o.damage_rolls.len(), 1);
+        assert!(o.healing_rolls.is_empty());
     }
 
     #[test]

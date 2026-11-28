@@ -101,8 +101,12 @@ export type Warning = Message<"tomeandtile.v1.Warning"> & {
    *   out_of_range           a target is beyond long range, or beyond
    *                          range_feet when there is no long range; the attack
    *                          is still rolled
-   *   too_many_targets       an ability with one attack step lists more targets
-   *                          than max_targets; every target is still resolved
+   *   too_many_targets       an ability that is not a multiattack (at most one
+   *                          attack step) lists more targets than a non-zero
+   *                          max_targets; every target is still resolved. Only
+   *                          for TARGET_SHAPE_CREATURES and _UNSPECIFIED: not
+   *                          for area shapes, SELF or an ability with no
+   *                          targeting
    *   not_enough_resource    resource_key names a resource the creature lacks,
    *                          or it has too few uses; the ability still resolves
    *   extra_targets_ignored  an ability with several attack steps lists more

@@ -117,6 +117,7 @@ impl Campaign {
                 .roll
                 .iter_mut()
                 .chain(outcome.damage_rolls.iter_mut())
+                .chain(outcome.healing_rolls.iter_mut())
             {
                 self.redact_roll(roll, viewer);
             }

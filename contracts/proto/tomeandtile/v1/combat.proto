@@ -10,7 +10,12 @@ message Combatant {
   string token_id = 1;
   // Server-rolled; the GM may overwrite it (ADR 0005).
   int32 initiative = 2;
-  // Tie-breaker and manual ordering; lower acts first among equal initiative.
+  // This combatant's position in the turn order: 0 for the first to act, then
+  // 1, 2 and so on, in the same order as Encounter.combatants. The server
+  // renumbers it to 0..n-1 after every StartEncounterIntent and
+  // SetInitiativeIntent, so it always equals the list index. Clients read the
+  // turn order from the list; a SetInitiativeIntent `order` is only a hint for
+  // where to put the combatant among equal initiatives (lower first).
   uint32 order = 3;
   // What this combatant has used this round. Tracked for warnings only.
   bool action_used = 4;
@@ -26,6 +31,13 @@ message Encounter {
   // Index into `combatants` of whose turn it is.
   uint32 turn_index = 4;
   // Sorted in turn order. A creature that acts twice in a round appears twice.
+  //
+  // At the start of an encounter the order is: initiative, highest first;
+  // then the creature's initiative_bonus, highest first (0 for a token with
+  // no creature); then the order the token ids were listed in
+  // StartEncounterIntent. After a SetInitiativeIntent it is initiative,
+  // highest first, then the `order` the GM gave, then the earlier position in
+  // the list. Both servers follow these rules.
   repeated Combatant combatants = 5;
 }
 
@@ -82,6 +94,13 @@ message TargetOutcome {
   // several attack steps there is one TargetOutcome per step, in step order,
   // and the same token_id may appear more than once.
   uint32 step_index = 9;
+  // The healing roll for this target, purpose ROLL_PURPOSE_HEALING: the
+  // dice behind `healing`. Empty when the step has no healing dice. The
+  // server puts it here and NOT in damage_rolls. `healing` is what was
+  // actually restored (capped at the target's maximum); this roll's total is
+  // what was offered. Redacted like damage_rolls for viewers who cannot see
+  // the roller's sheet.
+  repeated RollResult healing_rolls = 10;
 }
 
 // One use of an ability, from click to done. For non-GM viewers, `warnings`
