@@ -69,8 +69,12 @@ message ChatIntent {
 //   out_of_range           a target is beyond long range, or beyond
 //                          range_feet when there is no long range; the attack
 //                          is still rolled
-//   too_many_targets       an ability with one attack step lists more targets
-//                          than max_targets; every target is still resolved
+//   too_many_targets       an ability that is not a multiattack (at most one
+//                          attack step) lists more targets than a non-zero
+//                          max_targets; every target is still resolved. Only
+//                          for TARGET_SHAPE_CREATURES and _UNSPECIFIED: not
+//                          for area shapes, SELF or an ability with no
+//                          targeting
 //   not_enough_resource    resource_key names a resource the creature lacks,
 //                          or it has too few uses
 //   extra_targets_ignored  an ability with several attack steps lists more
@@ -106,6 +110,11 @@ message UseAbilityIntent {
   // are ignored (warning extra_targets_ignored); steps past the last listed
   // entry are not rolled. TargetOutcome.step_index says which step produced
   // each outcome.
+  //
+  // Every listed id is checked first (unknown_target), whatever the shape. An
+  // ability with no attack step and TARGET_SHAPE_SELF, or no targeting at
+  // all, then affects the source token and ignores the listed ids; with an
+  // attack step it attacks the listed tokens.
   repeated string target_token_ids = 3;
   // For area shapes: where the template is placed and which way it points.
   Vec2 template_origin = 4;
@@ -115,8 +124,11 @@ message UseAbilityIntent {
 
 // GM only: start combat. The server rolls initiative for each listed token:
 // one DiceRolled per combatant (purpose ROLL_PURPOSE_INITIATIVE, GM_ONLY for
-// a hidden token, PUBLIC otherwise), then EncounterUpdated. Duplicate token
-// ids are listed once.
+// every roll when any listed token is hidden, PUBLIC otherwise: one hidden
+// combatant hides the whole encounter from players), then EncounterUpdated.
+// Duplicate token ids are listed once. The turn order is set as described on
+// Encounter.combatants in combat.proto (initiative, then initiative_bonus,
+// then list order).
 //
 // Rejection codes: not_permitted, unknown_scene, no_combatants (empty list),
 // unknown_token (missing, or not on that scene), encounter_running (the scene
@@ -135,7 +147,9 @@ message EndTurnIntent {
 }
 
 // GM only: overwrite a combatant's initiative or position in the order.
-// Answered with EncounterUpdated; the turn stays with the same combatant.
+// Answered with EncounterUpdated; the turn stays with the same combatant. The
+// combatants are re-sorted (initiative, then `order`, then earlier position)
+// and Combatant.order is renumbered to 0..n-1 in the new turn order.
 //
 // Rejection codes: not_permitted, unknown_encounter, unknown_combatant.
 message SetInitiativeIntent {

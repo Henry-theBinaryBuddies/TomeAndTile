@@ -16,7 +16,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file tomeandtile/v1/combat.proto.
  */
 export const file_tomeandtile_v1_combat: GenFile = /*@__PURE__*/
-  fileDesc("Cht0b21lYW5kdGlsZS92MS9jb21iYXQucHJvdG8SDnRvbWVhbmR0aWxlLnYxIqMBCglDb21iYXRhbnQSEAoIdG9rZW5faWQYASABKAkSEgoKaW5pdGlhdGl2ZRgCIAEoBRINCgVvcmRlchgDIAEoDRITCgthY3Rpb25fdXNlZBgEIAEoCBIZChFib251c19hY3Rpb25fdXNlZBgFIAEoCBIVCg1yZWFjdGlvbl91c2VkGAYgASgIEhoKEm1vdmVtZW50X3VzZWRfZmVldBgHIAEoAiKFAQoJRW5jb3VudGVyEhQKDGVuY291bnRlcl9pZBgBIAEoCRIQCghzY2VuZV9pZBgCIAEoCRINCgVyb3VuZBgDIAEoDRISCgp0dXJuX2luZGV4GAQgASgNEi0KCmNvbWJhdGFudHMYBSADKAsyGS50b21lYW5kdGlsZS52MS5Db21iYXRhbnQiWgoNRGFtYWdlQXBwbGllZBIoCgR0eXBlGAEgASgOMhoudG9tZWFuZHRpbGUudjEuRGFtYWdlVHlwZRIOCgZyb2xsZWQYAiABKAUSDwoHYXBwbGllZBgDIAEoBSKwAgoNVGFyZ2V0T3V0Y29tZRIQCgh0b2tlbl9pZBgBIAEoCRIrCgdvdXRjb21lGAIgASgOMhoudG9tZWFuZHRpbGUudjEuSGl0T3V0Y29tZRIoCgRyb2xsGAMgASgLMhoudG9tZWFuZHRpbGUudjEuUm9sbFJlc3VsdBIwCgxkYW1hZ2Vfcm9sbHMYBCADKAsyGi50b21lYW5kdGlsZS52MS5Sb2xsUmVzdWx0Ei0KBmRhbWFnZRgFIAMoCzIdLnRvbWVhbmR0aWxlLnYxLkRhbWFnZUFwcGxpZWQSDwoHaGVhbGluZxgGIAEoBRIXCg9lZmZlY3RzX2FwcGxpZWQYByADKAkSFwoPZHJvcHBlZF90b196ZXJvGAggASgIEhIKCnN0ZXBfaW5kZXgYCSABKA0i8gEKClJlc29sdXRpb24SFQoNcmVzb2x1dGlvbl9pZBgBIAEoCRIXCg9zb3VyY2VfdG9rZW5faWQYAiABKAkSEgoKYWJpbGl0eV9pZBgDIAEoCRIUCgxhYmlsaXR5X25hbWUYBCABKAkSLgoFc3RhdGUYBSABKA4yHy50b21lYW5kdGlsZS52MS5SZXNvbHV0aW9uU3RhdGUSLwoIb3V0Y29tZXMYBiADKAsyHS50b21lYW5kdGlsZS52MS5UYXJnZXRPdXRjb21lEikKCHdhcm5pbmdzGAcgAygLMhcudG9tZWFuZHRpbGUudjEuV2FybmluZyqWAgoPUmVzb2x1dGlvblN0YXRlEiAKHFJFU09MVVRJT05fU1RBVEVfVU5TUEVDSUZJRUQQABIeChpSRVNPTFVUSU9OX1NUQVRFX1RBUkdFVElORxABEiMKH1JFU09MVVRJT05fU1RBVEVfQVRUQUNLX09SX1NBVkUQAhImCiJSRVNPTFVUSU9OX1NUQVRFX0FXQUlUSU5HX1JFQUNUSU9OEAMSGwoXUkVTT0xVVElPTl9TVEFURV9EQU1BR0UQBBIcChhSRVNPTFVUSU9OX1NUQVRFX0VGRkVDVFMQBRIZChVSRVNPTFVUSU9OX1NUQVRFX0RPTkUQBhIeChpSRVNPTFVUSU9OX1NUQVRFX0NBTkNFTExFRBAHKsoBCgpIaXRPdXRjb21lEhsKF0hJVF9PVVRDT01FX1VOU1BFQ0lGSUVEEAASEwoPSElUX09VVENPTUVfSElUEAESHAoYSElUX09VVENPTUVfQ1JJVElDQUxfSElUEAISFAoQSElUX09VVENPTUVfTUlTUxADEhsKF0hJVF9PVVRDT01FX1NBVkVfRkFJTEVEEAQSHgoaSElUX09VVENPTUVfU0FWRV9TVUNDRUVERUQQBRIZChVISVRfT1VUQ09NRV9BVVRPTUFUSUMQBmIGcHJvdG8z", [file_tomeandtile_v1_common, file_tomeandtile_v1_creature, file_tomeandtile_v1_dice]);
+  fileDesc("Cht0b21lYW5kdGlsZS92MS9jb21iYXQucHJvdG8SDnRvbWVhbmR0aWxlLnYxIqMBCglDb21iYXRhbnQSEAoIdG9rZW5faWQYASABKAkSEgoKaW5pdGlhdGl2ZRgCIAEoBRINCgVvcmRlchgDIAEoDRITCgthY3Rpb25fdXNlZBgEIAEoCBIZChFib251c19hY3Rpb25fdXNlZBgFIAEoCBIVCg1yZWFjdGlvbl91c2VkGAYgASgIEhoKEm1vdmVtZW50X3VzZWRfZmVldBgHIAEoAiKFAQoJRW5jb3VudGVyEhQKDGVuY291bnRlcl9pZBgBIAEoCRIQCghzY2VuZV9pZBgCIAEoCRINCgVyb3VuZBgDIAEoDRISCgp0dXJuX2luZGV4GAQgASgNEi0KCmNvbWJhdGFudHMYBSADKAsyGS50b21lYW5kdGlsZS52MS5Db21iYXRhbnQiWgoNRGFtYWdlQXBwbGllZBIoCgR0eXBlGAEgASgOMhoudG9tZWFuZHRpbGUudjEuRGFtYWdlVHlwZRIOCgZyb2xsZWQYAiABKAUSDwoHYXBwbGllZBgDIAEoBSLjAgoNVGFyZ2V0T3V0Y29tZRIQCgh0b2tlbl9pZBgBIAEoCRIrCgdvdXRjb21lGAIgASgOMhoudG9tZWFuZHRpbGUudjEuSGl0T3V0Y29tZRIoCgRyb2xsGAMgASgLMhoudG9tZWFuZHRpbGUudjEuUm9sbFJlc3VsdBIwCgxkYW1hZ2Vfcm9sbHMYBCADKAsyGi50b21lYW5kdGlsZS52MS5Sb2xsUmVzdWx0Ei0KBmRhbWFnZRgFIAMoCzIdLnRvbWVhbmR0aWxlLnYxLkRhbWFnZUFwcGxpZWQSDwoHaGVhbGluZxgGIAEoBRIXCg9lZmZlY3RzX2FwcGxpZWQYByADKAkSFwoPZHJvcHBlZF90b196ZXJvGAggASgIEhIKCnN0ZXBfaW5kZXgYCSABKA0SMQoNaGVhbGluZ19yb2xscxgKIAMoCzIaLnRvbWVhbmR0aWxlLnYxLlJvbGxSZXN1bHQi8gEKClJlc29sdXRpb24SFQoNcmVzb2x1dGlvbl9pZBgBIAEoCRIXCg9zb3VyY2VfdG9rZW5faWQYAiABKAkSEgoKYWJpbGl0eV9pZBgDIAEoCRIUCgxhYmlsaXR5X25hbWUYBCABKAkSLgoFc3RhdGUYBSABKA4yHy50b21lYW5kdGlsZS52MS5SZXNvbHV0aW9uU3RhdGUSLwoIb3V0Y29tZXMYBiADKAsyHS50b21lYW5kdGlsZS52MS5UYXJnZXRPdXRjb21lEikKCHdhcm5pbmdzGAcgAygLMhcudG9tZWFuZHRpbGUudjEuV2FybmluZyqWAgoPUmVzb2x1dGlvblN0YXRlEiAKHFJFU09MVVRJT05fU1RBVEVfVU5TUEVDSUZJRUQQABIeChpSRVNPTFVUSU9OX1NUQVRFX1RBUkdFVElORxABEiMKH1JFU09MVVRJT05fU1RBVEVfQVRUQUNLX09SX1NBVkUQAhImCiJSRVNPTFVUSU9OX1NUQVRFX0FXQUlUSU5HX1JFQUNUSU9OEAMSGwoXUkVTT0xVVElPTl9TVEFURV9EQU1BR0UQBBIcChhSRVNPTFVUSU9OX1NUQVRFX0VGRkVDVFMQBRIZChVSRVNPTFVUSU9OX1NUQVRFX0RPTkUQBhIeChpSRVNPTFVUSU9OX1NUQVRFX0NBTkNFTExFRBAHKsoBCgpIaXRPdXRjb21lEhsKF0hJVF9PVVRDT01FX1VOU1BFQ0lGSUVEEAASEwoPSElUX09VVENPTUVfSElUEAESHAoYSElUX09VVENPTUVfQ1JJVElDQUxfSElUEAISFAoQSElUX09VVENPTUVfTUlTUxADEhsKF0hJVF9PVVRDT01FX1NBVkVfRkFJTEVEEAQSHgoaSElUX09VVENPTUVfU0FWRV9TVUNDRUVERUQQBRIZChVISVRfT1VUQ09NRV9BVVRPTUFUSUMQBmIGcHJvdG8z", [file_tomeandtile_v1_common, file_tomeandtile_v1_creature, file_tomeandtile_v1_dice]);
 
 /**
  * @generated from message tomeandtile.v1.Combatant
@@ -35,7 +35,12 @@ export type Combatant = Message<"tomeandtile.v1.Combatant"> & {
   initiative: number;
 
   /**
-   * Tie-breaker and manual ordering; lower acts first among equal initiative.
+   * This combatant's position in the turn order: 0 for the first to act, then
+   * 1, 2 and so on, in the same order as Encounter.combatants. The server
+   * renumbers it to 0..n-1 after every StartEncounterIntent and
+   * SetInitiativeIntent, so it always equals the list index. Clients read the
+   * turn order from the list; a SetInitiativeIntent `order` is only a hint for
+   * where to put the combatant among equal initiatives (lower first).
    *
    * @generated from field: uint32 order = 3;
    */
@@ -99,6 +104,13 @@ export type Encounter = Message<"tomeandtile.v1.Encounter"> & {
 
   /**
    * Sorted in turn order. A creature that acts twice in a round appears twice.
+   *
+   * At the start of an encounter the order is: initiative, highest first;
+   * then the creature's initiative_bonus, highest first (0 for a token with
+   * no creature); then the order the token ids were listed in
+   * StartEncounterIntent. After a SetInitiativeIntent it is initiative,
+   * highest first, then the `order` the GM gave, then the earlier position in
+   * the list. Both servers follow these rules.
    *
    * @generated from field: repeated tomeandtile.v1.Combatant combatants = 5;
    */
@@ -206,6 +218,18 @@ export type TargetOutcome = Message<"tomeandtile.v1.TargetOutcome"> & {
    * @generated from field: uint32 step_index = 9;
    */
   stepIndex: number;
+
+  /**
+   * The healing roll for this target, purpose ROLL_PURPOSE_HEALING: the
+   * dice behind `healing`. Empty when the step has no healing dice. The
+   * server puts it here and NOT in damage_rolls. `healing` is what was
+   * actually restored (capped at the target's maximum); this roll's total is
+   * what was offered. Redacted like damage_rolls for viewers who cannot see
+   * the roller's sheet.
+   *
+   * @generated from field: repeated tomeandtile.v1.RollResult healing_rolls = 10;
+   */
+  healingRolls: RollResult[];
 };
 
 /**
