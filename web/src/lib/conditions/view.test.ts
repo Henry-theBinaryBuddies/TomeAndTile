@@ -1,6 +1,12 @@
 import { create } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
-import { CreatureSchema, Role, SetConditionsIntentSchema, TokenSchema } from '@tomeandtile/contracts';
+import {
+	ConditionTimerSchema,
+	CreatureSchema,
+	Role,
+	SetConditionsIntentSchema,
+	TokenSchema
+} from '@tomeandtile/contracts';
 import {
 	CONDITIONS_UNKNOWN,
 	buildSetConditionsKind,
@@ -8,11 +14,14 @@ import {
 	closesEditor,
 	conditionChanges,
 	conditionDiff,
+	conditionLabel,
 	conditionList,
 	editorOptions,
 	immuneNote,
 	immunityList,
 	shortList,
+	roundOf,
+	timerText,
 	toggleCondition
 } from './view';
 import { conditionName } from './names';
@@ -151,5 +160,125 @@ describe('the GM editor', () => {
 		expect(closesEditor({ key: 'Escape' })).toBe(true);
 		expect(closesEditor({ key: 'Escape', isComposing: true })).toBe(false);
 		expect(closesEditor({ key: 'Enter' })).toBe(false);
+	});
+});
+
+describe('a condition the server repeated', () => {
+	it('is shown once, so the list can be keyed by id', () => {
+		const l = conditionList(token(['prone', 'prone', 'poisoned']));
+		expect(l.items.map((i) => i.id)).toEqual(['prone', 'poisoned']);
+		expect(l.text).toBe('Prone, Poisoned');
+	});
+
+	it('gets one checkbox in the editor, also for an id that is not an SRD one', () => {
+		const ids = editorOptions(['bless', 'bless', 'prone']).map((o) => o.id);
+		expect(ids.filter((i) => i === 'bless')).toHaveLength(1);
+		expect(ids.filter((i) => i === 'prone')).toHaveLength(1);
+	});
+
+	it('is removed once, not twice, when it is unticked', () => {
+		expect(conditionDiff(['prone', 'prone'], [])).toEqual({ add: [], remove: ['prone'] });
+		expect(buildSetConditionsKind('t1', ['prone', 'prone'], ['prone'])).toBeNull();
+	});
+});
+
+describe('timers from the server', () => {
+	const timer = (over: Parameters<typeof create<typeof ConditionTimerSchema>>[1] = {}) =>
+		create(ConditionTimerSchema, {
+			effectId: 'poisoned',
+			encounterId: 'enc-1',
+			sourceTokenId: 't2',
+			endsRound: 4,
+			...over
+		});
+	const names = { t2: { name: 'Ember Wisp' } };
+
+	it('words the start of the source turn', () => {
+		expect(timerText([timer()], names)).toEqual({
+			short: 'ends round 4',
+			long: "Ends at the start of Ember Wisp's turn in round 4."
+		});
+	});
+
+	it('words the end of the source turn', () => {
+		expect(timerText([timer({ atEndOfTurn: true })], names)?.long).toBe(
+			"Ends at the end of Ember Wisp's turn in round 4."
+		);
+	});
+
+	it('says so when the source token is not known', () => {
+		expect(timerText([timer()], {})?.long).toBe("Ends at the start of its source's turn in round 4.");
+	});
+
+	it('says how many rounds are left when the current round is known', () => {
+		expect(timerText([timer()], names, 2)).toEqual({
+			short: '2 rounds left',
+			long: "Ends at the start of Ember Wisp's turn in round 4. That is 2 rounds from now."
+		});
+		expect(timerText([timer()], names, 3)?.short).toBe('1 round left');
+		expect(timerText([timer()], names, 3)?.long).toContain('1 round from now');
+	});
+
+	it('says this round when it ends in the current round', () => {
+		expect(timerText([timer({ atEndOfTurn: true })], names, 4)).toEqual({
+			short: 'ends this round',
+			long: "Ends at the end of Ember Wisp's turn in round 4. That is this round."
+		});
+	});
+
+	it('falls back to the round number when the round is unknown or already past', () => {
+		expect(timerText([timer()], names)?.short).toBe('ends round 4');
+		expect(timerText([timer()], names, 6)?.short).toBe('ends round 4');
+		expect(timerText([timer()], names, 6)?.long).toBe("Ends at the start of Ember Wisp's turn in round 4.");
+	});
+
+	it('finds the round of the encounter that holds the token', () => {
+		const encounters = [
+			{ round: 2, combatants: [{ tokenId: 'a' }] },
+			{ round: 5, combatants: [{ tokenId: 'b' }, { tokenId: 'c' }] }
+		];
+		expect(roundOf(encounters, 'c')).toBe(5);
+		expect(roundOf(encounters, 'a')).toBe(2);
+		expect(roundOf(encounters, 'z')).toBeUndefined();
+		expect(roundOf([], 'a')).toBeUndefined();
+	});
+
+	it('shows the remaining rounds in the list', () => {
+		const t = create(TokenSchema, { tokenId: 't1', name: 'Goblin', conditions: ['poisoned'], conditionTimers: [timer()] });
+		expect(conditionList(t, undefined, names, 2).text).toBe('Poisoned (2 rounds left)');
+		expect(conditionList(t, undefined, names).text).toBe('Poisoned (ends round 4)');
+	});
+
+	it('has nothing to say when there is no timer', () => {
+		expect(timerText([], names)).toBeUndefined();
+	});
+
+	it('is attached to the condition named by effect_id, and to no other', () => {
+		const t = create(TokenSchema, {
+			tokenId: 't1',
+			name: 'Goblin',
+			conditions: ['poisoned', 'prone'],
+			conditionTimers: [timer()]
+		});
+		const l = conditionList(t, undefined, names);
+		const [poisoned, prone] = l.items;
+		expect(poisoned.timer?.short).toBe('ends round 4');
+		expect(prone.timer).toBeUndefined();
+		expect(l.text).toBe('Poisoned (ends round 4), Prone');
+		expect(conditionLabel(prone)).toBe('Prone');
+	});
+
+	it('is part of the full text for screen readers and the tooltip', () => {
+		const t = create(TokenSchema, {
+			tokenId: 't1',
+			name: 'Goblin',
+			conditions: ['poisoned'],
+			conditionTimers: [timer()]
+		});
+		expect(shortList(conditionList(t, undefined, names).items).full).toBe('Poisoned (ends round 4)');
+	});
+
+	it('is not invented: a condition with no timer shows none', () => {
+		expect(conditionList(token(['poisoned'])).items[0].timer).toBeUndefined();
 	});
 });

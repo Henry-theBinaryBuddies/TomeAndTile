@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
 	import { RollMode } from '@tomeandtile/contracts';
-	import { canEditConditions, conditionList, immunityList } from '../conditions';
+	import { canEditConditions, conditionList, immunityList, roundOf } from '../conditions';
 	import ConditionChips from './ConditionChips.svelte';
 	import ConditionEditor from './ConditionEditor.svelte';
 	import { getGameClient } from '../net';
@@ -54,7 +54,12 @@
 		return id ? $panelState.tokens[id] : undefined;
 	});
 	const block = $derived(creature ? statBlockView(creature, actingToken) : null);
-	const conditions = $derived(conditionList(actingToken, creature));
+	const conditions = $derived(conditionList(
+			actingToken,
+			creature,
+			$panelState.tokens,
+			actingToken ? roundOf($panelState.encounters, actingToken.tokenId) : undefined
+		));
 	const immunities = $derived(immunityList(creature));
 	const isGm = $derived(canEditConditions($panelState.role));
 	let editing = $state(false);
@@ -306,7 +311,10 @@
 			{/if}
 			{#if isGm && actingId}
 				{#if editing}
-					<ConditionEditor tokenId={actingId} onclose={closeEditor} />
+					<!-- Keyed: a different acting token starts a new editor, not the old boxes. -->
+					{#key actingId}
+						<ConditionEditor tokenId={actingId} onclose={closeEditor} />
+					{/key}
 				{:else}
 					<button type="button" bind:this={editButton} onclick={() => (editing = true)}>
 						Edit conditions

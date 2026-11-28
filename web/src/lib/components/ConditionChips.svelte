@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { ConditionList } from '../conditions';
+	import { conditionLabel, type ConditionList } from '../conditions';
 
 	let { list }: { list: ConditionList } = $props();
 	let openId = $state<string | null>(null);
@@ -20,15 +20,21 @@
 						type="button"
 						class="chip"
 						aria-expanded={openId === item.id}
-						onclick={() => (openId = openId === item.id ? null : item.id)}>{item.name}</button
+						onclick={() => (openId = openId === item.id ? null : item.id)}
+						>{conditionLabel(item)}</button
 					>
 				{:else}
-					<span class="chip">{item.name}</span>
+					<span class="chip">{conditionLabel(item)}</span>
 				{/if}
 			</li>
 		{/each}
 	</ul>
-	{#if open}<p class="meaning" role="status">{open.name}: {open.meaning}</p>{/if}
+	{#if open}
+		<p class="meaning" role="status">
+			{open.name}: {open.meaning}
+			{#if open.timer}{open.timer.long}{/if}
+		</p>
+	{/if}
 {/if}
 
 <style>

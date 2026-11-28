@@ -24,7 +24,9 @@ const WARNING_TEXT: Record<string, string> = {
 	too_many_targets: 'More targets than this ability allows. All of them were still used.',
 	condition_immune: 'That creature is immune to that condition. It was added anyway.',
 	not_enough_resource: 'Not enough of what this ability uses. It was still used.',
-	extra_targets_ignored: 'Some of the targets were ignored because there were not enough attacks.'
+	extra_targets_ignored: 'Some of the targets were ignored because there were not enough attacks.',
+	duration_not_tracked: 'The condition was added, but the server does not track when it ends.',
+	no_hit_points: 'That token has no hit points, so the damage or healing was shown but not applied.'
 };
 
 /** Plain words for a warning code. The server's own message is never shown. */

@@ -22,12 +22,11 @@
 	const creature = $derived(token ? $gameState.creatures[token.creatureId] : undefined);
 	const name = $derived(token?.name.trim() || 'Unknown');
 	// What the token had when the editor opened: the boxes start from it.
-	const startedWith = untrack(() => [...($gameState.tokens[tokenId]?.conditions ?? [])]);
+	const startedWith = untrack(() => [...new Set($gameState.tokens[tokenId]?.conditions ?? [])]);
 	let selected = $state<string[]>([...startedWith]);
 	const options = $derived(editorOptions(startedWith));
 
 	let sentId = $state<string | null>(null);
-	let sentFrom = $state.raw<unknown>(null);
 	let note = $state('');
 	let form = $state<HTMLElement>();
 
@@ -41,8 +40,9 @@
 			? $gameState.tokenWarnings.warnings.map((w) => warningText(w.code))
 			: []
 	);
-	// The server answers a change with TokenUpserted, which replaces the token object.
-	const saved = $derived(sentId !== null && !rejection && token !== sentFrom);
+	// "Saved." waits for the server's TokenUpserted that answers this very intent. Another
+	// user's update to the same token does not count.
+	const saved = $derived(sentId !== null && !rejection && $gameState.tokenUpdateIds.includes(sentId));
 
 	function save() {
 		const kind = buildSetConditionsKind(tokenId, startedWith, selected);
@@ -51,7 +51,6 @@
 			return;
 		}
 		note = '';
-		sentFrom = token;
 		sentId = client.send(kind);
 		if (!sentId) note = 'Not connected. Nothing was sent.';
 	}

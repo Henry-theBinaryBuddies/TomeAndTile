@@ -93,7 +93,16 @@ export interface PanelState {
 	 * block anything.
 	 */
 	tokenWarnings: { clientIntentId: string; warnings: Warning[] } | null;
+	/**
+	 * Ids of the intents the server has answered with a TokenUpserted, newest last (the last 50).
+	 * An editor that sent an intent waits for its own id here before it says "Saved". An update
+	 * that nobody asked for (another user, a timer) has no id and is not listed.
+	 */
+	tokenUpdateIds: string[];
 }
+
+/** How many answered intent ids `tokenUpdateIds` keeps. */
+export const MAX_TOKEN_UPDATE_IDS = 50;
 
 export function emptyState(): PanelState {
 	return {
@@ -109,7 +118,8 @@ export function emptyState(): PanelState {
 		tokens: {},
 		creatures: {},
 		resolutions: {},
-		tokenWarnings: null
+		tokenWarnings: null,
+		tokenUpdateIds: []
 	};
 }
 
@@ -128,7 +138,8 @@ export function applySnapshot(snapshot: Snapshot): PanelState {
 		tokens: Object.fromEntries(snapshot.tokens.map((t) => [t.tokenId, t])),
 		creatures: Object.fromEntries(snapshot.creatures.map((c) => [c.creatureId, c])),
 		resolutions: {},
-		tokenWarnings: null
+		tokenWarnings: null,
+		tokenUpdateIds: []
 	};
 }
 
@@ -220,7 +231,11 @@ export function applyEvent(state: PanelState, event: Event): PanelState {
 				tokenWarnings:
 					event.warnings.length > 0
 						? { clientIntentId: event.clientIntentId, warnings: [...event.warnings] }
-						: state.tokenWarnings
+						: state.tokenWarnings,
+				tokenUpdateIds:
+					event.clientIntentId !== ''
+						? [...state.tokenUpdateIds, event.clientIntentId].slice(-MAX_TOKEN_UPDATE_IDS)
+						: state.tokenUpdateIds
 			};
 		}
 		case 'tokenMoved': {

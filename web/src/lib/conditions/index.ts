@@ -6,13 +6,17 @@ export {
 	closesEditor,
 	conditionChanges,
 	conditionDiff,
+	conditionLabel,
 	conditionList,
 	editorOptions,
 	immuneNote,
 	immunityList,
 	shortList,
+	roundOf,
+	timerText,
 	toggleCondition,
 	type ConditionDiff,
+	type ConditionItem,
 	type ConditionList,
 	type ShortList
 } from './view';

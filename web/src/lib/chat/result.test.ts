@@ -199,6 +199,13 @@ describe('warnings', () => {
 		for (const t of texts) expect(t).not.toMatch(/_/);
 	});
 
+	it('have plain words for the two codes a token update can bring', () => {
+		for (const code of ['duration_not_tracked', 'no_hit_points']) {
+			expect(warningText(code)).not.toMatch(/_|server added a note/);
+		}
+		expect(warningText('duration_not_tracked')).not.toBe(warningText('no_hit_points'));
+	});
+
 	it('have a fallback for an unknown code that never shows the server message', () => {
 		expect(warningText('brand_new')).toBe('The server added a note about this (brand_new).');
 		expect(warningText('')).toContain('no reason given');
