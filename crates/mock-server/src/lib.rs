@@ -106,6 +106,9 @@ struct Game {
     removed_token_hidden: HashMap<String, bool>,
     /// For each encounter ended by an intent: whether players could see it.
     removed_encounter_visible: HashMap<String, bool>,
+    /// Every event so far, unfiltered, in seq order: an `EventUndone` is
+    /// filtered like the event it undid.
+    log: Vec<Event>,
 }
 
 impl Game {
@@ -136,6 +139,7 @@ impl Game {
             undo_stack: Vec::new(),
             removed_token_hidden: HashMap::new(),
             removed_encounter_visible: HashMap::new(),
+            log: Vec::new(),
         }
     }
 }
@@ -685,6 +689,7 @@ impl Game {
                 record,
             });
         }
+        self.log.extend(events.iter().cloned());
         Ok(events)
     }
 }
@@ -927,6 +932,24 @@ impl Game {
                 }
                 self.redact_resolution_event(&mut out, viewer);
             }
+            // Exactly the viewers who may receive the undone original,
+            // judged now. An original not in the log is GM only.
+            Some(event::Kind::EventUndone(u)) if !gm => {
+                let original = self.log.iter().find(|e| e.seq == u.undone_seq)?;
+                let visible = match &original.kind {
+                    // A removed token that undo put back is judged by the
+                    // restored token, not by the flag kept for removed ones.
+                    Some(event::Kind::TokenRemoved(r))
+                        if self.tokens.iter().any(|t| t.token_id == r.token_id) =>
+                    {
+                        self.token_visible(&r.token_id)
+                    }
+                    _ => self.event_for(original, viewer).is_some(),
+                };
+                if !visible {
+                    return None;
+                }
+            }
             // Sheets go only to viewers who may see them, as in the Snapshot.
             Some(event::Kind::CreatureUpserted(c)) => {
                 let creature = c.creature.as_ref()?;
@@ -1048,7 +1071,6 @@ impl Game {
         group.undo = Some(UndoRecord {
             moved: true,
             before: vec![Before {
-                index,
                 token_id: m.token_id.clone(),
                 token: Some(before),
             }],
@@ -1224,8 +1246,9 @@ mod tests {
         goblin.hp_current = None;
         goblin.hp_max = None;
 
-        // Healing: shown on the card, not applied. Only the caster's token
-        // is upserted (it spent a slot).
+        // Healing: the roll is on the card, nothing is restored (healing 0)
+        // and nothing applied. Only the caster's token is upserted (it spent
+        // a slot).
         let group = use_ability(&mut game, "token-maribel", "cure-wounds", "token-goblin");
         assert_eq!(group.events.len(), 2);
         let (event::Kind::ResolutionUpdated(r), warnings) = &group.events[0] else {
@@ -1234,7 +1257,7 @@ mod tests {
         let codes: Vec<&str> = warnings.iter().map(|w| w.code.as_str()).collect();
         assert_eq!(codes, ["no_hit_points"]);
         let o = &r.resolution.as_ref().unwrap().outcomes[0];
-        assert_eq!(o.healing, 8);
+        assert_eq!((o.healing, o.healing_rolls[0].total), (0, 8));
 
         // Damage: the damage is listed, the condition still lands, HP stays unset.
         let group = use_ability(&mut game, "token-ember-wisp", "choking-ash", "token-goblin");

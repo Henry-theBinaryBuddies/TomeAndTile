@@ -245,14 +245,15 @@ impl Run {
         false
     }
 
-    /// Heal the target; the hit points restored, or the rolled amount shown
-    /// (not applied) with a warning when it has no hit points.
+    /// Heal the target; the hit points restored. A target with no hit points
+    /// restores 0 and gets one `no_hit_points` warning, as in the real
+    /// server: the rolled amount is still on the outcome's healing roll.
     fn heal(&mut self, token_id: &str, amount: i32) -> i32 {
         if has_hp(&self.work_mut(token_id).token) {
             return apply_healing(&mut self.work_mut(token_id).token, amount);
         }
         self.warn_no_hp(token_id);
-        amount.max(0)
+        0
     }
 
     fn warn_no_hp(&mut self, token_id: &str) {
@@ -849,7 +850,6 @@ impl Game {
                     Vec::new(),
                 ));
                 before.push(Before {
-                    index: w.index,
                     token_id: token.token_id.clone(),
                     token: Some(w.before),
                 });
@@ -869,9 +869,11 @@ impl Game {
                 }),
                 Vec::new(),
             ));
-            if before.iter().all(|b: &Before| b.index != source_index) {
+            if before
+                .iter()
+                .all(|b: &Before| b.token_id != current.token_id)
+            {
                 before.push(Before {
-                    index: source_index,
                     token_id: current.token_id.clone(),
                     token: Some(current),
                 });

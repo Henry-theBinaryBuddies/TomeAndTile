@@ -124,7 +124,7 @@ impl Game {
         token.hp_current = Some(s.hp_current);
         token.hp_temp = Some(s.hp_temp);
         refresh_health(token);
-        Ok(token_group(index, before, token.clone()))
+        Ok(token_group(before, token.clone()))
     }
 
     pub(crate) fn set_conditions(
@@ -179,7 +179,7 @@ impl Game {
             ));
         }
         token.conditions = conditions;
-        Ok(token_group(index, before, token.clone()))
+        Ok(token_group(before, token.clone()))
     }
 
     pub(crate) fn create_token(
@@ -303,7 +303,6 @@ impl Game {
         }
         let creature_event = creature.filter(|_| !controllers.is_empty()).cloned();
         let token_id = token.token_id.clone();
-        let index = self.tokens.len();
         self.tokens.push(token.clone());
 
         let mut events = vec![(
@@ -323,7 +322,6 @@ impl Game {
             undo: Some(UndoRecord {
                 moved: false,
                 before: vec![Before {
-                    index,
                     token_id,
                     token: None,
                 }],
@@ -359,7 +357,6 @@ impl Game {
         group.undo = Some(UndoRecord {
             moved: false,
             before: vec![Before {
-                index,
                 token_id: r.token_id.clone(),
                 token: Some(before),
             }],
@@ -369,7 +366,7 @@ impl Game {
 }
 
 /// One `TokenUpserted` for a token that changed, undoable back to `before`.
-fn token_group(index: usize, before: Token, after: Token) -> Group {
+fn token_group(before: Token, after: Token) -> Group {
     let token_id = after.token_id.clone();
     let mut group = Group::one(event::Kind::TokenUpserted(TokenUpserted {
         token: Some(after),
@@ -377,7 +374,6 @@ fn token_group(index: usize, before: Token, after: Token) -> Group {
     group.undo = Some(UndoRecord {
         moved: false,
         before: vec![Before {
-            index,
             token_id,
             token: Some(before),
         }],

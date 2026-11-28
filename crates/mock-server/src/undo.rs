@@ -2,15 +2,14 @@
 //! changed. The mock keeps no dependency check; see the README.
 
 use tt_contracts::v1::{
-    event, EventUndone, Token, TokenMoved, TokenRemoved, TokenUpserted, UndoIntent,
+    event, CreatureUpserted, EventUndone, Token, TokenMoved, TokenRemoved, TokenUpserted,
+    UndoIntent,
 };
 
 use crate::{not_permitted, Game, Group, Rejection};
 
 /// One token's state before a group changed it.
 pub(crate) struct Before {
-    /// Where the token sat in the token list, so a removed one goes back there.
-    pub index: usize,
     pub token_id: String,
     /// `None`: the group created the token.
     pub token: Option<Token>,
@@ -96,8 +95,25 @@ impl Game {
         };
         self.groups[pos].undone = true;
 
+        // As in the real server: the tokens the group changed in the order of
+        // the token list as it stands now, a removed one (not in the list)
+        // last.
+        let mut befores = group.record.before;
+        befores.sort_by_key(|b| {
+            self.tokens
+                .iter()
+                .position(|t| t.token_id == b.token_id)
+                .unwrap_or(usize::MAX)
+        });
+        let (cell_size, feet_per_cell) = self
+            .template
+            .scenes
+            .first()
+            .and_then(|s| s.grid.as_ref())
+            .map(|g| (g.cell_size, g.feet_per_cell))
+            .unwrap_or((0.0, 0.0));
         let mut events = Vec::new();
-        for before in group.record.before {
+        for before in befores {
             let exists = self
                 .tokens
                 .iter()
@@ -106,21 +122,57 @@ impl Game {
                 Some(token) => {
                     // A put-back token is no longer a removed one.
                     self.removed_token_hidden.remove(&token.token_id);
+                    let moved_from = exists.and_then(|i| self.tokens[i].position);
                     match exists {
                         Some(i) => self.tokens[i] = token.clone(),
-                        None => {
-                            let at = before.index.min(self.tokens.len());
-                            self.tokens.insert(at, token.clone());
-                        }
+                        // A token put back goes to the end of the list.
+                        None => self.tokens.push(token.clone()),
                     }
                     match (group.record.moved, token.position) {
                         (true, Some(position)) => event::Kind::TokenMoved(TokenMoved {
                             token_id: token.token_id,
                             path: vec![position],
                             level_id: token.level_id,
-                            distance_feet: 0.0,
+                            distance_feet: moved_from.map_or(0.0, |from| {
+                                crate::path_distance_feet(
+                                    &from,
+                                    &[position],
+                                    cell_size,
+                                    feet_per_cell,
+                                )
+                            }),
                         }),
-                        _ => event::Kind::TokenUpserted(TokenUpserted { token: Some(token) }),
+                        _ => {
+                            // A put-back token with controllers brings its
+                            // sheet with it, for the new controllers.
+                            if exists.is_none() && !token.controller_user_ids.is_empty() {
+                                let sheet = self
+                                    .template
+                                    .creatures
+                                    .iter()
+                                    .find(|c| {
+                                        !token.creature_id.is_empty()
+                                            && c.creature_id == token.creature_id
+                                    })
+                                    .cloned();
+                                if let Some(creature) = sheet {
+                                    events.push((
+                                        event::Kind::TokenUpserted(TokenUpserted {
+                                            token: Some(token.clone()),
+                                        }),
+                                        Vec::new(),
+                                    ));
+                                    events.push((
+                                        event::Kind::CreatureUpserted(CreatureUpserted {
+                                            creature: Some(creature),
+                                        }),
+                                        Vec::new(),
+                                    ));
+                                    continue;
+                                }
+                            }
+                            event::Kind::TokenUpserted(TokenUpserted { token: Some(token) })
+                        }
                     }
                 }
                 None => {

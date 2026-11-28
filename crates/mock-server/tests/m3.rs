@@ -1270,8 +1270,9 @@ async fn undo_of_set_conditions_create_remove_and_move() {
     event(&mut gm).await;
     let (_ws, s) = join(addr, "gm").await;
     assert_eq!(
-        s.tokens[1].token_id, "token-goblin",
-        "back in its old place"
+        s.tokens.last().map(|t| t.token_id.as_str()),
+        Some("token-goblin"),
+        "put back at the end of the list, as the real server does"
     );
 
     // seq 7: create a token; undoing removes it.
