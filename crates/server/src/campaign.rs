@@ -13,10 +13,10 @@ use tt_contracts::v1::{
     MoveTokenIntent, RemoveTokenIntent, ResolutionState, ResolutionUpdated, Role, RollDiceIntent,
     RollMode, RollPurpose, RollResult, RollVisibility, Scene, SceneUpserted, SetConditionsIntent,
     SetControllersIntent, SetHitPointsIntent, SetInitiativeIntent, SetLevelBackgroundIntent,
-    Snapshot, StartEncounterIntent, Token, TokenMoved, TokenRemoved, TokenUpserted, UndoIntent,
-    UseAbilityIntent, Vec2, Warning,
+    Snapshot, StartEncounterIntent, Token, TokenMoved, TokenRemoved, TokenResource, TokenUpserted,
+    UndoIntent, UseAbilityIntent, Vec2, Warning,
 };
-use tt_rules::ability::{resolve_ability, ResolveError};
+use tt_rules::ability::{attack_step_count, resolve_ability, ResolveError};
 use tt_rules::conditions::expire_timers;
 use tt_rules::damage::health_state;
 use tt_rules::dice::{self, Expr};
@@ -37,8 +37,9 @@ pub const MAX_COORDINATE: f32 = 1_000_000.0;
 pub const MAX_TOKENS: usize = 500;
 /// Longest token name, in characters.
 pub const MAX_TOKEN_NAME_CHARS: usize = 120;
-/// Most conditions on one token.
-pub const MAX_CONDITIONS: usize = 32;
+/// Most conditions on one token. The rules crate owns the value, so its
+/// `apply_condition` cap and every server check are the same number.
+pub const MAX_CONDITIONS: usize = tt_rules::conditions::MAX_CONDITIONS;
 /// Largest temporary hit point value accepted.
 pub const MAX_TEMP_HP: i32 = 999;
 
@@ -50,6 +51,26 @@ pub const MAX_CREATURE_NAME_CHARS: usize = 120;
 pub const MAX_ABILITIES: usize = 200;
 /// Most resources on one imported creature.
 pub const MAX_RESOURCES: usize = 50;
+/// Most target ids in one `UseAbilityIntent`.
+pub const MAX_TARGETS: usize = 64;
+/// Most effect steps in one imported ability.
+pub const MAX_STEPS_PER_ABILITY: usize = 16;
+/// Most damage parts in one imported attack, save or flat step.
+pub const MAX_DAMAGE_PARTS_PER_STEP: usize = 16;
+/// Largest imported speed or targeting distance, in feet.
+pub const MAX_DISTANCE_FEET: f32 = 100_000.0;
+/// Largest imported armor class.
+pub const MAX_ARMOR_CLASS: i32 = 50;
+/// Range of an imported ability score.
+pub const ABILITY_SCORE_RANGE: std::ops::RangeInclusive<i32> = 1..=30;
+/// Largest imported proficiency bonus.
+pub const MAX_PROFICIENCY_BONUS: i32 = 10;
+/// Largest imported passive Perception.
+pub const MAX_PASSIVE_PERCEPTION: i32 = 100;
+/// Range of an imported recharge `min_roll` (a d6).
+pub const RECHARGE_ROLL_RANGE: std::ops::RangeInclusive<u32> = 2..=6;
+/// Longest imported portrait URL, in bytes.
+pub const MAX_PORTRAIT_URL_BYTES: usize = 2048;
 
 /// An intent refused outright. `code` is a stable snake_case string.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +158,10 @@ pub struct Campaign {
     /// answer (`view.rs`). Undo (#101) must delete the entry when it puts a
     /// token back.
     pub removed_token_hidden: HashMap<String, bool>,
+    /// For each encounter ended by `EndEncounterIntent`: whether players
+    /// could see it when it ended. Same purpose as `removed_token_hidden`,
+    /// for `EncounterEnded` (#133).
+    pub removed_encounter_visible: HashMap<String, bool>,
 }
 
 /// What [`Campaign::import_creature`] did.
@@ -144,6 +169,9 @@ pub struct Campaign {
 pub struct ImportOutcome {
     /// The appended event, to broadcast.
     pub event: Event,
+    /// One `TokenUpserted` after `event` for each token linked to the sheet
+    /// whose live state the re-import changed (see [`fill_live_state`]).
+    pub token_events: Vec<Event>,
     /// The sheet as stored, with its server id.
     pub creature: Creature,
     /// True if it replaced an earlier import.
@@ -173,6 +201,15 @@ impl Campaign {
             if let Some(max) = t.hp_max {
                 t.health_state = health_state(t.hp_current.unwrap_or(max), max) as i32;
             }
+            // Fill (or reconcile) the live resource and recharge state of
+            // every token that has a sheet, so a seed needs no such fields.
+            if let Some(c) = snapshot
+                .creatures
+                .iter()
+                .find(|c| !t.creature_id.is_empty() && c.creature_id == t.creature_id)
+            {
+                fill_live_state(t, c);
+            }
         }
         Self {
             campaign_id,
@@ -187,6 +224,7 @@ impl Campaign {
             log: Vec::new(),
             groups: Vec::new(),
             removed_token_hidden: HashMap::new(),
+            removed_encounter_visible: HashMap::new(),
         }
     }
 
@@ -209,13 +247,18 @@ impl Campaign {
     ///   so an import never undoes ownership the GM set.
     /// * A re-import matches on a non-empty `provenance.source` AND a
     ///   non-empty `provenance.external_id`. Tokens linked to the sheet keep
-    ///   their own hit points.
+    ///   their own hit points, and their live resources and spent recharge
+    ///   abilities are reconciled with the new sheet ([`fill_live_state`]):
+    ///   a kept pool keeps its current value clamped to the new maximum, a
+    ///   new key starts at the sheet's value, a removed key or ability is
+    ///   dropped.
     ///
     /// Appends one `CreatureUpserted` (empty `client_intent_id`, the active
-    /// scene, `warnings` on it) to the log. The group recorded for it is
+    /// scene, `warnings` on it) to the log, then one `TokenUpserted` for each
+    /// linked token whose state changed. The group recorded for them is
     /// `NotUndoable`: an import cannot be undone, but it lists the creature
-    /// so an earlier undoable change to the same sheet can no longer be
-    /// undone past it.
+    /// and those tokens so an earlier undoable change to the same sheet or
+    /// token can no longer be undone past it.
     pub fn import_creature(
         &mut self,
         actor_user_id: &str,
@@ -271,12 +314,40 @@ impl Campaign {
             })),
         };
         self.log.push(event.clone());
+        let first_seq = event.seq;
+        let mut token_events = Vec::new();
+        let mut changed_token_ids = Vec::new();
+        for i in 0..self.tokens.len() {
+            if self.tokens[i].creature_id != creature.creature_id {
+                continue;
+            }
+            let mut token = self.tokens[i].clone();
+            if !fill_live_state(&mut token, &creature) {
+                continue;
+            }
+            self.tokens[i] = token.clone();
+            self.seq += 1;
+            let ev = Event {
+                seq: self.seq,
+                at_ms: now_ms,
+                scene_id: token.scene_id.clone(),
+                actor_user_id: actor_user_id.to_string(),
+                client_intent_id: String::new(),
+                warnings: Vec::new(),
+                kind: Some(event::Kind::TokenUpserted(TokenUpserted {
+                    token: Some(token.clone()),
+                })),
+            };
+            self.log.push(ev.clone());
+            token_events.push(ev);
+            changed_token_ids.push(token.token_id);
+        }
         self.groups.push(AppliedGroup {
-            first_seq: self.seq,
+            first_seq,
             last_seq: self.seq,
             actor_user_id: actor_user_id.to_string(),
             client_intent_id: String::new(),
-            changed_token_ids: Vec::new(),
+            changed_token_ids,
             changed_creature_ids: vec![creature.creature_id.clone()],
             kind: GroupKind::NotUndoable,
             before_tokens: Vec::new(),
@@ -285,6 +356,7 @@ impl Campaign {
         });
         Ok(ImportOutcome {
             event,
+            token_events,
             creature,
             replaced,
         })
@@ -413,6 +485,8 @@ impl Campaign {
     /// Order of refusals: permission (a player naming a missing, hidden or
     /// uncontrolled source gets `not_permitted`, so no GM creature's abilities
     /// leak), `unknown_token` (GM), `no_creature`, `unknown_ability`,
+    /// `too_many_targets` (more than [`MAX_TARGETS`] ids), `duplicate_target`
+    /// (an id more often than the ability has attack steps, at least once),
     /// `unknown_target`, then the engine's `no_targets` / `not_implemented`,
     /// then `rng_unavailable`. A dice error in the ability's own data is
     /// reported as `not_implemented`: the client's request was fine.
@@ -447,16 +521,46 @@ impl Campaign {
                 "the source token has no creature",
             ));
         };
-        let source = self.creatures[creature_idx].clone();
-        if !source
+        // The rules engine sees the creature with this token's live state:
+        // its pools and its spent recharge abilities (ADR 0016).
+        let source = {
+            let mut c = self.creatures[creature_idx].clone();
+            apply_live_state(&mut c, &source_token);
+            c
+        };
+        let Some(ability) = source
             .abilities
             .iter()
-            .any(|a| a.ability_id == u.ability_id)
-        {
+            .find(|a| a.ability_id == u.ability_id)
+        else {
             return Err(Rejection::new(
                 "unknown_ability",
                 format!("the creature has no ability {:?}", u.ability_id),
             ));
+        };
+        // Counts first, before any per-id work: a huge or repeated list must
+        // cost a few comparisons, not a roll and a log entry per copy.
+        if u.target_token_ids.len() > MAX_TARGETS {
+            return Err(Rejection::new(
+                "too_many_targets",
+                format!("an ability may list at most {MAX_TARGETS} targets"),
+            ));
+        }
+        // One id once, except a multiattack (several attack steps), where
+        // attack step `n` takes target `n`: at most once per attack step.
+        let allowed_copies = attack_step_count(ability).max(1);
+        let mut copies: HashMap<&str, usize> = HashMap::new();
+        for id in &u.target_token_ids {
+            let n = copies.entry(id.as_str()).or_insert(0);
+            *n += 1;
+            if *n > allowed_copies {
+                return Err(Rejection::new(
+                    "duplicate_target",
+                    format!(
+                        "token {id:?} is listed more than {allowed_copies} time(s); only a multiattack may repeat a target, once per attack step"
+                    ),
+                ));
+            }
         }
         // Targets, in the order listed. A hidden token is unknown to a player.
         let mut targets: Vec<(Token, Creature)> = Vec::with_capacity(u.target_token_ids.len());
@@ -528,6 +632,7 @@ impl Campaign {
         // outcome of that step; every copy gets the same id. Attack steps roll
         // per target, so equal-looking rolls there stay separate rolls.
         let mut shared: HashMap<(u32, usize), String> = HashMap::new();
+        let mut shared_healing: HashMap<(u32, usize), String> = HashMap::new();
         for outcome in &mut resolution.outcomes {
             let step = outcome.step_index;
             let step_shares = matches!(
@@ -547,10 +652,19 @@ impl Campaign {
                     ids.next_id(now_ms)
                 };
             }
+            // The healing roll of a flat step is copied to every outcome of
+            // the step, so it shares one id like the damage rolls.
+            for (n, roll) in outcome.healing_rolls.iter_mut().enumerate() {
+                roll.roll_id = shared_healing
+                    .entry((step, n))
+                    .or_insert_with(|| ids.next_id(now_ms))
+                    .clone();
+            }
             for roll in outcome
                 .roll
                 .iter_mut()
                 .chain(outcome.damage_rolls.iter_mut())
+                .chain(outcome.healing_rolls.iter_mut())
             {
                 roll.roller_user_id = actor.to_string();
                 roll.visibility = RollVisibility::Public as i32;
@@ -574,11 +688,23 @@ impl Campaign {
                 }
             }
         }
+        // Spends and the recharge mark go to the SOURCE TOKEN; the creature
+        // is the template and is not changed.
         if resolved.source != source {
-            self.creatures[creature_idx] = resolved.source.clone();
-            kinds.push(event::Kind::CreatureUpserted(CreatureUpserted {
-                creature: Some(resolved.source),
-            }));
+            if let Some(stored) = self
+                .tokens
+                .iter_mut()
+                .find(|t| t.token_id == source_token.token_id)
+            {
+                let mut updated = stored.clone();
+                read_live_state(&mut updated, &resolved.source);
+                if *stored != updated {
+                    *stored = updated.clone();
+                    kinds.push(event::Kind::TokenUpserted(TokenUpserted {
+                        token: Some(updated),
+                    }));
+                }
+            }
         }
         Ok((source_token.scene_id, kinds, warnings))
     }
@@ -638,12 +764,26 @@ impl Campaign {
     }
 
     /// `SetConditionsIntent` (GM only). Order of refusals: `not_permitted`,
-    /// `unknown_token`, `bad_condition_id`, `conflicting_conditions`,
-    /// `too_many_conditions`. An added id the creature is immune to is added
+    /// `too_many_conditions` (add plus remove longer than twice
+    /// [`MAX_CONDITIONS`], checked before any per-entry work), `unknown_token`,
+    /// `bad_condition_id`, `conflicting_conditions`, `too_many_conditions`
+    /// (the resulting list is over [`MAX_CONDITIONS`]). An added id the creature is immune to is added
     /// anyway, with a `condition_immune` warning.
     fn set_conditions(&mut self, is_gm: bool, c: SetConditionsIntent) -> WarnedOutcome {
         if !is_gm {
             return Err(Rejection::not_permitted());
+        }
+        // Lengths before any per-entry work (the checks below are quadratic
+        // in the list sizes). Add and remove each name at most
+        // MAX_CONDITIONS distinct ids that matter, so twice that is plenty.
+        if c.add.len() + c.remove.len() > 2 * MAX_CONDITIONS {
+            return Err(Rejection::new(
+                "too_many_conditions",
+                format!(
+                    "add and remove together may list at most {} ids",
+                    2 * MAX_CONDITIONS
+                ),
+            ));
         }
         let Some(idx) = self.tokens.iter().position(|t| t.token_id == c.token_id) else {
             return Err(Rejection::new(
@@ -847,6 +987,9 @@ impl Campaign {
             token.hp_temp = Some(c.hp_temp);
             token.health_state = health_state(c.hp_current, c.hp_max) as i32;
         }
+        if let Some(c) = creature.as_ref() {
+            fill_live_state(&mut token, c);
+        }
         self.tokens.push(token.clone());
         let mut kinds = vec![event::Kind::TokenUpserted(TokenUpserted {
             token: Some(token),
@@ -973,7 +1116,10 @@ impl Campaign {
 
     /// `UndoIntent` (GM only): reverse one earlier group with compensating
     /// events. Order of refusals: `not_permitted`, `unknown_event`,
-    /// `not_first_event`, `not_undoable`, `already_undone`, `undo_blocked`.
+    /// `not_first_event`, `not_undoable`, `already_undone`, `undo_blocked`,
+    /// `in_encounter` (the group created a token that is now a combatant, as
+    /// `RemoveTokenIntent` would refuse; last, so a blocking later group is
+    /// named first).
     ///
     /// A later group blocks the undo when it has not been undone and lists
     /// one of the same tokens or creatures. Undo groups never block: each one
@@ -1037,8 +1183,39 @@ impl Campaign {
             ));
         }
 
+        // Undoing a create removes the token; a combatant must stay.
+        let created_combatant = g
+            .changed_token_ids
+            .iter()
+            .filter(|id| !g.before_tokens.iter().any(|t| &t.token_id == *id))
+            .find(|id| {
+                self.encounters
+                    .iter()
+                    .any(|e| e.combatants.iter().any(|c| &c.token_id == *id))
+            });
+        if let Some(id) = created_combatant {
+            return Err(Rejection::new(
+                "in_encounter",
+                format!("token {id:?} is in a running encounter; end the encounter first"),
+            ));
+        }
+
         // Validated: mutate.
         let g = self.groups[gi].clone();
+        // A token put back must not carry timers of an encounter that is
+        // gone (nothing would ever expire them). Its conditions stay, as
+        // when an encounter ends.
+        let live_encounters: Vec<String> = self
+            .encounters
+            .iter()
+            .map(|e| e.encounter_id.clone())
+            .collect();
+        let restored = |before: &Token| {
+            let mut t = before.clone();
+            t.condition_timers
+                .retain(|x| live_encounters.contains(&x.encounter_id));
+            t
+        };
         let scene_id = self
             .log
             .iter()
@@ -1073,6 +1250,7 @@ impl Campaign {
                 }
                 // Removed by the group: put it back whole.
                 (None, Some(before)) => {
+                    let before = &restored(before);
                     self.tokens.push(before.clone());
                     self.removed_token_hidden.remove(id);
                     kinds.push(event::Kind::TokenUpserted(TokenUpserted {
@@ -1093,6 +1271,7 @@ impl Campaign {
                     }
                 }
                 (Some(idx), Some(before)) => {
+                    let before = &restored(before);
                     let moved_from = self.tokens[idx].position;
                     let compensation = match (g.kind, before.position) {
                         (GroupKind::Move, Some(to)) => {
@@ -1196,6 +1375,7 @@ impl Campaign {
 
         // Roll everything, then check entropy before any state change.
         let d20 = Expr::parse("1d20").expect("1d20 parses");
+        let any_hidden = tokens.iter().any(|t| t.hidden);
         let mut pending: Vec<(String, i32, RollResult)> = Vec::with_capacity(tokens.len());
         for t in &tokens {
             let creature = self
@@ -1204,7 +1384,9 @@ impl Campaign {
                 .find(|c| !t.creature_id.is_empty() && c.creature_id == t.creature_id);
             let bonus = creature.map_or(0, |c| c.initiative_bonus);
             let rolled = dice::roll(&d20, RollMode::Normal, rng);
-            let visibility = if t.hidden {
+            // One hidden combatant makes the whole encounter invisible to
+            // players, so no initiative roll reaches them (#133).
+            let visibility = if any_hidden {
                 RollVisibility::GmOnly
             } else {
                 RollVisibility::Public
@@ -1281,8 +1463,8 @@ impl Campaign {
     /// `not_permitted` (a player naming a missing or invisible encounter, or
     /// not controlling the current token), then `rng_unavailable`. Events:
     /// `EncounterUpdated`, a `TokenUpserted` per token whose timers ended,
-    /// then the recharge `DiceRolled`s and one `CreatureUpserted` of the
-    /// creature whose turn starts.
+    /// then the recharge `DiceRolled`s and one `TokenUpserted` of the token
+    /// whose turn starts, if one of its spent abilities recharged.
     fn end_turn(
         &mut self,
         actor: &str,
@@ -1349,39 +1531,37 @@ impl Campaign {
             (starter.as_str(), round),
         );
 
-        // Recharge: a d6 for each spent recharge ability of the creature
-        // whose turn starts.
+        // Recharge: a d6 for each spent recharge ability of the token whose
+        // turn starts (its own list, not the creature's).
         let start_token = self.tokens.iter().find(|t| t.token_id == starter);
-        let sheet_idx = start_token.and_then(|t| {
+        let sheet = start_token.and_then(|t| {
             self.creatures
                 .iter()
-                .position(|c| !t.creature_id.is_empty() && c.creature_id == t.creature_id)
+                .find(|c| !t.creature_id.is_empty() && c.creature_id == t.creature_id)
         });
         let hidden = start_token.is_some_and(|t| t.hidden);
         let mut rolls: Vec<RollResult> = Vec::new();
-        let mut recharged = sheet_idx.map(|i| self.creatures[i].clone());
-        let mut changed = false;
-        if let Some(sheet) = recharged.as_mut() {
+        let mut recharged = start_token.map(|t| t.recharge_spent_ability_ids.clone());
+        if let (Some(spent), Some(sheet), Some(token)) = (recharged.as_mut(), sheet, start_token) {
             let d6 = Expr::parse("1d6").expect("1d6 parses");
-            let visibility = if hidden || sheet.owner_user_id.is_empty() {
+            let visibility = if hidden
+                || sheet.owner_user_id.is_empty()
+                || !self.encounter_visible_to_players(&enc)
+            {
                 RollVisibility::GmOnly
             } else {
                 RollVisibility::Public
             };
-            let creature_id = sheet.creature_id.clone();
-            for ability in &mut sheet.abilities {
-                let Some(min_roll) = ability
-                    .recharge
-                    .as_ref()
-                    .filter(|_| ability.recharge_spent)
-                    .map(|r| r.min_roll)
-                else {
+            for id in token.recharge_spent_ability_ids.clone() {
+                let Some(ability) = sheet.abilities.iter().find(|a| a.ability_id == id) else {
+                    continue;
+                };
+                let Some(min_roll) = ability.recharge.as_ref().map(|r| r.min_roll) else {
                     continue;
                 };
                 let rolled = dice::roll(&d6, RollMode::Normal, rng);
                 if rolled.total >= i32::try_from(min_roll).unwrap_or(i32::MAX) {
-                    ability.recharge_spent = false;
-                    changed = true;
+                    spent.retain(|x| x != &id);
                 }
                 let name = if ability.name.is_empty() {
                     &ability.ability_id
@@ -1400,7 +1580,7 @@ impl Campaign {
                     fumble: false,
                     visibility: visibility as i32,
                     roller_user_id: actor.to_string(),
-                    roller_creature_id: creature_id.clone(),
+                    roller_creature_id: sheet.creature_id.clone(),
                     label: format!("{name} recharge"),
                 });
             }
@@ -1433,19 +1613,26 @@ impl Campaign {
             roll.roll_id = ids.next_id(now_ms);
             kinds.push(event::Kind::DiceRolled(DiceRolled { roll: Some(roll) }));
         }
-        if let (true, Some(idx), Some(sheet)) = (changed, sheet_idx, recharged) {
-            self.creatures[idx] = sheet.clone();
-            kinds.push(event::Kind::CreatureUpserted(CreatureUpserted {
-                creature: Some(sheet),
-            }));
+        // Only the recharge list is written: the stored token may just have
+        // had its timers expired above.
+        if let Some(spent) = recharged {
+            if let Some(stored) = self.tokens.iter_mut().find(|t| t.token_id == starter) {
+                if stored.recharge_spent_ability_ids != spent {
+                    stored.recharge_spent_ability_ids = spent;
+                    kinds.push(event::Kind::TokenUpserted(TokenUpserted {
+                        token: Some(stored.clone()),
+                    }));
+                }
+            }
         }
         Ok((enc.scene_id, kinds))
     }
 
     /// `SetInitiativeIntent` (GM only): `not_permitted`, `unknown_encounter`,
     /// `unknown_combatant`. Sets `initiative` and `order`, re-sorts (higher
-    /// initiative first, then lower `order`; equal keys keep their places)
-    /// and keeps the turn with the combatant whose turn it was.
+    /// initiative first, then lower `order`; equal keys keep their places),
+    /// renumbers `order` to 0..n-1 in the new list order (#135) and keeps the
+    /// turn with the combatant whose turn it was.
     fn set_initiative(&mut self, is_gm: bool, s: SetInitiativeIntent) -> Outcome {
         if !is_gm {
             return Err(Rejection::not_permitted());
@@ -1489,6 +1676,11 @@ impl Campaign {
             enc.turn_index = pos as u32;
         }
         enc.combatants = indexed.into_iter().map(|(_, c)| c).collect();
+        // `order` is the list position again, as after a start (#135); the
+        // GM's own value only decided the sort above.
+        for (i, c) in enc.combatants.iter_mut().enumerate() {
+            c.order = u32::try_from(i).unwrap_or(u32::MAX);
+        }
         let enc = enc.clone();
         Ok((
             enc.scene_id.clone(),
@@ -1517,6 +1709,10 @@ impl Campaign {
 
         // Validated: mutate.
         let enc = self.encounters.remove(ei);
+        self.removed_encounter_visible.insert(
+            enc.encounter_id.clone(),
+            self.encounter_visible_to_players(&enc),
+        );
         let mut kinds = vec![event::Kind::EncounterEnded(EncounterEnded {
             encounter_id: enc.encounter_id.clone(),
         })];
@@ -1706,12 +1902,106 @@ impl Campaign {
     }
 }
 
-/// A condition id: `[a-z0-9_]{1,40}`.
-/// Check an imported creature before anything is stored: `bad_creature` when
-/// the name is empty or over [`MAX_CREATURE_NAME_CHARS`], there are more than
-/// [`MAX_ABILITIES`] abilities or [`MAX_RESOURCES`] resources, a damage or
-/// healing dice string does not parse, `hp_max` is negative, `hp_current` is
-/// outside `0..=hp_max`, or `provenance.source` is empty.
+/// Bring a token's live resource pools and spent recharge abilities in line
+/// with its creature (the template, ADR 0016). Returns whether the token
+/// changed.
+///
+/// * Each creature resource key keeps the token's `current` if the token has
+///   that key, clamped to `0..=max`; a key the token lacks starts at the
+///   creature's `current` (clamped the same way). `label` and `max` follow
+///   the creature, and the order is the creature's. Keys the creature no
+///   longer has are dropped.
+/// * Only ids of abilities that still have a `recharge` rule stay in
+///   `recharge_spent_ability_ids` (once each, in the token's order).
+pub(crate) fn fill_live_state(token: &mut Token, creature: &Creature) -> bool {
+    let resources: Vec<TokenResource> = creature
+        .resources
+        .iter()
+        .map(|r| {
+            let max = r.max.max(0);
+            let current = token
+                .resources
+                .iter()
+                .find(|t| t.key == r.key)
+                .map_or(r.current, |t| t.current)
+                .clamp(0, max);
+            TokenResource {
+                key: r.key.clone(),
+                label: r.label.clone(),
+                current,
+                max,
+            }
+        })
+        .collect();
+    let mut spent: Vec<String> = Vec::new();
+    for id in &token.recharge_spent_ability_ids {
+        let recharges = creature
+            .abilities
+            .iter()
+            .any(|a| &a.ability_id == id && a.recharge.is_some());
+        if recharges && !spent.contains(id) {
+            spent.push(id.clone());
+        }
+    }
+    let changed = resources != token.resources || spent != token.recharge_spent_ability_ids;
+    token.resources = resources;
+    token.recharge_spent_ability_ids = spent;
+    changed
+}
+
+/// Overwrite `creature`'s resources and `recharge_spent` flags with the live
+/// state of `token`: what the rules engine must see for that token.
+fn apply_live_state(creature: &mut Creature, token: &Token) {
+    for r in &mut creature.resources {
+        if let Some(t) = token.resources.iter().find(|t| t.key == r.key) {
+            r.current = t.current;
+        }
+    }
+    for a in &mut creature.abilities {
+        a.recharge_spent = token.recharge_spent_ability_ids.contains(&a.ability_id);
+    }
+}
+
+/// The reverse of [`apply_live_state`]: copy the engine's updated pools and
+/// spent flags back into `token`.
+fn read_live_state(token: &mut Token, creature: &Creature) {
+    for t in &mut token.resources {
+        if let Some(r) = creature.resources.iter().find(|r| r.key == t.key) {
+            t.current = r.current;
+        }
+    }
+    token.recharge_spent_ability_ids = creature
+        .abilities
+        .iter()
+        .filter(|a| a.recharge.is_some() && a.recharge_spent)
+        .map(|a| a.ability_id.clone())
+        .collect();
+}
+
+/// Check an imported creature before anything is stored. Every failure is
+/// `bad_creature` with a message naming the field. Checks, in this order:
+///
+/// - name: not empty, at most [`MAX_CREATURE_NAME_CHARS`]
+/// - counts: at most [`MAX_ABILITIES`] abilities, [`MAX_RESOURCES`]
+///   resources, [`MAX_CONDITIONS`] conditions and as many condition
+///   immunities
+/// - hit points: `hp_max >= 0`, `hp_current` in `0..=hp_max`, `hp_temp` in
+///   `0..=`[`MAX_TEMP_HP`]
+/// - `armor_class` in `0..=`[`MAX_ARMOR_CLASS`], `proficiency_bonus` in
+///   `0..=`[`MAX_PROFICIENCY_BONUS`], `passive_perception` in
+///   `0..=`[`MAX_PASSIVE_PERCEPTION`] (0 is "not stated"); when `scores` is
+///   present each score in [`ABILITY_SCORE_RANGE`]
+/// - the five speeds: finite, `0..=`[`MAX_DISTANCE_FEET`]
+/// - `provenance.source` not empty
+/// - `conditions` and `condition_immunities` are condition ids
+/// - portrait: absent, or a server asset (see [`portrait_is_server_asset`])
+/// - resources: keys non-empty and unique, `0 <= current <= max`
+/// - each ability: `ability_id` non-empty and unique; targeting distances
+///   finite and `0..=`[`MAX_DISTANCE_FEET`]; `recharge.min_roll` in
+///   [`RECHARGE_ROLL_RANGE`]; at most [`MAX_STEPS_PER_ABILITY`] steps and
+///   [`MAX_DAMAGE_PARTS_PER_STEP`] damage parts per step; every dice string
+///   parses; an attack step's dice also double for a critical hit
+///   ([`Expr::doubled_dice`]); an apply-effect `effect_id` is a condition id
 pub fn validate_import(c: &Creature) -> Result<(), Rejection> {
     let bad = |msg: String| Err(Rejection::new("bad_creature", msg));
     if c.name.trim().is_empty() {
@@ -1728,38 +2018,228 @@ pub fn validate_import(c: &Creature) -> Result<(), Rejection> {
     if c.resources.len() > MAX_RESOURCES {
         return bad(format!("more than {MAX_RESOURCES} resources"));
     }
+    if c.conditions.len() > MAX_CONDITIONS {
+        return bad(format!("more than {MAX_CONDITIONS} conditions"));
+    }
+    if c.condition_immunities.len() > MAX_CONDITIONS {
+        return bad(format!("more than {MAX_CONDITIONS} condition_immunities"));
+    }
     if c.hp_max < 0 || c.hp_current < 0 || c.hp_current > c.hp_max {
         return bad("hp_max must be 0 or more and hp_current within 0..=hp_max".into());
+    }
+    if !(0..=MAX_TEMP_HP).contains(&c.hp_temp) {
+        return bad(format!("hp_temp must be within 0..={MAX_TEMP_HP}"));
+    }
+    if !(0..=MAX_ARMOR_CLASS).contains(&c.armor_class) {
+        return bad(format!("armor_class must be within 0..={MAX_ARMOR_CLASS}"));
+    }
+    if !(0..=MAX_PROFICIENCY_BONUS).contains(&c.proficiency_bonus) {
+        return bad(format!(
+            "proficiency_bonus must be within 0..={MAX_PROFICIENCY_BONUS}"
+        ));
+    }
+    if !(0..=MAX_PASSIVE_PERCEPTION).contains(&c.passive_perception) {
+        return bad(format!(
+            "passive_perception must be within 0..={MAX_PASSIVE_PERCEPTION}"
+        ));
+    }
+    if let Some(s) = &c.scores {
+        let scores = [
+            ("strength", s.strength),
+            ("dexterity", s.dexterity),
+            ("constitution", s.constitution),
+            ("intelligence", s.intelligence),
+            ("wisdom", s.wisdom),
+            ("charisma", s.charisma),
+        ];
+        for (name, value) in scores {
+            if !ABILITY_SCORE_RANGE.contains(&value) {
+                return bad(format!(
+                    "{name} must be within {}..={}",
+                    ABILITY_SCORE_RANGE.start(),
+                    ABILITY_SCORE_RANGE.end()
+                ));
+            }
+        }
+    }
+    let speeds = [
+        ("speed_feet", c.speed_feet),
+        ("fly_speed_feet", c.fly_speed_feet),
+        ("swim_speed_feet", c.swim_speed_feet),
+        ("climb_speed_feet", c.climb_speed_feet),
+        ("burrow_speed_feet", c.burrow_speed_feet),
+    ];
+    for (name, feet) in speeds {
+        if !distance_ok(feet) {
+            return bad(format!(
+                "{name} must be a number within 0..={MAX_DISTANCE_FEET}"
+            ));
+        }
     }
     if c.provenance.as_ref().is_none_or(|p| p.source.is_empty()) {
         return bad("provenance.source is required".into());
     }
+    if let Some(id) = c.conditions.iter().find(|id| !is_condition_id(id)) {
+        return bad(format!("conditions: {id:?} is not a condition id"));
+    }
+    if let Some(id) = c
+        .condition_immunities
+        .iter()
+        .find(|id| !is_condition_id(id))
+    {
+        return bad(format!(
+            "condition_immunities: {id:?} is not a condition id"
+        ));
+    }
+    if let Some(p) = &c.portrait {
+        if !portrait_is_server_asset(p) {
+            return bad("portrait must be empty or a server asset (/assets/<id>.<ext>)".into());
+        }
+    }
+    let mut keys: Vec<&str> = Vec::with_capacity(c.resources.len());
+    for r in &c.resources {
+        if r.key.is_empty() {
+            return bad("a resource has an empty key".into());
+        }
+        if keys.contains(&r.key.as_str()) {
+            return bad(format!("resource key {:?} is listed twice", r.key));
+        }
+        keys.push(&r.key);
+        if r.current < 0 || r.max < 0 || r.current > r.max {
+            return bad(format!(
+                "resource {:?} must have 0 <= current <= max",
+                r.key
+            ));
+        }
+    }
+    let mut ids: Vec<&str> = Vec::with_capacity(c.abilities.len());
     for ability in &c.abilities {
-        for step in ability.steps.iter().filter_map(|s| s.step.as_ref()) {
-            let (damage, healing): (&[_], &str) = match step {
-                effect_step::Step::Attack(a) => (&a.damage, ""),
-                effect_step::Step::Save(s) => (&s.damage, ""),
-                effect_step::Step::Flat(f) => (&f.damage, &f.healing_dice),
-                _ => continue,
-            };
-            let dice = damage
-                .iter()
-                .map(|p: &tt_contracts::v1::DamagePart| p.dice.as_str())
-                .chain((!healing.is_empty()).then_some(healing));
-            for text in dice {
-                if let Err(e) = Expr::parse(text) {
+        validate_ability(ability, &mut ids)?;
+    }
+    Ok(())
+}
+
+fn distance_ok(feet: f32) -> bool {
+    feet.is_finite() && (0.0..=MAX_DISTANCE_FEET).contains(&feet)
+}
+
+fn validate_ability<'a>(
+    ability: &'a tt_contracts::v1::Ability,
+    ids: &mut Vec<&'a str>,
+) -> Result<(), Rejection> {
+    let bad = |msg: String| Err(Rejection::new("bad_creature", msg));
+    let id = ability.ability_id.as_str();
+    if id.is_empty() {
+        return bad("an ability has an empty ability_id".into());
+    }
+    if ids.contains(&id) {
+        return bad(format!("ability_id {id:?} is listed twice"));
+    }
+    ids.push(id);
+    if let Some(t) = &ability.targeting {
+        let fields = [
+            ("range_feet", t.range_feet),
+            ("long_range_feet", t.long_range_feet),
+            ("size_feet", t.size_feet),
+            ("width_feet", t.width_feet),
+        ];
+        for (name, feet) in fields {
+            if !distance_ok(feet) {
+                return bad(format!(
+                    "ability {id:?} targeting.{name} must be a number within 0..={MAX_DISTANCE_FEET}"
+                ));
+            }
+        }
+    }
+    if let Some(r) = &ability.recharge {
+        if !RECHARGE_ROLL_RANGE.contains(&r.min_roll) {
+            return bad(format!(
+                "ability {id:?} recharge.min_roll must be within {}..={}",
+                RECHARGE_ROLL_RANGE.start(),
+                RECHARGE_ROLL_RANGE.end()
+            ));
+        }
+    }
+    if ability.steps.len() > MAX_STEPS_PER_ABILITY {
+        return bad(format!(
+            "ability {id:?} has more than {MAX_STEPS_PER_ABILITY} steps"
+        ));
+    }
+    for step in ability.steps.iter().filter_map(|s| s.step.as_ref()) {
+        let (damage, healing, crit): (&[_], &str, bool) = match step {
+            effect_step::Step::Attack(a) => (&a.damage, "", true),
+            effect_step::Step::Save(s) => (&s.damage, "", false),
+            effect_step::Step::Flat(f) => (&f.damage, &f.healing_dice, false),
+            effect_step::Step::ApplyEffect(e) => {
+                if !is_condition_id(&e.effect_id) {
                     return bad(format!(
-                        "ability {:?} has dice {:?} that do not parse: {e:?}",
-                        ability.ability_id,
-                        text.chars().take(40).collect::<String>()
+                        "ability {id:?} effect_id {:?} is not a condition id",
+                        e.effect_id.chars().take(40).collect::<String>()
                     ));
                 }
+                continue;
+            }
+            _ => continue,
+        };
+        if damage.len() > MAX_DAMAGE_PARTS_PER_STEP {
+            return bad(format!(
+                "ability {id:?} has a step with more than {MAX_DAMAGE_PARTS_PER_STEP} damage parts"
+            ));
+        }
+        let dice = damage
+            .iter()
+            .map(|p: &tt_contracts::v1::DamagePart| p.dice.as_str())
+            .chain((!healing.is_empty()).then_some(healing));
+        for text in dice {
+            let shown = || text.chars().take(40).collect::<String>();
+            match Expr::parse(text) {
+                Err(e) => {
+                    return bad(format!(
+                        "ability {id:?} has dice {:?} that do not parse: {e:?}",
+                        shown()
+                    ))
+                }
+                Ok(expr) if crit && expr.doubled_dice().is_none() => {
+                    return bad(format!(
+                        "ability {id:?} has dice {:?} that cannot be doubled for a critical hit",
+                        shown()
+                    ))
+                }
+                Ok(_) => {}
             }
         }
     }
     Ok(())
 }
 
+/// The portrait rule (ADR 0014): a creature's portrait may only point at a
+/// file this server stores. An upload reply gives `url` as
+/// `<origin>/assets/<64 lowercase hex>.<png|jpg|webp>` and the same hex as
+/// `asset_id`. So a portrait passes when it is all empty, or when `url` is at
+/// most [`MAX_PORTRAIT_URL_BYTES`] long, starts with `http://`, `https://` or
+/// `/`, ends with `/assets/<64 hex>.<png|jpg|webp>`, and `asset_id` is empty
+/// or that hex. This check is pure, so the origin is not compared (it is not
+/// known here); a scheme such as `javascript:` or `data:` never passes.
+pub fn portrait_is_server_asset(p: &AssetRef) -> bool {
+    if p.url.is_empty() {
+        return p.asset_id.is_empty();
+    }
+    let scheme_ok =
+        p.url.starts_with("http://") || p.url.starts_with("https://") || p.url.starts_with('/');
+    if p.url.len() > MAX_PORTRAIT_URL_BYTES || !scheme_ok {
+        return false;
+    }
+    let Some((_, file)) = p.url.rsplit_once("/assets/") else {
+        return false;
+    };
+    let Some((hex, ext)) = file.split_once('.') else {
+        return false;
+    };
+    let hex_ok = hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    hex_ok && matches!(ext, "png" | "jpg" | "webp") && (p.asset_id.is_empty() || p.asset_id == hex)
+}
+
+/// A condition id: `[a-z0-9_]{1,40}`.
 fn is_condition_id(id: &str) -> bool {
     (1..=40).contains(&id.len())
         && id

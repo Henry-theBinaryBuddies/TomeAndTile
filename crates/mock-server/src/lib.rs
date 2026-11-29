@@ -1,11 +1,14 @@
 //! Mock game server: speaks the real game-socket protocol from recorded data.
 //!
 //! It applies simplified rules and checks only the GM role and token control
-//! (the README lists everything it skips). It redacts token hit points per
-//! viewer and filters the creature sheets in the Snapshot, so the UI can
-//! exercise the health-state view and the refusal paths; none of that is
-//! security. It exists so the web UI and importers can be built before the
-//! real server does. See the crate README.
+//! (the README lists everything it skips). It redacts token hit points and
+//! result cards (monster rolls, damage, sheet warnings) per
+//! viewer, filters the creature sheets in the Snapshot and withholds hidden
+//! tokens and GM-only rolls from players, so the UI can exercise the
+//! health-state view, the gaps in `seq` and the refusal paths; none of that
+//! is security. It exists so the web UI and importers can be built before the
+//! real server does, and `tt-server`'s `tests/parity.rs` keeps it honest. See
+//! the crate README.
 //!
 //! Besides the socket it serves a small HTTP asset surface (ADR 0014):
 //! `POST /campaigns/{campaign_id}/assets` stores an image in memory and
@@ -16,6 +19,8 @@
 //! treat `asset_id` as opaque.
 
 pub mod dice;
+#[doc(hidden)]
+pub mod parity;
 
 mod encounter;
 mod tokens;
@@ -40,8 +45,8 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tt_contracts::v1::{
     client_message, event, intent, server_message, AssetRef, ChatPosted, ClientMessage, Creature,
-    DiceRolled, Encounter, Event, Hello, Intent, IntentRejected, Role, SceneUpserted,
-    ServerMessage, Snapshot, Token, TokenMoved, TokenUpserted, Vec2, Warning,
+    DiceRolled, Encounter, Event, Hello, Intent, IntentRejected, Role, RollResult, RollVisibility,
+    SceneUpserted, ServerMessage, Snapshot, Token, TokenMoved, TokenUpserted, Vec2, Warning,
 };
 
 use dice::{Rng, XorShift64Star};
@@ -54,6 +59,12 @@ const FIXTURE: &str = include_str!("../../../contracts/fixtures/seeds/pregen-tab
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 /// Longest accepted chat text, in characters.
 pub const MAX_CHAT_CHARS: usize = 2000;
+/// Longest accepted roll label, in characters.
+pub const MAX_LABEL_CHARS: usize = 120;
+/// Most points in a `MoveTokenIntent` path.
+pub const MAX_PATH_POINTS: usize = 256;
+/// Largest absolute coordinate accepted for a token position or path point.
+pub const MAX_COORDINATE: f32 = 1_000_000.0;
 /// Largest accepted asset upload; matches `tt_asset_pipeline::MAX_FILE_BYTES`.
 pub const MAX_ASSET_BYTES: usize = 20 * 1024 * 1024;
 /// Most distinct assets kept in memory; a new one beyond this is refused.
@@ -90,12 +101,34 @@ struct Game {
     groups: Vec<GroupRange>,
     /// Undoable groups not yet undone, oldest first. Only the last can be undone.
     undo_stack: Vec<UndoGroup>,
+    /// For each token removed by an intent: whether it was hidden. The token
+    /// is gone when `TokenRemoved` is filtered, so this keeps the answer
+    /// (as `removed_token_hidden` in `tt-server`). Undo deletes the entry when
+    /// it puts a token back.
+    removed_token_hidden: HashMap<String, bool>,
+    /// For each encounter ended by an intent: whether players could see it.
+    removed_encounter_visible: HashMap<String, bool>,
+    /// Every event so far, unfiltered, in seq order: an `EventUndone` is
+    /// filtered like the event it undid.
+    log: Vec<Event>,
 }
 
 impl Game {
     fn new(template: Snapshot, rng: Box<dyn Rng + Send>) -> Self {
+        // Seed tokens get their live resources from their creature, as the
+        // real server does at load.
+        let mut tokens = template.tokens.clone();
+        for t in &mut tokens {
+            let sheet = template
+                .creatures
+                .iter()
+                .find(|c| !t.creature_id.is_empty() && c.creature_id == t.creature_id);
+            if let Some(c) = sheet {
+                tokens::fill_live_state(t, c);
+            }
+        }
         Self {
-            tokens: template.tokens.clone(),
+            tokens,
             template,
             encounters: Vec::new(),
             seq: 0,
@@ -106,6 +139,9 @@ impl Game {
             assets: HashMap::new(),
             groups: Vec::new(),
             undo_stack: Vec::new(),
+            removed_token_hidden: HashMap::new(),
+            removed_encounter_visible: HashMap::new(),
+            log: Vec::new(),
         }
     }
 }
@@ -456,31 +492,16 @@ fn redact_token(token: &Token, viewer: Viewer) -> Token {
         t.hp_current = None;
         t.hp_max = None;
         t.hp_temp = None;
+        // Live resources and spent recharge abilities follow hp (#134).
+        t.resources.clear();
+        t.recharge_spent_ability_ids.clear();
     }
     t
 }
 
 /// Encode `event` for `viewer`: `None` when they may not receive it.
 fn encode_event(shared: &Shared, event: &Event, viewer: Viewer) -> Option<Bytes> {
-    let mut out = event.clone();
-    match &event.kind {
-        Some(event::Kind::TokenUpserted(u)) => {
-            out.kind = Some(event::Kind::TokenUpserted(TokenUpserted {
-                token: u.token.as_ref().map(|t| redact_token(t, viewer)),
-            }));
-        }
-        // Sheets go only to viewers who may see them, as in the Snapshot.
-        Some(event::Kind::CreatureUpserted(c)) => {
-            let creature = c.creature.as_ref()?;
-            if !shared
-                .lock()
-                .creature_visible(creature, viewer.user_id, viewer.role)
-            {
-                return None;
-            }
-        }
-        _ => {}
-    }
+    let out = shared.lock().event_for(event, viewer)?;
     Some(server_bytes(server_message::Kind::Event(out)))
 }
 
@@ -515,14 +536,26 @@ async fn connection(mut socket: WebSocket, shared: Arc<Shared>) {
                 let Some(message) = decode_client(&bytes) else {
                     return close(socket).await;
                 };
-                if let Some(client_message::Kind::Intent(intent)) = message.kind {
-                    if let Some(reply) = handle_intent(&shared, viewer.user_id, intent) {
-                        if socket.send(Message::Binary(reply)).await.is_err() {
-                            return;
-                        }
+                let reply = match message.kind {
+                    Some(client_message::Kind::Intent(intent)) => {
+                        handle_intent(&shared, viewer.user_id, intent)
+                    }
+                    // No media server here: refuse as the real server does
+                    // when media is off. The request has no id, so the
+                    // refusal has an empty `client_intent_id`.
+                    Some(client_message::Kind::MediaTokenRequest(_)) => Some(rejected(
+                        "",
+                        "media_not_configured",
+                        "the mock server has no media server",
+                    )),
+                    // Hello after Hello is ignored.
+                    _ => None,
+                };
+                if let Some(reply) = reply {
+                    if socket.send(Message::Binary(reply)).await.is_err() {
+                        return;
                     }
                 }
-                // Hello after Hello and media_token_request are ignored.
             }
             outgoing = rx.recv() => match outgoing {
                 Ok(event) => {
@@ -552,19 +585,7 @@ fn join(shared: &Shared, hello: &Hello) -> (Viewer, Bytes, broadcast::Receiver<A
     snapshot.seq = game.seq;
     snapshot.user_id = user_id.to_string();
     snapshot.role = role as i32;
-    snapshot.tokens = game
-        .tokens
-        .iter()
-        .map(|t| redact_token(t, viewer))
-        .collect();
-    snapshot.encounters = game.encounters.clone();
-    snapshot.creatures = game
-        .template
-        .creatures
-        .iter()
-        .filter(|c| game.creature_visible(c, user_id, role))
-        .cloned()
-        .collect();
+    game.fill_snapshot(&mut snapshot, viewer);
     let bytes = server_bytes(server_message::Kind::Snapshot(snapshot));
     (viewer, bytes, rx)
 }
@@ -581,78 +602,97 @@ fn identity(hello: &Hello) -> (&'static str, Role) {
 /// Apply one intent. Returns a direct reply (a rejection) for the sender, or
 /// `None` when the outcome was broadcast as events.
 fn handle_intent(shared: &Shared, user_id: &str, intent: Intent) -> Option<Bytes> {
-    let id = intent.client_intent_id.as_str();
+    let id = intent.client_intent_id.clone();
     let mut game = shared.lock();
-    let result = match intent.kind.as_ref() {
-        Some(intent::Kind::MoveToken(m)) => game.move_token(m),
-        Some(intent::Kind::Chat(c)) => game.chat(user_id, c.text.as_str()).map(Group::one),
-        Some(intent::Kind::RollDice(r)) => game.roll_dice(user_id, r).map(Group::one),
-        Some(intent::Kind::UseAbility(u)) => game.use_ability(user_id, u),
-        Some(intent::Kind::StartEncounter(s)) => game.start_encounter(user_id, s),
-        Some(intent::Kind::EndTurn(e)) => game.end_turn(user_id, e),
-        Some(intent::Kind::SetInitiative(s)) => game.set_initiative(user_id, s),
-        Some(intent::Kind::Undo(u)) => game.undo(user_id, u),
-        Some(intent::Kind::SetHitPoints(s)) => game.set_hit_points(user_id, s),
-        Some(intent::Kind::SetLevelBackground(b)) => {
-            game.set_level_background(user_id, b).map(Group::one)
-        }
-        Some(intent::Kind::CreateToken(c)) => game.create_token(user_id, c),
-        Some(intent::Kind::RemoveToken(r)) => game.remove_token(user_id, r),
-        Some(intent::Kind::SetConditions(c)) => game.set_conditions(user_id, c),
-        Some(intent::Kind::EndEncounter(e)) => game.end_encounter(user_id, e),
-        _ => Err((
-            "not_supported_by_mock",
-            "the mock server does not support this intent".to_string(),
-        )),
-    };
-    match result {
-        Ok(group) => {
-            let first = game.seq + 1;
+    match game.apply_intent(user_id, intent) {
+        Ok(events) => {
             // Sent while the lock is held so every client sees events in seq
             // order, and one intent's events stay consecutive. No receivers
             // (nobody joined) is not an error.
-            for (kind, warnings) in group.events {
-                game.seq += 1;
-                let scene_id = match &kind {
-                    event::Kind::SceneUpserted(u) => u
-                        .scene
-                        .as_ref()
-                        .map(|s| s.scene_id.clone())
-                        .unwrap_or_default(),
-                    _ => game
-                        .template
-                        .scenes
-                        .first()
-                        .map(|s| s.scene_id.clone())
-                        .unwrap_or_default(),
-                };
-                let event = Event {
-                    seq: game.seq,
-                    at_ms: now_ms(),
-                    scene_id,
-                    actor_user_id: user_id.to_string(),
-                    client_intent_id: id.to_string(),
-                    warnings,
-                    kind: Some(kind),
-                };
+            for event in events {
                 let _ = shared.tx.send(Arc::new(event));
-            }
-            let last = game.seq;
-            game.groups.push(GroupRange {
-                first,
-                last,
-                undoable: group.undo.is_some(),
-                undone: false,
-            });
-            if let Some(record) = group.undo {
-                game.undo_stack.push(UndoGroup {
-                    first_seq: first,
-                    record,
-                });
             }
             None
         }
-        Err((code, message)) => Some(rejected(id, code, &message)),
+        Err((code, message)) => Some(rejected(&id, code, &message)),
+    }
+}
+
+impl Game {
+    /// Run `kind` and return what it did, before any event is numbered.
+    fn dispatch(&mut self, user_id: &str, kind: Option<&intent::Kind>) -> Result<Group, Rejection> {
+        match kind {
+            Some(intent::Kind::MoveToken(m)) => self.move_token(user_id, m),
+            Some(intent::Kind::Chat(c)) => self.chat(user_id, c.text.as_str()).map(Group::one),
+            Some(intent::Kind::RollDice(r)) => self.roll_dice(user_id, r).map(Group::one),
+            Some(intent::Kind::UseAbility(u)) => self.use_ability(user_id, u),
+            Some(intent::Kind::StartEncounter(s)) => self.start_encounter(user_id, s),
+            Some(intent::Kind::EndTurn(e)) => self.end_turn(user_id, e),
+            Some(intent::Kind::SetInitiative(s)) => self.set_initiative(user_id, s),
+            Some(intent::Kind::Undo(u)) => self.undo(user_id, u),
+            Some(intent::Kind::SetHitPoints(s)) => self.set_hit_points(user_id, s),
+            Some(intent::Kind::SetLevelBackground(b)) => {
+                self.set_level_background(user_id, b).map(Group::one)
+            }
+            Some(intent::Kind::CreateToken(c)) => self.create_token(user_id, c),
+            Some(intent::Kind::RemoveToken(r)) => self.remove_token(user_id, r),
+            Some(intent::Kind::SetConditions(c)) => self.set_conditions(user_id, c),
+            Some(intent::Kind::EndEncounter(e)) => self.end_encounter(user_id, e),
+            None => Err(("malformed_intent", "the intent has no kind".to_string())),
+            Some(intent::Kind::SetControllers(_)) => Err((
+                "not_supported_by_mock",
+                "the mock server does not support this intent".to_string(),
+            )),
+        }
+    }
+
+    /// Apply one intent and number its events (unfiltered, as the log would
+    /// hold them). A rejection changes nothing.
+    fn apply_intent(&mut self, user_id: &str, intent: Intent) -> Result<Vec<Event>, Rejection> {
+        let group = self.dispatch(user_id, intent.kind.as_ref())?;
+        let id = intent.client_intent_id;
+        let first = self.seq + 1;
+        let mut events = Vec::with_capacity(group.events.len());
+        for (kind, warnings) in group.events {
+            self.seq += 1;
+            let scene_id = match &kind {
+                event::Kind::SceneUpserted(u) => u
+                    .scene
+                    .as_ref()
+                    .map(|s| s.scene_id.clone())
+                    .unwrap_or_default(),
+                _ => self
+                    .template
+                    .scenes
+                    .first()
+                    .map(|s| s.scene_id.clone())
+                    .unwrap_or_default(),
+            };
+            events.push(Event {
+                seq: self.seq,
+                at_ms: now_ms(),
+                scene_id,
+                actor_user_id: user_id.to_string(),
+                client_intent_id: id.clone(),
+                warnings,
+                kind: Some(kind),
+            });
+        }
+        let last = self.seq;
+        self.groups.push(GroupRange {
+            first,
+            last,
+            undoable: group.undo.is_some(),
+            undone: false,
+        });
+        if let Some(record) = group.undo {
+            self.undo_stack.push(UndoGroup {
+                first_seq: first,
+                record,
+            });
+        }
+        self.log.extend(events.iter().cloned());
+        Ok(events)
     }
 }
 
@@ -742,20 +782,280 @@ impl Game {
         }
     }
 
-    fn move_token(&mut self, m: &tt_contracts::v1::MoveTokenIntent) -> Result<Group, Rejection> {
-        let Some(destination) = m.path.last().copied() else {
-            return Err(("empty_path", "path has no waypoints".to_string()));
+    /// Mirrors `token_sheet_visible` in `tt-server`.
+    fn token_sheet_visible(&self, token_id: &str, viewer: Viewer) -> bool {
+        self.tokens
+            .iter()
+            .find(|t| t.token_id == token_id)
+            .and_then(|t| {
+                self.template
+                    .creatures
+                    .iter()
+                    .find(|c| c.creature_id == t.creature_id)
+            })
+            .is_some_and(|c| self.creature_visible(c, viewer.user_id, viewer.role))
+    }
+
+    /// Mirrors `redact_roll` in `tt-server`: a roll by a creature the viewer
+    /// cannot see keeps its total and flags but loses dice, modifiers and
+    /// notation.
+    fn redact_roll(&self, roll: &mut RollResult, viewer: Viewer) {
+        if roll.roller_creature_id.is_empty() {
+            return;
+        }
+        let visible = self
+            .template
+            .creatures
+            .iter()
+            .find(|c| c.creature_id == roll.roller_creature_id)
+            .is_some_and(|c| self.creature_visible(c, viewer.user_id, viewer.role));
+        if !visible {
+            roll.dice.clear();
+            roll.modifiers.clear();
+            roll.notation.clear();
+        }
+    }
+
+    /// Is the token there and not hidden?
+    fn token_visible(&self, token_id: &str) -> bool {
+        self.tokens
+            .iter()
+            .any(|t| t.token_id == token_id && !t.hidden)
+    }
+
+    /// Players see an encounter only if none of its combatants is hidden or
+    /// unknown, so the turn order cannot reveal one (as in `tt-server`).
+    fn encounter_visible_to_players(&self, encounter: &Encounter) -> bool {
+        encounter
+            .combatants
+            .iter()
+            .all(|c| self.token_visible(&c.token_id))
+    }
+
+    fn encounter_visible(&self, encounter: &Encounter, viewer: Viewer) -> bool {
+        viewer.role == Role::Gm || self.encounter_visible_to_players(encounter)
+    }
+
+    /// Fill the per-viewer parts of a Snapshot: tokens (hidden ones only for
+    /// the GM, hit points per `redact_token`), encounters and creature sheets.
+    fn fill_snapshot(&self, snapshot: &mut Snapshot, viewer: Viewer) {
+        let gm = viewer.role == Role::Gm;
+        snapshot.tokens = self
+            .tokens
+            .iter()
+            .filter(|t| gm || !t.hidden)
+            .map(|t| redact_token(t, viewer))
+            .collect();
+        snapshot.encounters = self
+            .encounters
+            .iter()
+            .filter(|e| self.encounter_visible(e, viewer))
+            .cloned()
+            .collect();
+        snapshot.creatures = self
+            .template
+            .creatures
+            .iter()
+            .filter(|c| self.creature_visible(c, viewer.user_id, viewer.role))
+            .cloned()
+            .collect();
+    }
+
+    /// The version of `event` this viewer may receive, or `None`. The shape
+    /// of `tt-server`'s `event_for`, for the hidden-information rules the mock
+    /// mimics (the README lists them): hidden tokens and their moves, removal
+    /// and resolutions; GM-only rolls; encounters with a hidden combatant.
+    /// This is for the UI to see the real gaps in `seq`, not security.
+    fn event_for(&self, event: &Event, viewer: Viewer) -> Option<Event> {
+        let gm = viewer.role == Role::Gm;
+        let mut out = event.clone();
+        match &event.kind {
+            Some(event::Kind::TokenUpserted(u)) => {
+                let token = u.token.as_ref()?;
+                if token.hidden && !gm {
+                    return None;
+                }
+                out.kind = Some(event::Kind::TokenUpserted(TokenUpserted {
+                    token: Some(redact_token(token, viewer)),
+                }));
+                // Warnings on a token event describe the creature's sheet:
+                // only for viewers who may see it (mirrors `tt-server`, #133).
+                if !gm && !self.token_sheet_visible(&token.token_id, viewer) {
+                    out.warnings.clear();
+                }
+            }
+            // The token is gone, so the game kept whether it was hidden.
+            Some(event::Kind::TokenRemoved(r)) => {
+                if !(gm || self.removed_token_hidden.get(&r.token_id) == Some(&false)) {
+                    return None;
+                }
+            }
+            Some(event::Kind::TokenMoved(m)) => {
+                if !(gm || self.token_visible(&m.token_id)) {
+                    return None;
+                }
+            }
+            // Only an explicit PUBLIC roll is shared; a public roll of a
+            // creature the viewer cannot see loses its dice and modifiers.
+            Some(event::Kind::DiceRolled(d)) if !gm => {
+                let roll = d.roll.as_ref()?;
+                if roll.visibility != RollVisibility::Public as i32 {
+                    return None;
+                }
+                if let Some(event::Kind::DiceRolled(d)) = out.kind.as_mut() {
+                    if let Some(roll) = d.roll.as_mut() {
+                        self.redact_roll(roll, viewer);
+                    }
+                }
+            }
+            Some(event::Kind::EncounterUpdated(u)) => {
+                if !(gm
+                    || u.encounter
+                        .as_ref()
+                        .is_some_and(|e| self.encounter_visible_to_players(e)))
+                {
+                    return None;
+                }
+            }
+            Some(event::Kind::EncounterEnded(e)) => {
+                if !(gm || self.removed_encounter_visible.get(&e.encounter_id) == Some(&true)) {
+                    return None;
+                }
+            }
+            // Everyone sees a resolution unless its source or a target token
+            // is hidden (or unknown); result cards never show a stat block
+            // the viewer cannot see (mirrors `tt-server`, #133).
+            Some(event::Kind::ResolutionUpdated(u)) if !gm => {
+                let r = u.resolution.as_ref()?;
+                if !(self.token_visible(&r.source_token_id)
+                    && r.outcomes.iter().all(|o| self.token_visible(&o.token_id)))
+                {
+                    return None;
+                }
+                self.redact_resolution_event(&mut out, viewer);
+            }
+            // Exactly the viewers who may receive the undone original,
+            // judged now. An original not in the log is GM only.
+            Some(event::Kind::EventUndone(u)) if !gm => {
+                let original = self.log.iter().find(|e| e.seq == u.undone_seq)?;
+                let visible = match &original.kind {
+                    // A removed token that undo put back is judged by the
+                    // restored token, not by the flag kept for removed ones.
+                    Some(event::Kind::TokenRemoved(r))
+                        if self.tokens.iter().any(|t| t.token_id == r.token_id) =>
+                    {
+                        self.token_visible(&r.token_id)
+                    }
+                    _ => self.event_for(original, viewer).is_some(),
+                };
+                if !visible {
+                    return None;
+                }
+            }
+            // Sheets go only to viewers who may see them, as in the Snapshot.
+            Some(event::Kind::CreatureUpserted(c)) => {
+                let creature = c.creature.as_ref()?;
+                if !self.creature_visible(creature, viewer.user_id, viewer.role) {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        Some(out)
+    }
+
+    /// Mirrors `redact_resolution_event` in `tt-server` (#133): rolls by
+    /// unseen creatures lose their dice; a target whose sheet is unseen
+    /// loses `damage`; source-sheet warnings (`not_enough_resource`,
+    /// `too_many_targets`, `out_of_range`, `ability_recharging`) need the
+    /// source's sheet and `condition_immune` the named target's.
+    fn redact_resolution_event(&self, out: &mut Event, viewer: Viewer) {
+        let Some(event::Kind::ResolutionUpdated(ru)) = out.kind.as_mut() else {
+            return;
         };
-        let (cell_size, feet_per_cell) = self
+        let Some(res) = ru.resolution.as_mut() else {
+            return;
+        };
+        let source_visible = self.token_sheet_visible(&res.source_token_id, viewer);
+        for outcome in &mut res.outcomes {
+            for roll in outcome
+                .roll
+                .iter_mut()
+                .chain(outcome.damage_rolls.iter_mut())
+                .chain(outcome.healing_rolls.iter_mut())
+            {
+                self.redact_roll(roll, viewer);
+            }
+            let has_sheet = self
+                .tokens
+                .iter()
+                .find(|t| t.token_id == outcome.token_id)
+                .is_some_and(|t| !t.creature_id.is_empty());
+            if has_sheet && !self.token_sheet_visible(&outcome.token_id, viewer) {
+                outcome.damage.clear();
+            }
+        }
+        let outcomes = res.outcomes.clone();
+        let keep = |w: &Warning| match w.code.as_str() {
+            "not_enough_resource" | "too_many_targets" | "out_of_range" | "ability_recharging" => {
+                source_visible
+            }
+            "condition_immune" => outcomes
+                .iter()
+                .find(|o| w.message.starts_with(&format!("token {} ", o.token_id)))
+                .is_some_and(|o| self.token_sheet_visible(&o.token_id, viewer)),
+            _ => true,
+        };
+        res.warnings.retain(keep);
+        out.warnings.retain(keep);
+    }
+
+    /// Checks in the real server's order: permission (a player moves only a
+    /// visible token that lists them; a missing one is `not_permitted` too),
+    /// `unknown_token` (GM), `empty_path`, `path_too_long`, `bad_coordinate`,
+    /// `unknown_level`.
+    fn move_token(
+        &mut self,
+        user_id: &str,
+        m: &tt_contracts::v1::MoveTokenIntent,
+    ) -> Result<Group, Rejection> {
+        let index = self.controlled_token(user_id, &m.token_id)?;
+        if m.path.is_empty() {
+            return Err(("empty_path", "path has no waypoints".to_string()));
+        }
+        if m.path.len() > MAX_PATH_POINTS {
+            return Err((
+                "path_too_long",
+                format!("path has more than {MAX_PATH_POINTS} waypoints"),
+            ));
+        }
+        let in_range = |v: f32| v.is_finite() && v.abs() <= MAX_COORDINATE;
+        if !m.path.iter().all(|p| in_range(p.x) && in_range(p.y)) {
+            return Err((
+                "bad_coordinate",
+                format!("coordinates must be finite and within {MAX_COORDINATE} units"),
+            ));
+        }
+        let scene = self
             .template
             .scenes
-            .first()
+            .iter()
+            .find(|s| s.scene_id == self.tokens[index].scene_id);
+        if !m.level_id.is_empty() {
+            if let Some(scene) = scene {
+                if !scene.levels.iter().any(|l| l.level_id == m.level_id) {
+                    return Err((
+                        "unknown_level",
+                        format!("no level {:?} in this scene", m.level_id),
+                    ));
+                }
+            }
+        }
+        let (cell_size, feet_per_cell) = scene
             .and_then(|s| s.grid.as_ref())
             .map(|g| (g.cell_size, g.feet_per_cell))
             .unwrap_or((0.0, 0.0));
-        let Some(index) = self.tokens.iter().position(|t| t.token_id == m.token_id) else {
-            return Err(("unknown_token", format!("no token {:?}", m.token_id)));
-        };
+        let destination = m.path[m.path.len() - 1];
         let token = &mut self.tokens[index];
         let before = token.clone();
         let start = token.position.unwrap_or(m.path[0]);
@@ -773,7 +1073,6 @@ impl Game {
         group.undo = Some(UndoRecord {
             moved: true,
             before: vec![Before {
-                index,
                 token_id: m.token_id.clone(),
                 token: Some(before),
             }],
@@ -781,8 +1080,11 @@ impl Game {
         Ok(group)
     }
 
+    /// The text is trimmed; nothing left is `empty_chat`; the length limit
+    /// counts the text as sent.
     fn chat(&mut self, user_id: &str, text: &str) -> Result<event::Kind, Rejection> {
-        if text.is_empty() {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
             return Err(("empty_chat", "chat text is empty".to_string()));
         }
         if text.chars().count() > MAX_CHAT_CHARS {
@@ -793,7 +1095,7 @@ impl Game {
         }
         Ok(event::Kind::ChatPosted(ChatPosted {
             user_id: user_id.to_string(),
-            text: text.to_string(),
+            text: trimmed.to_string(),
         }))
     }
 
@@ -833,30 +1135,35 @@ impl Game {
         }))
     }
 
+    /// A label over 120 characters is `label_too_long`, bad dice a `dice_*`
+    /// code (the real server's, see `dice.rs`). Only the GM can hide a roll
+    /// (`GM_ONLY`); everyone else's is public.
     fn roll_dice(
         &mut self,
         user_id: &str,
         r: &tt_contracts::v1::RollDiceIntent,
     ) -> Result<event::Kind, Rejection> {
-        let Some(notation) = dice::parse_notation(&r.notation) else {
+        if r.label.chars().count() > MAX_LABEL_CHARS {
             return Err((
-                "bad_notation",
-                "supported notation is NdM, NdM+K or NdM-K (N 1-100, M in 4,6,8,10,12,20,100)"
-                    .to_string(),
+                "label_too_long",
+                format!("label is longer than {MAX_LABEL_CHARS} characters"),
             ));
-        };
+        }
+        let notation = dice::parse_notation(&r.notation).map_err(|e| (e.code(), e.message()))?;
         let mode = tt_contracts::v1::RollMode::try_from(r.mode)
             .unwrap_or(tt_contracts::v1::RollMode::Unspecified);
         let roll_id = format!("roll-{}", self.seq + 1);
-        let roll = dice::roll(
+        let mut roll = dice::roll(
             self.rng.as_mut(),
             &notation,
             mode,
             roll_id,
             user_id,
             r.label.clone(),
-        )
-        .ok_or(("bad_notation", "total out of range".to_string()))?;
+        );
+        if user_id == GM_USER && r.visibility == RollVisibility::GmOnly as i32 {
+            roll.visibility = RollVisibility::GmOnly as i32;
+        }
         Ok(event::Kind::DiceRolled(DiceRolled { roll: Some(roll) }))
     }
 }
@@ -941,16 +1248,18 @@ mod tests {
         goblin.hp_current = None;
         goblin.hp_max = None;
 
-        // Healing: shown on the card, not applied, so nothing is upserted.
+        // Healing: the roll is on the card, nothing is restored (healing 0)
+        // and nothing applied. Only the caster's token is upserted (it spent
+        // a slot).
         let group = use_ability(&mut game, "token-maribel", "cure-wounds", "token-goblin");
-        assert_eq!(group.events.len(), 1);
+        assert_eq!(group.events.len(), 2);
         let (event::Kind::ResolutionUpdated(r), warnings) = &group.events[0] else {
             panic!("expected resolution_updated");
         };
         let codes: Vec<&str> = warnings.iter().map(|w| w.code.as_str()).collect();
         assert_eq!(codes, ["no_hit_points"]);
         let o = &r.resolution.as_ref().unwrap().outcomes[0];
-        assert_eq!(o.healing, 8);
+        assert_eq!((o.healing, o.healing_rolls[0].total), (0, 8));
 
         // Damage: the damage is listed, the condition still lands, HP stays unset.
         let group = use_ability(&mut game, "token-ember-wisp", "choking-ash", "token-goblin");
@@ -973,6 +1282,60 @@ mod tests {
         assert_eq!(goblin.conditions, ["blinded"]);
     }
 
+    #[test]
+    fn resources_are_per_token_and_the_creature_is_the_template() {
+        let mut game = game();
+        let slots = |g: &Game, id: &str| {
+            let t = g.tokens.iter().find(|t| t.token_id == id).unwrap();
+            t.resources
+                .iter()
+                .find(|r| r.key == "spell_slot_1")
+                .unwrap()
+                .current
+        };
+        // Seed tokens are filled at load; a new token of the same sheet too.
+        let full = slots(&game, "token-maribel");
+        assert_eq!(full, 4);
+        let create = tt_contracts::v1::CreateTokenIntent {
+            scene_id: game.template.scenes[0].scene_id.clone(),
+            creature_id: "creature-maribel".into(),
+            position: Some(tt_contracts::v1::Vec2 { x: 35.0, y: 35.0 }),
+            ..Default::default()
+        };
+        game.create_token(GM_USER, &create).expect("created");
+        let twin = game.tokens.last().unwrap().token_id.clone();
+        assert_eq!(slots(&game, &twin), full);
+        let sheet_before = game.template.creatures.clone();
+
+        let group = use_ability(&mut game, "token-maribel", "cure-wounds", "token-brannoch");
+        assert!(group
+            .events
+            .iter()
+            .all(|(k, _)| !matches!(k, event::Kind::CreatureUpserted(_))));
+        assert_eq!(slots(&game, "token-maribel"), full - 1);
+        assert_eq!(slots(&game, &twin), full, "the twin keeps its slots");
+        assert_eq!(game.template.creatures, sheet_before);
+
+        // Only the GM and controllers receive the pools.
+        let seen = |viewer: Viewer| {
+            let t = game.tokens.iter().find(|t| t.token_id == "token-maribel");
+            redact_token(t.unwrap(), viewer).resources.len()
+        };
+        let gm = Viewer {
+            user_id: GM_USER,
+            role: Role::Gm,
+        };
+        let player = Viewer {
+            user_id: "mock-player",
+            role: Role::Player,
+        };
+        let other = Viewer {
+            user_id: "someone-else",
+            role: Role::Player,
+        };
+        assert_eq!((seen(gm), seen(player), seen(other)), (2, 2, 0));
+    }
+
     fn steps<'a>(game: &'a mut Game, creature: &str, ability: &str) -> &'a mut Vec<EffectStep> {
         let c = game
             .template
@@ -985,7 +1348,7 @@ mod tests {
     }
 
     #[test]
-    fn plugin_steps_and_mixed_multi_attack_abilities_are_refused() {
+    fn plugin_steps_and_mixed_multi_attack_abilities_are_not_implemented() {
         let mut game = game();
         steps(&mut game, "creature-brannoch", "longsword").push(EffectStep {
             step: Some(effect_step::Step::Plugin(Default::default())),
@@ -1004,7 +1367,7 @@ mod tests {
         };
         assert_eq!(
             attempt(&mut game, "token-brannoch", "longsword"),
-            Some("not_supported_by_mock")
+            Some("not_implemented")
         );
         assert_eq!(
             attempt(&mut game, "token-ilvaren", "scorching-ray"),

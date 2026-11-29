@@ -240,6 +240,7 @@ pub(crate) fn resolve_one(
         effects_applied: Vec::new(),
         dropped_to_zero: false,
         step_index: step.step_index,
+        healing_rolls: Vec::new(),
     }
 }
 

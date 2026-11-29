@@ -120,6 +120,13 @@ export const ChatIntentSchema: GenMessage<ChatIntent> = /*@__PURE__*/
  *   no_creature            the source token has no creature
  *   unknown_ability        ability_id is not on the source creature
  *   no_targets             a TARGET_SHAPE_CREATURES ability with no targets
+ *   too_many_targets       (rejection) more than 64 target ids are listed.
+ *                          Checked first, before any id is looked at. Not the
+ *                          warning of the same name below
+ *   duplicate_target       a target id is listed more often than the ability
+ *                          has attack steps (once, for an ability with at most
+ *                          one attack step). Only a multiattack may repeat an
+ *                          id, at most once per attack step
  *   unknown_target         a target token does not exist, is hidden from the
  *                          sender, or has no creature
  *   not_implemented        a plugin step, or an ability with more than one
@@ -133,8 +140,12 @@ export const ChatIntentSchema: GenMessage<ChatIntent> = /*@__PURE__*/
  *   out_of_range           a target is beyond long range, or beyond
  *                          range_feet when there is no long range; the attack
  *                          is still rolled
- *   too_many_targets       an ability with one attack step lists more targets
- *                          than max_targets; every target is still resolved
+ *   too_many_targets       an ability that is not a multiattack (at most one
+ *                          attack step) lists more targets than a non-zero
+ *                          max_targets; every target is still resolved. Only
+ *                          for TARGET_SHAPE_CREATURES and _UNSPECIFIED: not
+ *                          for area shapes, SELF or an ability with no
+ *                          targeting
  *   not_enough_resource    resource_key names a resource the creature lacks,
  *                          or it has too few uses
  *   extra_targets_ignored  an ability with several attack steps lists more
@@ -152,6 +163,9 @@ export const ChatIntentSchema: GenMessage<ChatIntent> = /*@__PURE__*/
  *                          TargetOutcome.effects_applied
  *   duration_not_tracked   an effect's duration gets no timer (see
  *                          ConditionTimer in scene.proto)
+ *   too_many_conditions    a target token already had 32 conditions, so an
+ *                          effect could not be added (once per token); the
+ *                          rest of the resolution stands
  *   ability_recharging     the ability's recharge_spent was already true; it
  *                          still resolves
  * Disadvantage at long range is not a warning; it shows in the attack roll's
@@ -179,6 +193,11 @@ export type UseAbilityIntent = Message<"tomeandtile.v1.UseAbilityIntent"> & {
    * are ignored (warning extra_targets_ignored); steps past the last listed
    * entry are not rolled. TargetOutcome.step_index says which step produced
    * each outcome.
+   *
+   * Every listed id is checked first (unknown_target), whatever the shape. An
+   * ability with no attack step and TARGET_SHAPE_SELF, or no targeting at
+   * all, then affects the source token and ignores the listed ids; with an
+   * attack step it attacks the listed tokens.
    *
    * @generated from field: repeated string target_token_ids = 3;
    */
@@ -212,8 +231,11 @@ export const UseAbilityIntentSchema: GenMessage<UseAbilityIntent> = /*@__PURE__*
 /**
  * GM only: start combat. The server rolls initiative for each listed token:
  * one DiceRolled per combatant (purpose ROLL_PURPOSE_INITIATIVE, GM_ONLY for
- * a hidden token, PUBLIC otherwise), then EncounterUpdated. Duplicate token
- * ids are listed once.
+ * every roll when any listed token is hidden, PUBLIC otherwise: one hidden
+ * combatant hides the whole encounter from players), then EncounterUpdated.
+ * Duplicate token ids are listed once. The turn order is set as described on
+ * Encounter.combatants in combat.proto (initiative, then initiative_bonus,
+ * then list order).
  *
  * Rejection codes: not_permitted, unknown_scene, no_combatants (empty list),
  * unknown_token (missing, or not on that scene), encounter_running (the scene
@@ -264,7 +286,9 @@ export const EndTurnIntentSchema: GenMessage<EndTurnIntent> = /*@__PURE__*/
 
 /**
  * GM only: overwrite a combatant's initiative or position in the order.
- * Answered with EncounterUpdated; the turn stays with the same combatant.
+ * Answered with EncounterUpdated; the turn stays with the same combatant. The
+ * combatants are re-sorted (initiative, then `order`, then earlier position)
+ * and Combatant.order is renumbered to 0..n-1 in the new turn order.
  *
  * Rejection codes: not_permitted, unknown_encounter, unknown_combatant.
  *
@@ -317,6 +341,13 @@ export const SetInitiativeIntentSchema: GenMessage<SetInitiativeIntent> = /*@__P
  * Not undoable (not_undoable): chat, dice rolls, set controllers, set level
  * background, the encounter intents, and undo itself (no redo in M3).
  *
+ * Undoing a create removes the token. If that token is now a combatant in a
+ * running encounter the undo is refused with in_encounter (the rule of
+ * RemoveTokenIntent); end the encounter first. Putting a token back (undoing
+ * a remove, or restoring an earlier state) drops condition timers of
+ * encounters that no longer exist and keeps the conditions, as ending an
+ * encounter does.
+ *
  * Dependency rule: every group records the token ids and creature ids whose
  * stored state it changed. A group cannot be undone while a later group that
  * has not been undone changed any of the same tokens or creatures
@@ -328,7 +359,8 @@ export const SetInitiativeIntentSchema: GenMessage<SetInitiativeIntent> = /*@__P
  * (ADR 0004).
  *
  * Rejection codes: not_permitted (not the GM), unknown_event (no such seq in
- * the log), not_first_event, not_undoable, already_undone, undo_blocked.
+ * the log), not_first_event, not_undoable, already_undone, undo_blocked,
+ * in_encounter (checked last).
  *
  * @generated from message tomeandtile.v1.UndoIntent
  */
@@ -546,8 +578,10 @@ export const RemoveTokenIntentSchema: GenMessage<RemoveTokenIntent> = /*@__PURE_
  * present, or removing one that is absent, changes nothing. Always answered
  * with TokenUpserted.
  *
- * Rejection codes: not_permitted, unknown_token, bad_condition_id (not
- * [a-z0-9_]{1,40}), conflicting_conditions (the same id in add and remove),
+ * Rejection codes: not_permitted, too_many_conditions (add and remove list
+ * more than 64 ids together; checked before anything else about the lists),
+ * unknown_token, bad_condition_id (not [a-z0-9_]{1,40}),
+ * conflicting_conditions (the same id in add and remove),
  * too_many_conditions (more than 32 on the token afterwards).
  * Warning codes: condition_immune (an added id is in the creature's
  * condition_immunities; the GM's choice wins and it is added anyway).
@@ -715,6 +749,11 @@ export const IntentSchema: GenMessage<Intent> = /*@__PURE__*/
   messageDesc(file_tomeandtile_v1_session, 15);
 
 /**
+ * What non-GM viewers receive (#133): the Token is redacted as described on
+ * Token in scene.proto, and Event.warnings (for example condition_immune from
+ * SetConditions) is sent only to viewers who may see the token's creature
+ * sheet; others get it empty.
+ *
  * @generated from message tomeandtile.v1.TokenUpserted
  */
 export type TokenUpserted = Message<"tomeandtile.v1.TokenUpserted"> & {
@@ -803,6 +842,10 @@ export const ChatPostedSchema: GenMessage<ChatPosted> = /*@__PURE__*/
   messageDesc(file_tomeandtile_v1_session, 19);
 
 /**
+ * Only PUBLIC rolls reach non-GM viewers. A public roll by a creature the
+ * viewer cannot see arrives without dice, modifiers and notation (see
+ * RollResult in dice.proto).
+ *
  * @generated from message tomeandtile.v1.DiceRolled
  */
 export type DiceRolled = Message<"tomeandtile.v1.DiceRolled"> & {
@@ -837,6 +880,11 @@ export const EncounterUpdatedSchema: GenMessage<EncounterUpdated> = /*@__PURE__*
   messageDesc(file_tomeandtile_v1_session, 21);
 
 /**
+ * Sent to a non-GM viewer only if they could see the encounter when it ended,
+ * that is, none of its combatants was hidden (the same rule as
+ * EncounterUpdated). Seq numbers are global, so a viewer who is not sent an
+ * event sees a gap in seq (ADR 0004).
+ *
  * @generated from message tomeandtile.v1.EncounterEnded
  */
 export type EncounterEnded = Message<"tomeandtile.v1.EncounterEnded"> & {
@@ -855,6 +903,10 @@ export const EncounterEndedSchema: GenMessage<EncounterEnded> = /*@__PURE__*/
 
 /**
  * Sent each time a resolution changes state, so clients can animate it.
+ * Non-GM viewers never get the stat block of a creature they cannot see
+ * (#133): see Resolution and TargetOutcome in combat.proto and RollResult in
+ * dice.proto for the fields left blank, and Warning in common.proto for the
+ * warnings removed. The GM's copy is complete.
  *
  * @generated from message tomeandtile.v1.ResolutionUpdated
  */

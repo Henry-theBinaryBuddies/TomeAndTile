@@ -86,6 +86,11 @@ export const ProvenanceSchema: GenMessage<Provenance> = /*@__PURE__*/
 /**
  * A non-fatal note attached to an event: "out of range", "no spell slot".
  * The engine warns and never blocks (ADR 0005).
+ * A non-GM viewer who cannot see the creature sheet a warning describes does
+ * not receive it (#133): too_many_targets, out_of_range, ability_recharging
+ * and not_enough_resource are removed unless they can see the source
+ * creature's sheet; condition_immune unless they can see the sheet of the
+ * target token named in its message. The GM receives every warning.
  *
  * @generated from message tomeandtile.v1.Warning
  */
@@ -96,8 +101,12 @@ export type Warning = Message<"tomeandtile.v1.Warning"> & {
    *   out_of_range           a target is beyond long range, or beyond
    *                          range_feet when there is no long range; the attack
    *                          is still rolled
-   *   too_many_targets       an ability with one attack step lists more targets
-   *                          than max_targets; every target is still resolved
+   *   too_many_targets       an ability that is not a multiattack (at most one
+   *                          attack step) lists more targets than a non-zero
+   *                          max_targets; every target is still resolved. Only
+   *                          for TARGET_SHAPE_CREATURES and _UNSPECIFIED: not
+   *                          for area shapes, SELF or an ability with no
+   *                          targeting
    *   not_enough_resource    resource_key names a resource the creature lacks,
    *                          or it has too few uses; the ability still resolves
    *   extra_targets_ignored  an ability with several attack steps lists more
@@ -113,6 +122,8 @@ export type Warning = Message<"tomeandtile.v1.Warning"> & {
    *                          added condition id is in the creature's
    *                          condition_immunities and was added anyway
    *                          (SetConditionsIntent)
+   *   too_many_conditions    a target token already had 32 conditions, so an
+   *                          effect could not be added (once per token)
    *   duration_not_tracked   an effect's duration gets no timer (see
    *                          ConditionTimer in scene.proto); the condition is
    *                          still applied

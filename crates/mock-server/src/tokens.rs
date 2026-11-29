@@ -3,7 +3,7 @@
 
 use tt_contracts::v1::{
     event, Creature, CreatureSize, CreatureUpserted, HealthState, Role, SetConditionsIntent,
-    SetHitPointsIntent, Token, TokenRemoved, TokenUpserted,
+    SetHitPointsIntent, Token, TokenRemoved, TokenResource, TokenUpserted,
 };
 
 use crate::{Before, Game, Group, Rejection, UndoRecord};
@@ -14,8 +14,27 @@ const MAX_CONDITIONS: usize = 32;
 const MAX_TOKENS: usize = 500;
 /// Longest token name, in characters.
 const MAX_NAME_CHARS: usize = 120;
+use crate::MAX_COORDINATE;
 /// Largest temporary hit point value.
 const MAX_TEMP_HP: i32 = 999;
+
+/// Give `token` its live resource pools from `creature` (the template). Only
+/// the initial fill: the mock never re-imports a sheet, so there is nothing to
+/// reconcile. Pools start at the sheet's `current` clamped to `0..=max`; the
+/// spent recharge list starts empty.
+pub(crate) fn fill_live_state(token: &mut Token, creature: &Creature) {
+    token.resources = creature
+        .resources
+        .iter()
+        .map(|r| TokenResource {
+            key: r.key.clone(),
+            label: r.label.clone(),
+            current: r.current.clamp(0, r.max.max(0)),
+            max: r.max.max(0),
+        })
+        .collect();
+    token.recharge_spent_ability_ids.clear();
+}
 
 /// Does this token have hit points to change?
 pub(crate) fn has_hp(token: &Token) -> bool {
@@ -105,7 +124,7 @@ impl Game {
         token.hp_current = Some(s.hp_current);
         token.hp_temp = Some(s.hp_temp);
         refresh_health(token);
-        Ok(token_group(index, before, token.clone()))
+        Ok(token_group(before, token.clone()))
     }
 
     pub(crate) fn set_conditions(
@@ -114,6 +133,16 @@ impl Game {
         c: &SetConditionsIntent,
     ) -> Result<Group, Rejection> {
         self.gm_only(user_id, "only the GM may set conditions")?;
+        // Lengths first, as in the real server.
+        if c.add.len() + c.remove.len() > 2 * MAX_CONDITIONS {
+            return Err((
+                "too_many_conditions",
+                format!(
+                    "add and remove together may list at most {} ids",
+                    2 * MAX_CONDITIONS
+                ),
+            ));
+        }
         let Some(index) = self.tokens.iter().position(|t| t.token_id == c.token_id) else {
             return Err(("unknown_token", format!("no token {:?}", c.token_id)));
         };
@@ -150,7 +179,7 @@ impl Game {
             ));
         }
         token.conditions = conditions;
-        Ok(token_group(index, before, token.clone()))
+        Ok(token_group(before, token.clone()))
     }
 
     pub(crate) fn create_token(
@@ -196,14 +225,12 @@ impl Game {
                 }
             }
         };
-        let position = match c.position {
-            Some(p) if p.x.is_finite() && p.y.is_finite() => p,
-            _ => {
-                return Err((
-                    "bad_coordinate",
-                    "position must be set and finite".to_string(),
-                ))
-            }
+        let in_range = |v: f32| v.is_finite() && v.abs() <= MAX_COORDINATE;
+        let Some(position) = c.position.filter(|p| in_range(p.x) && in_range(p.y)) else {
+            return Err((
+                "bad_coordinate",
+                format!("a position within {MAX_COORDINATE} units is required"),
+            ));
         };
         if c.name.chars().count() > MAX_NAME_CHARS {
             return Err((
@@ -211,15 +238,20 @@ impl Game {
                 format!("a token name may have at most {MAX_NAME_CHARS} characters"),
             ));
         }
+        // The GM may be a controller too; a listed user twice counts once.
+        let mut controllers: Vec<String> = Vec::new();
         for user in &c.controller_user_ids {
             let Some(member) = self.template.members.iter().find(|m| &m.user_id == user) else {
                 return Err(("unknown_user", format!("no member {user:?}")));
             };
-            if member.role != Role::Player as i32 {
+            if member.role != Role::Player as i32 && member.role != Role::Gm as i32 {
                 return Err((
                     "invalid_controller",
-                    format!("{user:?} is not a player and cannot control a token"),
+                    format!("{user:?} cannot control a token"),
                 ));
+            }
+            if !controllers.contains(user) {
+                controllers.push(user.clone());
             }
         }
         if self.tokens.len() >= MAX_TOKENS {
@@ -254,8 +286,9 @@ impl Game {
             name,
             position: Some(position),
             size: size as i32,
-            health_state: HealthState::Healthy as i32,
-            controller_user_ids: c.controller_user_ids.clone(),
+            // A prop, or a creature with no hit points, has no health state.
+            health_state: HealthState::Unspecified as i32,
+            controller_user_ids: controllers.clone(),
             hidden: c.hidden,
             ..Default::default()
         };
@@ -266,12 +299,10 @@ impl Game {
                 token.hp_temp = Some(cr.hp_temp);
                 refresh_health(&mut token);
             }
+            fill_live_state(&mut token, cr);
         }
-        let creature_event = creature
-            .filter(|_| !c.controller_user_ids.is_empty())
-            .cloned();
+        let creature_event = creature.filter(|_| !controllers.is_empty()).cloned();
         let token_id = token.token_id.clone();
-        let index = self.tokens.len();
         self.tokens.push(token.clone());
 
         let mut events = vec![(
@@ -291,7 +322,6 @@ impl Game {
             undo: Some(UndoRecord {
                 moved: false,
                 before: vec![Before {
-                    index,
                     token_id,
                     token: None,
                 }],
@@ -319,13 +349,14 @@ impl Game {
             ));
         }
         let before = self.tokens.remove(index);
+        self.removed_token_hidden
+            .insert(before.token_id.clone(), before.hidden);
         let mut group = Group::one(event::Kind::TokenRemoved(TokenRemoved {
             token_id: r.token_id.clone(),
         }));
         group.undo = Some(UndoRecord {
             moved: false,
             before: vec![Before {
-                index,
                 token_id: r.token_id.clone(),
                 token: Some(before),
             }],
@@ -335,7 +366,7 @@ impl Game {
 }
 
 /// One `TokenUpserted` for a token that changed, undoable back to `before`.
-fn token_group(index: usize, before: Token, after: Token) -> Group {
+fn token_group(before: Token, after: Token) -> Group {
     let token_id = after.token_id.clone();
     let mut group = Group::one(event::Kind::TokenUpserted(TokenUpserted {
         token: Some(after),
@@ -343,7 +374,6 @@ fn token_group(index: usize, before: Token, after: Token) -> Group {
     group.undo = Some(UndoRecord {
         moved: false,
         before: vec![Before {
-            index,
             token_id,
             token: Some(before),
         }],

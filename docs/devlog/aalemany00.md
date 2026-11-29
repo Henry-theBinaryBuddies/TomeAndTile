@@ -28,7 +28,6 @@ merged forward onto #106 (one `optional_i32` visibility conflict, resolved keepi
 `pub(crate)` for `abilities.rs`), one more `cargo fmt` round from CI on #105 fixed and merged
 forward too. Both PRs green on all four checks; left a summary comment on #130 for Henry's
 re-review, including a heads-up that `Cargo.lock` still looks stale for `tt-cauldron-import`.
-
 ## 2026-11-26 — #106 Cauldron importer: actions to abilities
 
 **Did:** Had Claude fill in `Creature.abilities`/`Creature.resources` on top of #105's stat

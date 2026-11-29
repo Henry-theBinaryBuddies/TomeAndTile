@@ -30,6 +30,9 @@ sha2 = "0.10.9"
 base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
+# For tests/parity.rs (#135): the same intents through the mock and the real
+# server. The mock never depends on this crate, so there is no cycle.
+tt-mock-server = { path = "../mock-server" }
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "test-util"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }

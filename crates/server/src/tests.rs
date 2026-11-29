@@ -89,6 +89,30 @@ fn creature(id: &str, owner: &str) -> Creature {
     }
 }
 
+/// Fill every token's live resources and spent recharge ids from its
+/// creature, as the server does on create, seed load and re-import.
+fn live(c: &mut Campaign) {
+    for i in 0..c.tokens.len() {
+        let sheet = c
+            .creatures
+            .iter()
+            .find(|s| {
+                !c.tokens[i].creature_id.is_empty() && s.creature_id == c.tokens[i].creature_id
+            })
+            .cloned();
+        if let Some(sheet) = sheet {
+            crate::campaign::fill_live_state(&mut c.tokens[i], &sheet);
+        }
+    }
+}
+
+/// [`live`], then mark `ids` as spent recharge abilities of `token_id`.
+fn spent_on(c: &mut Campaign, token_id: &str, ids: &[&str]) {
+    live(c);
+    let t = c.tokens.iter_mut().find(|t| t.token_id == token_id);
+    t.expect("token").recharge_spent_ability_ids = ids.iter().map(|s| s.to_string()).collect();
+}
+
 fn scene(id: &str, cell: f32, feet: f32) -> Scene {
     Scene {
         scene_id: id.into(),
@@ -1078,6 +1102,7 @@ mod use_ability {
             vec![attack_step(4, "1d6")],
         )];
         c.tokens.push(token("t-bare", "", &["alice"], false, 175.0));
+        live(&mut c);
         c
     }
 
@@ -1102,10 +1127,11 @@ mod use_ability {
         Scripted::new(&[14, 3])
     }
 
+    /// The live slots of the token t-alice (the creature's are the template).
     fn slots(c: &Campaign) -> i32 {
-        c.creatures
+        c.tokens
             .iter()
-            .find(|x| x.creature_id == "c-alice")
+            .find(|x| x.token_id == "t-alice")
             .and_then(|x| x.resources.first())
             .map(|r| r.current)
             .expect("slots")
@@ -1194,7 +1220,7 @@ mod use_ability {
     }
 
     #[test]
-    fn spent_resource_adds_a_creature_upserted_after_the_resolution() {
+    fn spent_resource_adds_the_source_token_after_the_resolution() {
         let mut c = armed();
         let events = run_with(
             &mut c,
@@ -1219,21 +1245,23 @@ mod use_ability {
             Some(event::Kind::TokenUpserted(_))
         ));
         match events[2].kind.as_ref() {
-            Some(event::Kind::CreatureUpserted(u)) => {
-                let cr = u.creature.as_ref().expect("creature");
-                assert_eq!(cr.creature_id, "c-alice");
-                assert_eq!(cr.resources[0].current, 1);
+            Some(event::Kind::TokenUpserted(u)) => {
+                let t = u.token.as_ref().expect("token");
+                assert_eq!(t.token_id, "t-alice");
+                assert_eq!(t.resources[0].current, 1);
             }
-            other => panic!("expected CreatureUpserted, got {other:?}"),
+            other => panic!("expected TokenUpserted, got {other:?}"),
         }
-        assert_eq!(slots(&c), 1, "campaign state updated");
+        assert_eq!(slots(&c), 1, "token state updated");
+        let sheet = c.creatures.iter().find(|x| x.creature_id == "c-alice");
+        assert_eq!(sheet.unwrap().resources[0].current, 2, "template untouched");
     }
 
     #[test]
     fn warnings_ride_on_the_resolution_event_and_never_stop_the_action() {
         let mut c = armed();
         // `smite` now costs 3 of the 2 slots: it warns, still spends (the
-        // slots floor at 0) and so emits a CreatureUpserted too. The goblin
+        // slots floor at 0) and so emits a TokenUpserted for the source too. The goblin
         // is also moved beyond the 30 ft range (t-alice at x=105, 8 cells =
         // 40 ft).
         c.creatures
@@ -1258,10 +1286,10 @@ mod use_ability {
             &mut hit_script(),
         )
         .unwrap();
-        assert_eq!(events.len(), 3, "resolution, goblin token, creature");
+        assert_eq!(events.len(), 3, "resolution, goblin token, source token");
         assert!(matches!(
             events[2].kind,
-            Some(event::Kind::CreatureUpserted(_))
+            Some(event::Kind::TokenUpserted(_))
         ));
         assert_eq!(slots(&c), 0, "slots floor at zero");
         let r = resolution_of(&events[0]);
@@ -1356,10 +1384,7 @@ mod use_ability {
         let kept = resolution_of(&c.log[1]);
         assert_eq!(kept.outcomes[0].damage_rolls.len(), 1);
         assert!(matches!(c.log[2].kind, Some(event::Kind::TokenUpserted(_))));
-        assert!(matches!(
-            c.log[3].kind,
-            Some(event::Kind::CreatureUpserted(_))
-        ));
+        assert!(matches!(c.log[3].kind, Some(event::Kind::TokenUpserted(_))));
         assert_eq!(resolution_of(&c.log[4]).outcomes[0].token_id, "t-hidden");
         // The hidden token's numbers are in the log, unredacted.
         match c.log[5].kind.as_ref() {
@@ -1545,9 +1570,16 @@ mod use_ability {
             &mut hit_script(),
         )
         .unwrap();
-        for who in ["gm", "alice", "bob", "spec"] {
-            let got = c.event_for(&events[0], &viewer(&c, who));
-            assert_eq!(got.as_ref(), Some(&events[0]), "{who} sees it");
+        let gm_copy = c.event_for(&events[0], &viewer(&c, "gm"));
+        assert_eq!(gm_copy.as_ref(), Some(&events[0]), "the GM's copy is whole");
+        for who in ["alice", "bob", "spec"] {
+            let got = c
+                .event_for(&events[0], &viewer(&c, who))
+                .unwrap_or_else(|| panic!("{who} sees it"));
+            let (full, seen) = (resolution_of(&events[0]), resolution_of(&got));
+            assert_eq!(seen.outcomes.len(), full.outcomes.len(), "{who}");
+            // The goblin's sheet is not theirs to see: no applied damage.
+            assert!(seen.outcomes.iter().all(|o| o.damage.is_empty()), "{who}");
         }
     }
 
@@ -1630,19 +1662,231 @@ mod use_ability {
                 !has_warning(&copy),
                 "{who} must not learn the goblin's uses"
             );
-            assert_eq!(
-                resolution_of(&copy).outcomes,
-                resolution_of(&events[0]).outcomes,
-                "{who} still sees the rolls"
-            );
+            let (full, seen) = (resolution_of(&events[0]), resolution_of(&copy));
+            assert_eq!(seen.outcomes.len(), full.outcomes.len(), "{who}");
+            for (a, b) in seen.outcomes.iter().zip(&full.outcomes) {
+                assert_eq!(
+                    a.roll.as_ref().map(|r| r.total),
+                    b.roll.as_ref().map(|r| r.total),
+                    "{who} still sees the totals"
+                );
+            }
         }
+    }
+
+    // ------------------------------------------------ #133 result cards
+
+    fn copy_for(c: &Campaign, e: &Event, who: &str) -> Event {
+        c.event_for(e, &viewer(c, who))
+            .unwrap_or_else(|| panic!("{who} receives the resolution"))
+    }
+
+    fn codes(warnings: &[pb::Warning]) -> Vec<&str> {
+        warnings.iter().map(|w| w.code.as_str()).collect()
+    }
+
+    #[test]
+    fn player_attack_on_a_monster_hides_applied_damage_and_keeps_own_dice() {
+        let mut c = armed();
+        let events = run_with(
+            &mut c,
+            "alice",
+            use_ab("t-alice", "sword", &["t-goblin"]),
+            &mut hit_script(),
+        )
+        .unwrap();
+        let full = resolution_of(&events[0]);
+        assert!(!full.outcomes[0].damage.is_empty(), "the log has applied");
+        let gm = copy_for(&c, &events[0], "gm");
+        assert_eq!(&gm, &events[0], "the GM copy is whole");
+        let mine = copy_for(&c, &events[0], "alice");
+        let o = &resolution_of(&mine).outcomes[0];
+        assert!(o.damage.is_empty(), "no applied damage for the goblin");
+        // Alice's own rolls keep their dice, modifiers and notation.
+        assert_eq!(o.roll, full.outcomes[0].roll);
+        assert_eq!(o.damage_rolls, full.outcomes[0].damage_rolls);
+        assert!(!o.roll.as_ref().unwrap().dice.is_empty());
+        assert!(!o.damage_rolls[0].notation.is_empty());
+        // Bob cannot see alice's sheet either: totals only.
+        let theirs = copy_for(&c, &events[0], "bob");
+        let o = &resolution_of(&theirs).outcomes[0];
+        let r = o.roll.as_ref().unwrap();
+        assert!(r.dice.is_empty() && r.modifiers.is_empty() && r.notation.is_empty());
+        assert_eq!(r.total, full.outcomes[0].roll.as_ref().unwrap().total);
+    }
+
+    #[test]
+    fn healing_dice_are_a_healing_roll_on_every_outcome_and_redacted_like_damage_rolls() {
+        let mut c = armed();
+        let heal = pb::EffectStep {
+            step: Some(pb::effect_step::Step::Flat(pb::FlatStep {
+                damage: Vec::new(),
+                healing_dice: "1d8+2".into(),
+            })),
+        };
+        let mut mend = ability("mend", pb::TargetShape::Creatures, vec![heal]);
+        mend.targeting.as_mut().unwrap().max_targets = 2;
+        let alice = c.creatures.iter_mut().find(|x| x.creature_id == "c-alice");
+        alice.expect("c-alice").abilities.push(mend);
+        // Faces 5 for the one healing die: 5 + 2 = 7.
+        let events = run_with(
+            &mut c,
+            "alice",
+            use_ab("t-alice", "mend", &["t-alice", "t-goblin"]),
+            &mut Scripted::new(&[4]),
+        )
+        .unwrap();
+        let full = resolution_of(&events[0]);
+        assert_eq!(full.outcomes.len(), 2);
+        for o in &full.outcomes {
+            assert!(o.damage_rolls.is_empty(), "healing is not a damage roll");
+            assert_eq!(o.healing_rolls.len(), 1);
+            let r = &o.healing_rolls[0];
+            assert_eq!(r.purpose, pb::RollPurpose::Healing as i32);
+            assert_eq!((r.notation.as_str(), r.total), ("1d8+2", 7));
+            assert_eq!(r.label, "mend healing");
+            assert_eq!(r.roller_user_id, "alice");
+            assert_eq!(r.roller_creature_id, "c-alice");
+            assert!(!r.roll_id.is_empty());
+        }
+        // The same roll, copied to both targets, so one id.
+        assert_eq!(
+            full.outcomes[0].healing_rolls[0].roll_id,
+            full.outcomes[1].healing_rolls[0].roll_id
+        );
+        assert_ne!(
+            full.outcomes[0].healing_rolls[0].roll_id,
+            String::new(),
+            "ids are minted"
+        );
+        // Alice sees her own dice; bob, who cannot see her sheet, gets the
+        // total only.
+        let mine = copy_for(&c, &events[0], "alice");
+        assert_eq!(
+            resolution_of(&mine).outcomes[0].healing_rolls,
+            full.outcomes[0].healing_rolls
+        );
+        let theirs = copy_for(&c, &events[0], "bob");
+        let r = &resolution_of(&theirs).outcomes[0].healing_rolls[0];
+        assert!(r.dice.is_empty() && r.modifiers.is_empty() && r.notation.is_empty());
+        assert_eq!(r.total, 7);
+    }
+
+    #[test]
+    fn monster_attack_on_a_player_blanks_its_rolls_but_keeps_totals_and_own_damage() {
+        let mut c = armed();
+        let events = run_with(
+            &mut c,
+            "gm",
+            use_ab("t-goblin", "claw", &["t-alice"]),
+            &mut hit_script(),
+        )
+        .unwrap();
+        let full = resolution_of(&events[0]);
+        let (fr, fd) = (
+            full.outcomes[0].roll.as_ref().unwrap(),
+            &full.outcomes[0].damage_rolls[0],
+        );
+        assert!(!fr.dice.is_empty() && !fr.modifiers.is_empty() && !fd.dice.is_empty());
+        assert_eq!(&copy_for(&c, &events[0], "gm"), &events[0]);
+        let mine = copy_for(&c, &events[0], "alice");
+        let o = &resolution_of(&mine).outcomes[0];
+        for (seen, orig) in [(o.roll.as_ref().unwrap(), fr), (&o.damage_rolls[0], fd)] {
+            assert!(seen.dice.is_empty(), "no dice");
+            assert!(seen.modifiers.is_empty(), "no modifiers");
+            assert!(seen.notation.is_empty(), "no notation");
+            assert_eq!(seen.total, orig.total);
+            assert_eq!((seen.critical, seen.fumble), (orig.critical, orig.fumble));
+            assert_eq!(seen.roll_id, orig.roll_id);
+            assert_eq!(seen.label, orig.label);
+            assert_eq!(seen.purpose, orig.purpose);
+            assert_eq!(seen.visibility, orig.visibility);
+        }
+        // Alice sees her own sheet: the applied damage on her token stays.
+        assert!(!full.outcomes[0].damage.is_empty());
+        assert_eq!(o.damage, full.outcomes[0].damage);
+    }
+
+    #[test]
+    fn sheet_warnings_are_stripped_for_players_and_kept_for_the_gm() {
+        let mut c = armed();
+        let goblin = c
+            .creatures
+            .iter_mut()
+            .find(|x| x.creature_id == "c-goblin")
+            .expect("c-goblin");
+        goblin.abilities[0].targeting.as_mut().unwrap().range_feet = 5.0;
+        goblin.abilities[0].recharge = Some(pb::Recharge { min_roll: 5 });
+        goblin.abilities[0].recharge_spent = true;
+        c.tokens
+            .push(token("t-bob", "c-bob", &["bob"], false, 245.0));
+        spent_on(&mut c, "t-goblin", &["claw"]);
+        c.scenes[0].grid.as_mut().expect("grid").kind = pb::GridKind::Square as i32;
+        let events = run_with(
+            &mut c,
+            "gm",
+            use_ab("t-goblin", "claw", &["t-alice", "t-bob"]),
+            &mut hit_script(),
+        )
+        .unwrap();
+        let sent = codes(&resolution_of(&events[0]).warnings);
+        for code in ["ability_recharging", "too_many_targets", "out_of_range"] {
+            assert!(sent.contains(&code), "{code} in {sent:?}");
+        }
+        let gm = copy_for(&c, &events[0], "gm");
+        assert_eq!(&gm, &events[0]);
+        for who in ["alice", "bob", "spec"] {
+            let copy = copy_for(&c, &events[0], who);
+            assert!(resolution_of(&copy).warnings.is_empty(), "{who}");
+            assert!(copy.warnings.is_empty(), "{who}");
+        }
+    }
+
+    #[test]
+    fn condition_immune_is_kept_only_for_those_who_see_the_targets_sheet() {
+        let mut c = armed();
+        for id in ["c-goblin", "c-alice"] {
+            c.creatures
+                .iter_mut()
+                .find(|x| x.creature_id == id)
+                .expect("creature")
+                .condition_immunities = vec!["poisoned".into()];
+        }
+        let hex = ability(
+            "hex",
+            pb::TargetShape::Creatures,
+            vec![pb::EffectStep {
+                step: Some(pb::effect_step::Step::ApplyEffect(pb::ApplyEffectStep {
+                    effect_id: "poisoned".into(),
+                    ..Default::default()
+                })),
+            }],
+        );
+        for id in ["c-alice", "c-goblin"] {
+            c.creatures
+                .iter_mut()
+                .find(|x| x.creature_id == id)
+                .expect("creature")
+                .abilities
+                .push(hex.clone());
+        }
+        let immune = |e: &Event| codes(&resolution_of(e).warnings).contains(&"condition_immune");
+        // Alice poisons the goblin (immune): alice cannot see its sheet.
+        let events = run(&mut c, "alice", use_ab("t-alice", "hex", &["t-goblin"])).unwrap();
+        assert!(immune(&events[0]));
+        assert!(immune(&copy_for(&c, &events[0], "gm")));
+        assert!(!immune(&copy_for(&c, &events[0], "alice")));
+        // The goblin poisons alice (immune): alice owns that sheet.
+        let events = run(&mut c, "gm", use_ab("t-goblin", "hex", &["t-alice"])).unwrap();
+        assert!(immune(&copy_for(&c, &events[0], "alice")));
+        assert!(!immune(&copy_for(&c, &events[0], "bob")));
     }
 
     #[test]
     fn a_player_never_receives_a_monsters_creature() {
         let mut c = armed();
-        // Give the goblin a spendable resource so its claw emits a monster
-        // CreatureUpserted for the event filter to hold back.
+        // Give the goblin a spendable resource: the claw spends it on the
+        // goblin TOKEN, and no creature event is emitted at all.
         let goblin = c
             .creatures
             .iter_mut()
@@ -1656,6 +1900,7 @@ mod use_ability {
         }];
         goblin.abilities[0].resource_key = "uses".into();
         goblin.abilities[0].resource_amount = 1;
+        live(&mut c);
         let mut all = Vec::new();
         all.extend(
             run_with(
@@ -1676,19 +1921,31 @@ mod use_ability {
             .unwrap(),
         );
         let monsters = ["c-goblin", "c-hidden"];
-        let monster_upsert = all
-            .iter()
-            .find(|e| {
-                matches!(&e.kind, Some(event::Kind::CreatureUpserted(u))
-                    if u.creature.as_ref().is_some_and(|x| x.creature_id == "c-goblin"))
-            })
-            .expect("the claw emits a goblin CreatureUpserted");
-        assert!(c.event_for(monster_upsert, &viewer(&c, "gm")).is_some());
+        assert!(
+            all.iter()
+                .all(|e| !matches!(e.kind, Some(event::Kind::CreatureUpserted(_)))),
+            "an ability use never emits a creature"
+        );
+        assert_eq!(
+            c.creatures
+                .iter()
+                .find(|x| x.creature_id == "c-goblin")
+                .unwrap()
+                .resources[0]
+                .current,
+            1,
+            "the template keeps its value"
+        );
+        assert_eq!(
+            c.tokens
+                .iter()
+                .find(|x| x.token_id == "t-goblin")
+                .unwrap()
+                .resources[0]
+                .current,
+            0
+        );
         for who in ["alice", "bob", "spec"] {
-            assert!(
-                c.event_for(monster_upsert, &viewer(&c, who)).is_none(),
-                "{who} must not get the goblin upsert"
-            );
             let v = viewer(&c, who);
             let snap = c.snapshot_for(&v);
             assert!(
@@ -1715,7 +1972,7 @@ mod use_ability {
     }
 
     #[test]
-    fn creature_upserted_keeps_its_own_visibility() {
+    fn live_pools_in_the_source_token_event_keep_hp_visibility() {
         let mut c = armed();
         let events = run_with(
             &mut c,
@@ -1724,11 +1981,19 @@ mod use_ability {
             &mut hit_script(),
         )
         .unwrap();
-        // alice's sheet: GM and alice (owner and controller) only.
-        assert!(c.event_for(&events[2], &viewer(&c, "gm")).is_some());
-        assert!(c.event_for(&events[2], &viewer(&c, "alice")).is_some());
-        assert!(c.event_for(&events[2], &viewer(&c, "bob")).is_none());
-        assert!(c.event_for(&events[2], &viewer(&c, "spec")).is_none());
+        // alice's token: everyone sees it, but only the GM and its controller
+        // see the live pools.
+        let pools = |who: &str| {
+            let out = c.event_for(&events[2], &viewer(&c, who)).expect("event");
+            let Some(event::Kind::TokenUpserted(u)) = out.kind else {
+                panic!("token event")
+            };
+            u.token.expect("token").resources.len()
+        };
+        assert_eq!(pools("gm"), 1);
+        assert_eq!(pools("alice"), 1);
+        assert_eq!(pools("bob"), 0);
+        assert_eq!(pools("spec"), 0);
     }
 }
 
@@ -2722,6 +2987,7 @@ mod undoing {
             }],
             ..Default::default()
         });
+        live(&mut c);
         c
     }
 
@@ -2824,7 +3090,11 @@ mod undoing {
     #[test]
     fn undo_an_attack_restores_hit_points_health_state_and_the_spell_slot() {
         let mut c = world();
-        let (goblin0, alice0) = (stored(&c, "t-goblin").clone(), sheet(&c, "c-alice").clone());
+        let (goblin0, alice0) = (
+            stored(&c, "t-goblin").clone(),
+            stored(&c, "t-alice").clone(),
+        );
+        let sheet0 = sheet(&c, "c-alice").clone();
         // d20 15 + 5 beats AC 15; 1d8 shows 6, +3 = 9 damage.
         let used = run_with(
             &mut c,
@@ -2833,30 +3103,32 @@ mod undoing {
             &mut Scripted::new(&[14, 5]),
         )
         .unwrap();
-        assert_eq!(used.len(), 3, "resolution, goblin token, alice sheet");
+        assert_eq!(used.len(), 3, "resolution, goblin token, alice token");
         assert_ne!(stored(&c, "t-goblin").hp_current, goblin0.hp_current);
         assert_ne!(stored(&c, "t-goblin").health_state, goblin0.health_state);
-        assert_eq!(sheet(&c, "c-alice").resources[0].current, 2);
+        assert_eq!(stored(&c, "t-alice").resources[0].current, 2);
+        assert_eq!(sheet(&c, "c-alice"), &sheet0, "the sheet is the template");
 
         let undone = run(&mut c, "gm", undo(used[0].seq)).unwrap();
         assert_eq!(stored(&c, "t-goblin"), &goblin0);
-        assert_eq!(sheet(&c, "c-alice"), &alice0);
+        assert_eq!(stored(&c, "t-alice"), &alice0);
+        assert_eq!(sheet(&c, "c-alice"), &sheet0);
         assert_eq!(
             undone.iter().map(|e| e.seq).collect::<Vec<_>>(),
             [4, 5, 6, 7, 8]
         );
         assert!(undone.iter().all(|e| e.client_intent_id == "undo-1"));
         match kinds(&undone)[..] {
-            [event::Kind::TokenUpserted(t), event::Kind::CreatureUpserted(s), event::Kind::EventUndone(a), event::Kind::EventUndone(b), event::Kind::EventUndone(d)] =>
+            [event::Kind::TokenUpserted(s), event::Kind::TokenUpserted(t), event::Kind::EventUndone(a), event::Kind::EventUndone(b), event::Kind::EventUndone(d)] =>
             {
                 assert_eq!(t.token.as_ref(), Some(&goblin0));
-                assert_eq!(s.creature.as_ref(), Some(&alice0));
+                assert_eq!(s.token.as_ref(), Some(&alice0));
                 assert_eq!((a.undone_seq, b.undone_seq, d.undone_seq), (1, 2, 3));
             }
             ref other => panic!("unexpected undo group: {other:?}"),
         }
         // The players see the restored health_state and no hit points.
-        let e = c.event_for(&undone[0], &viewer(&c, "bob")).expect("token");
+        let e = c.event_for(&undone[1], &viewer(&c, "bob")).expect("token");
         match e.kind {
             Some(event::Kind::TokenUpserted(u)) => {
                 let t = u.token.expect("token");
@@ -3030,9 +3302,9 @@ mod undoing {
     }
 
     #[test]
-    fn a_creature_shared_by_two_groups_blocks_too() {
+    fn a_token_shared_by_two_groups_blocks_too() {
         let mut c = world();
-        // Both attacks spend alice's slot but hit different tokens.
+        // Both attacks spend t-alice's slot but hit different tokens.
         let mut bolt = |target: &str| {
             run_with(
                 &mut c,
@@ -3225,6 +3497,10 @@ mod encountering {
         e.combatants.iter().map(|c| c.token_id.as_str()).collect()
     }
 
+    fn orders_of(e: &Encounter) -> Vec<u32> {
+        e.combatants.iter().map(|c| c.order).collect()
+    }
+
     fn upserted(e: &Event) -> &Token {
         match e.kind.as_ref() {
             Some(event::Kind::TokenUpserted(u)) => u.token.as_ref().expect("token"),
@@ -3249,6 +3525,167 @@ mod encountering {
             recharge_spent: spent,
             ..Default::default()
         }
+    }
+
+    // ------------------------------------------------------------- #133
+
+    fn set_cond(token_id: &str, add: &[&str]) -> Intent {
+        intent_of(intent::Kind::SetConditions(pb::SetConditionsIntent {
+            token_id: token_id.into(),
+            add: add.iter().map(|s| s.to_string()).collect(),
+            remove: vec![],
+        }))
+    }
+
+    fn timers_of(t: &Token) -> Vec<(&str, &str, u32, bool)> {
+        t.condition_timers
+            .iter()
+            .map(|x| {
+                (
+                    x.source_token_id.as_str(),
+                    x.encounter_id.as_str(),
+                    x.ends_round,
+                    x.at_end_of_turn,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_timer_from_a_hidden_source_is_blanked_in_events_and_snapshots_for_players() {
+        let mut c = world();
+        running(&mut c, &["t-hidden", "t-alice"], 1);
+        timed(&mut c, "t-alice", timer("blinded", "t-hidden", 3, true));
+        let events = run(&mut c, "gm", set_cond("t-alice", &["prone"])).unwrap();
+        let (gm, alice) = (viewer(&c, "gm"), viewer(&c, "alice"));
+        let gm_copy = c.event_for(&events[0], &gm).unwrap();
+        assert_eq!(
+            timers_of(upserted(&gm_copy)),
+            [("t-hidden", "enc-1", 3, true)]
+        );
+        let seen = c.event_for(&events[0], &alice).unwrap();
+        assert_eq!(timers_of(upserted(&seen)), [("", "", 3, true)]);
+        let snap = |v: &Viewer| {
+            let s = c.snapshot_for(v);
+            s.tokens
+                .into_iter()
+                .find(|t| t.token_id == "t-alice")
+                .unwrap()
+        };
+        assert_eq!(timers_of(&snap(&gm)), [("t-hidden", "enc-1", 3, true)]);
+        assert_eq!(timers_of(&snap(&alice)), [("", "", 3, true)]);
+        // Bob and the spectator are no different.
+        for who in ["bob", "spec"] {
+            let v = viewer(&c, who);
+            assert_eq!(timers_of(&snap(&v)), [("", "", 3, true)], "{who}");
+        }
+    }
+
+    #[test]
+    fn a_timer_keeps_visible_ids_and_blanks_a_removed_source() {
+        let mut c = world();
+        running(&mut c, &["t-alice", "t-goblin"], 1);
+        timed(&mut c, "t-alice", timer("blinded", "t-goblin", 2, false));
+        timed(&mut c, "t-alice", timer("dazed", "t-gone", 2, false));
+        let events = run(&mut c, "gm", set_cond("t-alice", &["prone"])).unwrap();
+        let seen = c.event_for(&events[0], &viewer(&c, "bob")).unwrap();
+        assert_eq!(
+            timers_of(upserted(&seen)),
+            [("t-goblin", "enc-1", 2, false), ("", "enc-1", 2, false)]
+        );
+    }
+
+    #[test]
+    fn a_timer_of_a_gone_encounter_has_a_blank_encounter_id() {
+        let mut c = world();
+        timed(&mut c, "t-alice", timer("blinded", "t-goblin", 2, false));
+        let events = run(&mut c, "gm", set_cond("t-alice", &["prone"])).unwrap();
+        let seen = c.event_for(&events[0], &viewer(&c, "bob")).unwrap();
+        assert_eq!(timers_of(upserted(&seen)), [("t-goblin", "", 2, false)]);
+    }
+
+    #[test]
+    fn a_condition_immune_warning_on_a_token_reaches_the_gm_alone() {
+        let mut c = world();
+        for cr in &mut c.creatures {
+            if cr.creature_id == "c-goblin" || cr.creature_id == "c-alice" {
+                cr.condition_immunities = vec!["poisoned".into()];
+            }
+        }
+        let events = run(&mut c, "gm", set_cond("t-goblin", &["poisoned"])).unwrap();
+        assert_eq!(events[0].warnings[0].code, "condition_immune");
+        assert_eq!(
+            c.event_for(&events[0], &viewer(&c, "gm")).unwrap().warnings,
+            events[0].warnings
+        );
+        for who in ["alice", "bob", "spec"] {
+            let seen = c.event_for(&events[0], &viewer(&c, who)).unwrap();
+            assert!(seen.warnings.is_empty(), "{who}");
+            assert_eq!(upserted(&seen).token_id, "t-goblin");
+        }
+        // The owner of an immune creature may see the sheet, so the warning.
+        let events = run(&mut c, "gm", set_cond("t-alice", &["poisoned"])).unwrap();
+        let mine = c.event_for(&events[0], &viewer(&c, "alice")).unwrap();
+        assert_eq!(mine.warnings[0].code, "condition_immune");
+        let theirs = c.event_for(&events[0], &viewer(&c, "bob")).unwrap();
+        assert!(theirs.warnings.is_empty());
+    }
+
+    #[test]
+    fn an_encounter_with_a_hidden_combatant_stays_invisible_from_start_to_end() {
+        let mut c = world();
+        let started = run(&mut c, "gm", start("s1", &["t-alice", "t-hidden"])).unwrap();
+        let (gm, alice) = (viewer(&c, "gm"), viewer(&c, "alice"));
+        for e in &started {
+            assert!(c.event_for(e, &gm).is_some());
+            assert!(c.event_for(e, &alice).is_none(), "{:?}", e.kind);
+        }
+        let id = encounter_of(&started[2]).encounter_id.clone();
+        let ended = run(&mut c, "gm", end_enc(&id)).unwrap();
+        assert!(matches!(
+            ended[0].kind,
+            Some(event::Kind::EncounterEnded(_))
+        ));
+        assert!(c.event_for(&ended[0], &gm).is_some());
+        for who in ["alice", "bob", "spec"] {
+            assert!(c.event_for(&ended[0], &viewer(&c, who)).is_none(), "{who}");
+        }
+        assert!(c.snapshot_for(&alice).encounters.is_empty());
+    }
+
+    #[test]
+    fn an_all_visible_encounter_reaches_players_from_start_to_end() {
+        let mut c = world();
+        let started = run(&mut c, "gm", start("s1", &["t-alice", "t-goblin"])).unwrap();
+        for who in ["gm", "alice", "bob", "spec"] {
+            let v = viewer(&c, who);
+            for e in &started {
+                assert!(c.event_for(e, &v).is_some(), "{who} {:?}", e.kind);
+            }
+        }
+        let id = encounter_of(&started[2]).encounter_id.clone();
+        let ended = run(&mut c, "gm", end_enc(&id)).unwrap();
+        for who in ["gm", "alice", "bob", "spec"] {
+            assert!(c.event_for(&ended[0], &viewer(&c, who)).is_some(), "{who}");
+        }
+    }
+
+    #[test]
+    fn a_recharge_roll_in_an_encounter_with_a_hidden_combatant_is_gm_only() {
+        let mut c = world();
+        c.tokens
+            .push(token("t-dragon", "c-dragon", &[], false, 315.0));
+        let mut dragon = creature("c-dragon", "alice");
+        dragon.abilities = vec![breath(true, 1)];
+        c.creatures.push(dragon);
+        spent_on(&mut c, "t-dragon", &["breath"]);
+        running(&mut c, &["t-alice", "t-dragon", "t-hidden"], 1);
+        let events = run(&mut c, "gm", end_turn("enc-1")).unwrap();
+        let roll = events
+            .iter()
+            .find(|e| matches!(e.kind, Some(event::Kind::DiceRolled(_))))
+            .expect("a recharge roll");
+        assert_eq!(roll_of(roll).visibility, RollVisibility::GmOnly as i32);
     }
 
     #[test]
@@ -3329,16 +3766,16 @@ mod encountering {
     fn a_hidden_token_rolls_gm_only_and_the_encounter_goes_to_the_gm_alone() {
         let mut c = world();
         let events = run(&mut c, "gm", start("s1", &["t-alice", "t-hidden"])).unwrap();
-        assert_eq!(
-            roll_of(&events[0]).visibility,
-            RollVisibility::Public as i32
-        );
-        assert_eq!(
-            roll_of(&events[1]).visibility,
-            RollVisibility::GmOnly as i32
-        );
+        // One hidden combatant makes every initiative roll GM only (#133).
+        for i in [0, 1] {
+            assert_eq!(
+                roll_of(&events[i]).visibility,
+                RollVisibility::GmOnly as i32
+            );
+        }
         let (gm, alice) = (viewer(&c, "gm"), viewer(&c, "alice"));
-        assert!(c.event_for(&events[0], &alice).is_some());
+        assert!(c.event_for(&events[0], &alice).is_none());
+        assert!(c.event_for(&events[0], &gm).is_some());
         assert!(c.event_for(&events[1], &alice).is_none());
         assert!(c.event_for(&events[2], &alice).is_none());
         assert!(c.event_for(&events[2], &gm).is_some());
@@ -3430,29 +3867,35 @@ mod encountering {
         run(&mut c, "alice", end_turn(&id)).unwrap();
         assert_eq!(c.encounters[0].turn_index, 1, "bob's turn");
 
-        // Same initiative, a later order: the goblin stays last.
+        // Same initiative, a later order: the goblin stays last. `order` is
+        // renumbered to the list positions, not kept as the GM gave it (#135).
         let events = run(&mut c, "gm", set_init(&id, "t-goblin", 12, 5)).unwrap();
         assert_eq!(events.len(), 1);
         let enc = encounter_of(&events[0]);
         assert_eq!(order_of(enc), ["t-alice", "t-bob", "t-goblin"]);
-        assert_eq!(enc.combatants[2].order, 5);
+        assert_eq!(orders_of(enc), [0, 1, 2]);
         assert_eq!(enc.turn_index, 1);
         // Higher initiative: the goblin jumps in front, bob's turn follows him.
         let events = run(&mut c, "gm", set_init(&id, "t-goblin", 20, 9)).unwrap();
         let enc = encounter_of(&events[0]);
         assert_eq!(order_of(enc), ["t-goblin", "t-alice", "t-bob"]);
+        assert_eq!(orders_of(enc), [0, 1, 2]);
         assert_eq!(enc.turn_index, 2);
         assert_eq!(enc.round, 1);
         assert_eq!(c.encounters[0], *enc);
-        // Equal initiative: the lower order acts first.
+        // Equal initiative: the lower order acts first, and the list is
+        // numbered again, so bob's 0 goes in front of alice's 1.
         let events = run(&mut c, "gm", set_init(&id, "t-bob", 12, 0)).unwrap();
         let enc = encounter_of(&events[0]);
-        assert_eq!(order_of(enc), ["t-goblin", "t-alice", "t-bob"]);
+        assert_eq!(order_of(enc), ["t-goblin", "t-bob", "t-alice"]);
+        assert_eq!(orders_of(enc), [0, 1, 2]);
+        assert_eq!(enc.turn_index, 1, "still bob's turn");
         let events = run(&mut c, "gm", set_init(&id, "t-bob", 12, 0)).unwrap();
-        assert_eq!(encounter_of(&events[0]).turn_index, 2);
+        assert_eq!(encounter_of(&events[0]).turn_index, 1);
         let events = run(&mut c, "gm", set_init(&id, "t-alice", 12, 3)).unwrap();
         let enc = encounter_of(&events[0]);
         assert_eq!(order_of(enc), ["t-goblin", "t-bob", "t-alice"]);
+        assert_eq!(orders_of(enc), [0, 1, 2]);
         assert_eq!(enc.turn_index, 1, "still bob's turn");
         let g = c.groups.last().unwrap();
         assert_eq!(g.kind, crate::campaign::GroupKind::NotUndoable);
@@ -3477,16 +3920,20 @@ mod encountering {
                 ..breath(false, 2)
             },
         ];
+        spent_on(&mut c, "t-goblin", &["breath"]);
         // Fails: the die shows 4 (value 3) against 5.
         let events = run_with(&mut c, "bob", end_turn("enc-1"), &mut Scripted::new(&[3])).unwrap();
-        assert_eq!(events.len(), 2, "no creature event on a failure");
+        assert_eq!(events.len(), 2, "no token event on a failure");
         let r = roll_of(&events[1]);
         assert_eq!(r.label, "Fire Breath recharge");
         assert_eq!(r.total, 4);
         assert_eq!(r.visibility, RollVisibility::GmOnly as i32);
         assert_eq!(r.roller_creature_id, "c-goblin");
         assert!(!r.roll_id.is_empty());
-        assert!(c.creatures[1].abilities[0].recharge_spent);
+        assert_eq!(
+            stored(&c, "t-goblin").recharge_spent_ability_ids,
+            ["breath"]
+        );
         assert!(c.event_for(&events[1], &viewer(&c, "alice")).is_none());
 
         // Succeeds on the next goblin turn: 5 or more. Alice and bob go first.
@@ -3496,14 +3943,14 @@ mod encountering {
         let events = run_with(&mut c, "gm", end_turn("enc-1"), &mut Scripted::new(&[4])).unwrap();
         assert_eq!(events.len(), 3);
         assert_eq!(roll_of(&events[1]).total, 5);
-        let Some(event::Kind::CreatureUpserted(u)) = events[2].kind.as_ref() else {
-            panic!("expected CreatureUpserted, got {:?}", events[2].kind);
+        let Some(event::Kind::TokenUpserted(u)) = events[2].kind.as_ref() else {
+            panic!("expected TokenUpserted, got {:?}", events[2].kind);
         };
-        let sheet = u.creature.as_ref().unwrap();
-        assert!(!sheet.abilities[0].recharge_spent);
-        assert!(sheet.abilities[1].recharge_spent, "no rule, left alone");
-        assert_eq!(&c.creatures[1], sheet);
-        assert_eq!(c.groups.last().unwrap().changed_creature_ids, ["c-goblin"]);
+        let token = u.token.as_ref().unwrap();
+        assert!(token.recharge_spent_ability_ids.is_empty());
+        assert_eq!(token, stored(&c, "t-goblin"));
+        assert!(c.groups.last().unwrap().changed_creature_ids.is_empty());
+        assert_eq!(c.groups.last().unwrap().changed_token_ids, ["t-goblin"]);
     }
 
     #[test]
@@ -3512,6 +3959,7 @@ mod encountering {
         running(&mut c, &["t-goblin", "t-alice"], 1);
         let alice = c.creatures.iter_mut().find(|x| x.creature_id == "c-alice");
         alice.expect("c-alice").abilities = vec![breath(true, 6)];
+        spent_on(&mut c, "t-alice", &["breath"]);
         let events = run(&mut c, "gm", end_turn("enc-1")).unwrap();
         let r = roll_of(&events[1]);
         assert_eq!(r.visibility, RollVisibility::Public as i32);
@@ -3523,6 +3971,7 @@ mod encountering {
         let hidden = hidden.expect("c-hidden");
         hidden.owner_user_id = "bob".into();
         hidden.abilities = vec![breath(true, 6)];
+        spent_on(&mut c, "t-hidden", &["breath"]);
         let events = run(&mut c, "gm", end_turn("enc-1")).unwrap();
         assert_eq!(
             roll_of(&events[1]).visibility,
@@ -3563,13 +4012,24 @@ mod encountering {
     }
 
     #[test]
-    fn ended_encounter_reaches_everyone_even_when_it_was_gm_only() {
+    fn ended_encounter_with_a_hidden_combatant_reaches_the_gm_alone() {
         let mut c = world();
         running(&mut c, &["t-hidden", "t-alice"], 1);
         let events = run(&mut c, "gm", end_enc("enc-1")).unwrap();
         assert_eq!(events.len(), 1);
+        assert!(c.event_for(&events[0], &viewer(&c, "gm")).is_some());
+        for who in ["alice", "bob", "spec"] {
+            assert!(c.event_for(&events[0], &viewer(&c, who)).is_none(), "{who}");
+        }
+    }
+
+    #[test]
+    fn ended_all_visible_encounter_still_reaches_everyone() {
+        let mut c = world();
+        running(&mut c, &["t-alice", "t-goblin"], 1);
+        let events = run(&mut c, "gm", end_enc("enc-1")).unwrap();
         for who in ["gm", "alice", "bob", "spec"] {
-            assert!(c.event_for(&events[0], &viewer(&c, who)).is_some());
+            assert!(c.event_for(&events[0], &viewer(&c, who)).is_some(), "{who}");
         }
     }
 
@@ -4008,5 +4468,1175 @@ mod import {
         assert!(again.replaced);
         assert_eq!(again.creature.creature_id, first.creature.creature_id);
         assert_eq!(c.creatures.len(), MAX_CREATURES);
+    }
+}
+
+/// Audit fixes (issue #132): target limits, undo edge cases, import checks,
+/// the conditions cap.
+mod audit_132 {
+    use super::*;
+    use crate::campaign::{
+        validate_import, MAX_ARMOR_CLASS, MAX_CONDITIONS, MAX_DAMAGE_PARTS_PER_STEP,
+        MAX_PASSIVE_PERCEPTION, MAX_PROFICIENCY_BONUS, MAX_STEPS_PER_ABILITY, MAX_TARGETS,
+        MAX_TEMP_HP,
+    };
+    use tt_contracts::v1 as pb;
+
+    fn dmg(dice: &str) -> pb::DamagePart {
+        pb::DamagePart {
+            dice: dice.into(),
+            r#type: pb::DamageType::Slashing as i32,
+        }
+    }
+
+    fn attack_step(dice: &str) -> pb::EffectStep {
+        pb::EffectStep {
+            step: Some(pb::effect_step::Step::Attack(pb::AttackStep {
+                to_hit_bonus: 5,
+                damage: vec![dmg(dice)],
+            })),
+        }
+    }
+
+    fn effect_step(id: &str) -> pb::EffectStep {
+        pb::EffectStep {
+            step: Some(pb::effect_step::Step::ApplyEffect(pb::ApplyEffectStep {
+                effect_id: id.into(),
+                ..Default::default()
+            })),
+        }
+    }
+
+    fn ability(id: &str, steps: Vec<pb::EffectStep>) -> pb::Ability {
+        pb::Ability {
+            ability_id: id.into(),
+            name: id.into(),
+            targeting: Some(pb::Targeting {
+                shape: pb::TargetShape::Creatures as i32,
+                range_feet: 60.0,
+                ..Default::default()
+            }),
+            steps,
+            ..Default::default()
+        }
+    }
+
+    /// Alice's creature: `sword` (one attack), `flurry` (two attack steps),
+    /// `curse` (40 apply-effect steps `fx0` .. `fx39`).
+    fn world() -> Campaign {
+        let mut c = campaign();
+        let alice = c.creatures.iter_mut().find(|x| x.creature_id == "c-alice");
+        alice.expect("c-alice").abilities = vec![
+            ability("sword", vec![attack_step("1d8+3")]),
+            ability("flurry", vec![attack_step("1d8"), attack_step("1d8")]),
+            ability(
+                "curse",
+                (0..40).map(|n| effect_step(&format!("fx{n}"))).collect(),
+            ),
+        ];
+        c
+    }
+
+    fn use_ab(ability: &str, targets: &[&str]) -> Intent {
+        intent_of(intent::Kind::UseAbility(pb::UseAbilityIntent {
+            source_token_id: "t-alice".into(),
+            ability_id: ability.into(),
+            target_token_ids: targets.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }))
+    }
+
+    fn refuse(c: &mut Campaign, actor: &str, i: Intent, expect: &str) {
+        let before = state_of(c);
+        let groups = c.groups.clone();
+        assert_eq!(code(run(c, actor, i)), expect);
+        assert_eq!(state_of(c), before, "{expect}: state changed");
+        assert_eq!(c.groups, groups, "{expect}: a group changed");
+    }
+
+    fn stored<'a>(c: &'a Campaign, id: &str) -> &'a Token {
+        c.tokens.iter().find(|t| t.token_id == id).expect("token")
+    }
+
+    fn warnings_of(events: &[Event]) -> &[pb::Warning] {
+        let Some(event::Kind::ResolutionUpdated(u)) = events[0].kind.as_ref() else {
+            panic!("{:?}", events[0].kind);
+        };
+        &u.resolution.as_ref().expect("resolution").warnings
+    }
+
+    // ----------------------------------------------------------- 1: targets
+
+    #[test]
+    fn a_repeated_target_is_refused_for_a_single_attack() {
+        let mut c = world();
+        refuse(
+            &mut c,
+            "alice",
+            use_ab("sword", &["t-goblin", "t-goblin"]),
+            "duplicate_target",
+        );
+        run(&mut c, "alice", use_ab("sword", &["t-goblin"])).unwrap();
+        refuse(
+            &mut c,
+            "alice",
+            use_ab("sword", &["t-goblin", "t-alice", "t-goblin"]),
+            "duplicate_target",
+        );
+    }
+
+    #[test]
+    fn more_than_max_targets_ids_is_refused_before_any_per_id_work() {
+        let mut c = world();
+        let many = vec!["t-goblin"; MAX_TARGETS + 1];
+        refuse(&mut c, "alice", use_ab("sword", &many), "too_many_targets");
+        // The count wins over the unknown-id check.
+        let junk: Vec<String> = (0..=MAX_TARGETS).map(|n| format!("nobody-{n}")).collect();
+        let junk: Vec<&str> = junk.iter().map(String::as_str).collect();
+        refuse(&mut c, "alice", use_ab("flurry", &junk), "too_many_targets");
+        // A multiattack with 64 listed ids passes the count (then fails on
+        // the repeat, since it has only two attack steps).
+        let at_limit = vec!["t-goblin"; MAX_TARGETS];
+        refuse(
+            &mut c,
+            "alice",
+            use_ab("flurry", &at_limit),
+            "duplicate_target",
+        );
+    }
+
+    #[test]
+    fn a_multiattack_may_repeat_a_target_once_per_attack_step() {
+        let mut c = world();
+        let events = run(&mut c, "alice", use_ab("flurry", &["t-goblin", "t-goblin"])).unwrap();
+        assert!(!events.is_empty());
+        refuse(
+            &mut c,
+            "alice",
+            use_ab("flurry", &["t-goblin", "t-goblin", "t-goblin"]),
+            "duplicate_target",
+        );
+    }
+
+    #[test]
+    fn the_max_targets_warning_stays_a_warning() {
+        let mut c = world();
+        let alice = c.creatures.iter_mut().find(|x| x.creature_id == "c-alice");
+        let alice = alice.expect("c-alice");
+        alice.abilities[0].targeting.as_mut().unwrap().max_targets = 1;
+        let events = run(&mut c, "gm", use_ab("sword", &["t-goblin", "t-hidden"])).unwrap();
+        let warnings = warnings_of(&events);
+        assert!(warnings.iter().any(|w| w.code == "too_many_targets"));
+    }
+
+    // ------------------------------------------------- 2 and 3: undo edges
+
+    fn undo(seq: u64) -> Intent {
+        intent_of(intent::Kind::Undo(pb::UndoIntent { event_seq: seq }))
+    }
+
+    fn start(tokens: &[&str]) -> Intent {
+        intent_of(intent::Kind::StartEncounter(pb::StartEncounterIntent {
+            scene_id: "s1".into(),
+            token_ids: tokens.iter().map(|s| s.to_string()).collect(),
+        }))
+    }
+
+    fn end(encounter: &str) -> Intent {
+        intent_of(intent::Kind::EndEncounter(pb::EndEncounterIntent {
+            encounter_id: encounter.into(),
+        }))
+    }
+
+    fn running(c: &mut Campaign) {
+        c.encounters.push(Encounter {
+            encounter_id: "enc-1".into(),
+            scene_id: "s1".into(),
+            round: 1,
+            combatants: vec![Combatant {
+                token_id: "t-alice".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+    }
+
+    fn timed(c: &mut Campaign, token_id: &str, effect: &str) {
+        let t = c.tokens.iter_mut().find(|x| x.token_id == token_id);
+        let t = t.expect("token");
+        t.conditions.push(effect.into());
+        t.condition_timers.push(pb::ConditionTimer {
+            effect_id: effect.into(),
+            encounter_id: "enc-1".into(),
+            source_token_id: "t-alice".into(),
+            ends_round: 5,
+            at_end_of_turn: false,
+        });
+    }
+
+    fn clear_blinded() -> Intent {
+        intent_of(intent::Kind::SetConditions(pb::SetConditionsIntent {
+            token_id: "t-goblin".into(),
+            add: vec![],
+            remove: vec!["blinded".into()],
+        }))
+    }
+
+    #[test]
+    fn undoing_a_create_that_is_now_a_combatant_is_refused() {
+        let mut c = world();
+        let made = run(
+            &mut c,
+            "gm",
+            intent_of(intent::Kind::CreateToken(pb::CreateTokenIntent {
+                scene_id: "s1".into(),
+                creature_id: "c-goblin".into(),
+                position: Some(p(35.0, 35.0)),
+                ..Default::default()
+            })),
+        )
+        .unwrap();
+        let Some(event::Kind::TokenUpserted(u)) = made[0].kind.as_ref() else {
+            panic!("{:?}", made[0].kind);
+        };
+        let new_id = u.token.as_ref().unwrap().token_id.clone();
+        run(&mut c, "gm", start(&[&new_id, "t-alice"])).unwrap();
+        let encounters = c.encounters.clone();
+        refuse(&mut c, "gm", undo(made[0].seq), "in_encounter");
+        assert_eq!(c.encounters, encounters);
+        assert!(c.tokens.iter().any(|t| t.token_id == new_id));
+        // Once the encounter is over the undo works.
+        let encounter_id = c.encounters[0].encounter_id.clone();
+        run(&mut c, "gm", end(&encounter_id)).unwrap();
+        run(&mut c, "gm", undo(made[0].seq)).unwrap();
+        assert!(c.tokens.iter().all(|t| t.token_id != new_id));
+    }
+
+    #[test]
+    fn undoing_a_remove_after_the_encounter_ended_drops_the_orphan_timer() {
+        let mut c = world();
+        running(&mut c);
+        timed(&mut c, "t-goblin", "blinded");
+        let gone = run(
+            &mut c,
+            "gm",
+            intent_of(intent::Kind::RemoveToken(pb::RemoveTokenIntent {
+                token_id: "t-goblin".into(),
+            })),
+        )
+        .unwrap();
+        run(&mut c, "gm", end("enc-1")).unwrap();
+        let back = run(&mut c, "gm", undo(gone[0].seq)).unwrap();
+        let goblin = stored(&c, "t-goblin");
+        assert_eq!(goblin.conditions, ["blinded"]);
+        assert!(goblin.condition_timers.is_empty());
+        // The event the clients get shows the same token.
+        let Some(event::Kind::TokenUpserted(u)) = back[0].kind.as_ref() else {
+            panic!("{:?}", back[0].kind);
+        };
+        assert_eq!(u.token.as_ref(), Some(goblin));
+    }
+
+    #[test]
+    fn undoing_set_conditions_after_the_encounter_ended_drops_the_orphan_timer() {
+        let mut c = world();
+        running(&mut c);
+        timed(&mut c, "t-goblin", "blinded");
+        let cleared = run(&mut c, "gm", clear_blinded()).unwrap();
+        assert!(stored(&c, "t-goblin").conditions.is_empty());
+        run(&mut c, "gm", end("enc-1")).unwrap();
+        let back = run(&mut c, "gm", undo(cleared[0].seq)).unwrap();
+        let goblin = stored(&c, "t-goblin");
+        assert_eq!(goblin.conditions, ["blinded"]);
+        assert!(goblin.condition_timers.is_empty());
+        let Some(event::Kind::TokenUpserted(u)) = back[0].kind.as_ref() else {
+            panic!("{:?}", back[0].kind);
+        };
+        assert_eq!(u.token.as_ref(), Some(goblin));
+    }
+
+    #[test]
+    fn undo_keeps_a_timer_whose_encounter_is_still_running() {
+        let mut c = world();
+        running(&mut c);
+        timed(&mut c, "t-goblin", "blinded");
+        let cleared = run(&mut c, "gm", clear_blinded()).unwrap();
+        run(&mut c, "gm", undo(cleared[0].seq)).unwrap();
+        assert_eq!(stored(&c, "t-goblin").condition_timers.len(), 1);
+    }
+
+    // -------------------------------------------------- 4: validate_import
+
+    fn good() -> Creature {
+        Creature {
+            name: "Wolf".into(),
+            hp_current: 7,
+            hp_max: 9,
+            armor_class: 13,
+            proficiency_bonus: 2,
+            passive_perception: 13,
+            speed_feet: 40.0,
+            scores: Some(pb::AbilityScores {
+                strength: 12,
+                dexterity: 15,
+                constitution: 12,
+                intelligence: 3,
+                wisdom: 12,
+                charisma: 6,
+            }),
+            resources: vec![pb::Resource {
+                key: "uses".into(),
+                label: "uses".into(),
+                current: 1,
+                max: 2,
+            }],
+            abilities: vec![ability("bite", vec![attack_step("2d6+3")])],
+            conditions: vec!["prone".into()],
+            condition_immunities: vec!["poisoned".into()],
+            provenance: Some(pb::Provenance {
+                source: "adventurers-anvil".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn hex() -> String {
+        "ab".repeat(32)
+    }
+
+    fn asset_ref(url: &str, asset_id: &str) -> pb::AssetRef {
+        pb::AssetRef {
+            asset_id: asset_id.into(),
+            url: url.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_complete_creature_passes_validation() {
+        assert!(validate_import(&good()).is_ok());
+        let mut c = good();
+        c.portrait = Some(asset_ref(
+            &format!("https://api.example.test/assets/{}.png", hex()),
+            &hex(),
+        ));
+        c.passive_perception = 0;
+        assert!(validate_import(&c).is_ok());
+        c.portrait = Some(asset_ref(&format!("/assets/{}.webp", hex()), ""));
+        assert!(validate_import(&c).is_ok());
+        c.portrait = Some(pb::AssetRef::default());
+        assert!(validate_import(&c).is_ok());
+    }
+
+    #[test]
+    fn every_import_check_refuses_with_bad_creature_naming_the_field() {
+        let edit = |f: &dyn Fn(&mut Creature)| {
+            let mut c = good();
+            f(&mut c);
+            c
+        };
+        fn tg(c: &mut Creature) -> &mut pb::Targeting {
+            c.abilities[0].targeting.as_mut().unwrap()
+        }
+        let many_ids = || {
+            (0..=MAX_CONDITIONS)
+                .map(|n| format!("c{n}"))
+                .collect::<Vec<_>>()
+        };
+        let parts = |n: usize| {
+            vec![pb::EffectStep {
+                step: Some(pb::effect_step::Step::Flat(pb::FlatStep {
+                    damage: (0..n).map(|_| dmg("1d4")).collect(),
+                    healing_dice: String::new(),
+                })),
+            }]
+        };
+        let portrait = |url: &str, id: &str| {
+            let r = asset_ref(url, id);
+            edit(&move |c| c.portrait = Some(r.clone()))
+        };
+        // (text the message must contain, what is wrong, the creature)
+        let cases: Vec<(&str, &str, Creature)> = vec![
+            ("speed_feet", "NaN", edit(&|c| c.speed_feet = f32::NAN)),
+            ("speed_feet", "inf", edit(&|c| c.speed_feet = f32::INFINITY)),
+            ("speed_feet", "negative", edit(&|c| c.speed_feet = -5.0)),
+            (
+                "fly_speed_feet",
+                "NaN",
+                edit(&|c| c.fly_speed_feet = f32::NAN),
+            ),
+            (
+                "fly_speed_feet",
+                "negative",
+                edit(&|c| c.fly_speed_feet = -1.0),
+            ),
+            (
+                "swim_speed_feet",
+                "-inf",
+                edit(&|c| c.swim_speed_feet = f32::NEG_INFINITY),
+            ),
+            (
+                "climb_speed_feet",
+                "huge",
+                edit(&|c| c.climb_speed_feet = 1e9),
+            ),
+            (
+                "burrow_speed_feet",
+                "NaN",
+                edit(&|c| c.burrow_speed_feet = f32::NAN),
+            ),
+            ("range_feet", "NaN", edit(&|c| tg(c).range_feet = f32::NAN)),
+            (
+                "long_range_feet",
+                "negative",
+                edit(&|c| tg(c).long_range_feet = -1.0),
+            ),
+            (
+                "size_feet",
+                "inf",
+                edit(&|c| tg(c).size_feet = f32::INFINITY),
+            ),
+            ("width_feet", "negative", edit(&|c| tg(c).width_feet = -1.0)),
+            ("armor_class", "negative", edit(&|c| c.armor_class = -50)),
+            (
+                "armor_class",
+                "too high",
+                edit(&|c| c.armor_class = MAX_ARMOR_CLASS + 1),
+            ),
+            (
+                "strength",
+                "zero",
+                edit(&|c| c.scores.as_mut().unwrap().strength = 0),
+            ),
+            (
+                "dexterity",
+                "31",
+                edit(&|c| c.scores.as_mut().unwrap().dexterity = 31),
+            ),
+            (
+                "constitution",
+                "min",
+                edit(&|c| c.scores.as_mut().unwrap().constitution = i32::MIN),
+            ),
+            (
+                "intelligence",
+                "max",
+                edit(&|c| c.scores.as_mut().unwrap().intelligence = i32::MAX),
+            ),
+            (
+                "wisdom",
+                "negative",
+                edit(&|c| c.scores.as_mut().unwrap().wisdom = -3),
+            ),
+            (
+                "charisma",
+                "zero",
+                edit(&|c| c.scores.as_mut().unwrap().charisma = 0),
+            ),
+            (
+                "proficiency_bonus",
+                "negative",
+                edit(&|c| c.proficiency_bonus = -1),
+            ),
+            (
+                "proficiency_bonus",
+                "max",
+                edit(&|c| c.proficiency_bonus = i32::MAX),
+            ),
+            (
+                "proficiency_bonus",
+                "too high",
+                edit(&|c| c.proficiency_bonus = MAX_PROFICIENCY_BONUS + 1),
+            ),
+            (
+                "passive_perception",
+                "negative",
+                edit(&|c| c.passive_perception = -1),
+            ),
+            (
+                "passive_perception",
+                "too high",
+                edit(&|c| c.passive_perception = MAX_PASSIVE_PERCEPTION + 1),
+            ),
+            ("hp_temp", "max", edit(&|c| c.hp_temp = i32::MAX)),
+            (
+                "hp_temp",
+                "over cap",
+                edit(&|c| c.hp_temp = MAX_TEMP_HP + 1),
+            ),
+            ("hp_temp", "negative", edit(&|c| c.hp_temp = -1)),
+            (
+                "min_roll",
+                "1",
+                edit(&|c| c.abilities[0].recharge = Some(pb::Recharge { min_roll: 1 })),
+            ),
+            (
+                "min_roll",
+                "7",
+                edit(&|c| c.abilities[0].recharge = Some(pb::Recharge { min_roll: 7 })),
+            ),
+            (
+                "min_roll",
+                "0",
+                edit(&|c| c.abilities[0].recharge = Some(pb::Recharge { min_roll: 0 })),
+            ),
+            (
+                "ability_id",
+                "empty",
+                edit(&|c| c.abilities[0].ability_id.clear()),
+            ),
+            (
+                "ability_id",
+                "duplicate",
+                edit(&|c| {
+                    let again = c.abilities[0].clone();
+                    c.abilities.push(again);
+                }),
+            ),
+            (
+                "resource",
+                "empty key",
+                edit(&|c| c.resources[0].key.clear()),
+            ),
+            (
+                "resource",
+                "duplicate key",
+                edit(&|c| {
+                    let again = c.resources[0].clone();
+                    c.resources.push(again);
+                }),
+            ),
+            (
+                "resource",
+                "current over max",
+                edit(&|c| c.resources[0].current = 3),
+            ),
+            (
+                "resource",
+                "negative current",
+                edit(&|c| c.resources[0].current = -1),
+            ),
+            (
+                "resource",
+                "negative max",
+                edit(&|c| {
+                    c.resources[0].current = 0;
+                    c.resources[0].max = -1
+                }),
+            ),
+            (
+                "conditions",
+                "not an id",
+                edit(&|c| c.conditions = vec!["Blinded".into()]),
+            ),
+            (
+                "conditions",
+                "empty id",
+                edit(&|c| c.conditions = vec![String::new()]),
+            ),
+            (
+                "conditions",
+                "too many",
+                edit(&|c| c.conditions = many_ids()),
+            ),
+            (
+                "condition_immunities",
+                "not an id",
+                edit(&|c| c.condition_immunities = vec!["has space".into()]),
+            ),
+            (
+                "condition_immunities",
+                "too many",
+                edit(&|c| c.condition_immunities = many_ids()),
+            ),
+            (
+                "effect_id",
+                "capital",
+                edit(&|c| c.abilities[0].steps.push(effect_step("Blinded"))),
+            ),
+            (
+                "effect_id",
+                "too long",
+                edit(&|c| c.abilities[0].steps.push(effect_step(&"a".repeat(200)))),
+            ),
+            (
+                "effect_id",
+                "empty",
+                edit(&|c| c.abilities[0].steps.push(effect_step(""))),
+            ),
+            (
+                "steps",
+                "too many",
+                edit(&|c| {
+                    c.abilities[0].steps = (0..=MAX_STEPS_PER_ABILITY)
+                        .map(|_| attack_step("1d4"))
+                        .collect()
+                }),
+            ),
+            (
+                "damage parts",
+                "too many",
+                edit(&|c| c.abilities[0].steps = parts(MAX_DAMAGE_PARTS_PER_STEP + 1)),
+            ),
+            (
+                "doubled",
+                "100d100",
+                edit(&|c| c.abilities[0].steps = vec![attack_step("100d100")]),
+            ),
+            (
+                "doubled",
+                "51d6",
+                edit(&|c| c.abilities[0].steps = vec![attack_step("51d6")]),
+            ),
+            (
+                "portrait",
+                "javascript",
+                portrait("javascript:alert(1)", ""),
+            ),
+            (
+                "portrait",
+                "data url",
+                portrait("data:image/png;base64,AAAA", ""),
+            ),
+            (
+                "portrait",
+                "foreign path",
+                portrait("https://evil.example/x.png", ""),
+            ),
+            (
+                "portrait",
+                "short hex",
+                portrait("https://h.test/assets/abc.png", ""),
+            ),
+            (
+                "portrait",
+                "bad extension",
+                portrait(&format!("https://h.test/assets/{}.svg", hex()), ""),
+            ),
+            (
+                "portrait",
+                "id mismatch",
+                portrait(
+                    &format!("https://h.test/assets/{}.png", hex()),
+                    &"cd".repeat(32),
+                ),
+            ),
+            ("portrait", "id without url", portrait("", &hex())),
+        ];
+        for (field, what, creature) in cases {
+            let err = validate_import(&creature).expect_err(what);
+            assert_eq!(err.code, "bad_creature", "{field} / {what}");
+            assert!(
+                err.message.contains(field),
+                "{field} / {what}: message {:?} does not name the field",
+                err.message
+            );
+        }
+    }
+
+    #[test]
+    fn a_critical_safe_attack_and_big_non_attack_dice_pass() {
+        // 50d6 doubles to exactly 100 dice; a flat step is never doubled.
+        let mut c = good();
+        c.abilities[0].steps = vec![attack_step("50d6")];
+        assert!(validate_import(&c).is_ok());
+        c.abilities[0].steps = vec![pb::EffectStep {
+            step: Some(pb::effect_step::Step::Flat(pb::FlatStep {
+                damage: vec![dmg("100d6")],
+                healing_dice: String::new(),
+            })),
+        }];
+        assert!(validate_import(&c).is_ok());
+    }
+
+    #[test]
+    fn a_bad_import_leaves_the_campaign_alone() {
+        let mut c = world();
+        let before = (c.seq, c.creatures.clone(), c.log.len(), c.groups.len());
+        let mut creature = good();
+        creature.abilities[0].steps.push(effect_step("Blinded"));
+        let err = c
+            .import_creature("gm", creature, Vec::new(), 5_000, &mut SequentialIds::new())
+            .expect_err("bad effect id");
+        assert_eq!(err.code, "bad_creature");
+        assert_eq!(
+            (c.seq, c.creatures.clone(), c.log.len(), c.groups.len()),
+            before
+        );
+    }
+
+    // ------------------------------------------------- 5: conditions cap
+
+    #[test]
+    fn forty_conditions_from_one_ability_keep_32_and_warn() {
+        let mut c = world();
+        let events = run(&mut c, "alice", use_ab("curse", &["t-goblin"])).unwrap();
+        let capped = warnings_of(&events)
+            .iter()
+            .filter(|w| w.code == "too_many_conditions")
+            .count();
+        assert_eq!(capped, 1);
+        assert_eq!(stored(&c, "t-goblin").conditions.len(), MAX_CONDITIONS);
+    }
+
+    // ----------------------------------------- 6: set_conditions lengths
+
+    #[test]
+    fn set_conditions_checks_the_list_lengths_first() {
+        let mut c = world();
+        let ids = |n: usize| (0..n).map(|i| format!("c{i}")).collect::<Vec<_>>();
+        let set = |token: &str, add: Vec<String>, remove: Vec<String>| {
+            intent_of(intent::Kind::SetConditions(pb::SetConditionsIntent {
+                token_id: token.into(),
+                add,
+                remove,
+            }))
+        };
+        refuse(
+            &mut c,
+            "gm",
+            set("t-goblin", ids(100), vec![]),
+            "too_many_conditions",
+        );
+        // Before the per-entry checks: junk ids and a missing token are not
+        // looked at once the lists are too long.
+        refuse(
+            &mut c,
+            "gm",
+            set(
+                "t-nobody",
+                vec!["Bad Id".into(); 2 * MAX_CONDITIONS],
+                vec!["x".into()],
+            ),
+            "too_many_conditions",
+        );
+        refuse(
+            &mut c,
+            "gm",
+            set("t-goblin", ids(40), ids(2 * MAX_CONDITIONS)),
+            "too_many_conditions",
+        );
+        // A player still gets not_permitted first.
+        refuse(
+            &mut c,
+            "alice",
+            set("t-goblin", ids(100), vec![]),
+            "not_permitted",
+        );
+        // At the limit the old checks decide: 32 adds fit.
+        run(&mut c, "gm", set("t-goblin", ids(MAX_CONDITIONS), vec![])).unwrap();
+    }
+}
+
+// ------------------------------------------- per-token state (#134, ADR 0016)
+
+/// The Creature is the template; each token holds its own resources and its
+/// own spent recharge abilities.
+mod per_token_state {
+    use super::*;
+    use tt_contracts::v1 as pb;
+    use tt_contracts::v1::{Ability, EffectStep, Provenance, Recharge, Resource, Snapshot};
+
+    fn attack_ability(id: &str, resource: Option<(&str, i32)>, recharge: Option<u32>) -> Ability {
+        Ability {
+            ability_id: id.into(),
+            name: id.into(),
+            targeting: Some(pb::Targeting {
+                shape: pb::TargetShape::Creatures as i32,
+                range_feet: 30.0,
+                max_targets: 1,
+                ..Default::default()
+            }),
+            steps: vec![EffectStep {
+                step: Some(pb::effect_step::Step::Attack(pb::AttackStep {
+                    to_hit_bonus: 5,
+                    damage: vec![pb::DamagePart {
+                        dice: "1d8+3".into(),
+                        r#type: pb::DamageType::Slashing as i32,
+                    }],
+                })),
+            }],
+            resource_key: resource.map_or(String::new(), |r| r.0.into()),
+            resource_amount: resource.map_or(0, |r| r.1),
+            recharge: recharge.map(|min_roll| Recharge { min_roll }),
+            ..Default::default()
+        }
+    }
+
+    fn pool(key: &str, current: i32, max: i32) -> Resource {
+        Resource {
+            key: key.into(),
+            label: key.into(),
+            current,
+            max,
+        }
+    }
+
+    /// The test campaign with a "c-gob" sheet (recharge `breath`, 5+) and a
+    /// "c-caster" sheet (two slots, `bolt` spends one), plus a shared id
+    /// source so several tokens can be created.
+    fn world() -> (Campaign, SequentialIds) {
+        let mut c = campaign();
+        let mut gob = creature("c-gob", "");
+        gob.abilities = vec![attack_ability("breath", None, Some(5))];
+        let mut caster = creature("c-caster", "alice");
+        caster.resources = vec![pool("slots", 2, 2)];
+        caster.abilities = vec![attack_ability("bolt", Some(("slots", 1)), None)];
+        c.creatures.push(gob);
+        c.creatures.push(caster);
+        (c, SequentialIds::new())
+    }
+
+    fn step(
+        c: &mut Campaign,
+        who: &str,
+        i: Intent,
+        ids: &mut SequentialIds,
+    ) -> Result<Vec<Event>, Rejection> {
+        c.apply(who, i, 1_000, &mut Scripted::new(&[14, 3]), ids)
+    }
+
+    /// A token of `creature` made with CreateTokenIntent; returns its id.
+    fn place(
+        c: &mut Campaign,
+        ids: &mut SequentialIds,
+        creature: &str,
+        controllers: &[&str],
+        x: f32,
+    ) -> String {
+        let i = intent_of(intent::Kind::CreateToken(pb::CreateTokenIntent {
+            scene_id: "s1".into(),
+            creature_id: creature.into(),
+            position: Some(p(x, 105.0)),
+            controller_user_ids: controllers.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }));
+        let events = step(c, "gm", i, ids).unwrap();
+        match events[0].kind.as_ref() {
+            Some(event::Kind::TokenUpserted(u)) => u.token.as_ref().unwrap().token_id.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn use_ab(source: &str, ability: &str, target: &str) -> Intent {
+        intent_of(intent::Kind::UseAbility(pb::UseAbilityIntent {
+            source_token_id: source.into(),
+            ability_id: ability.into(),
+            target_token_ids: vec![target.into()],
+            ..Default::default()
+        }))
+    }
+
+    fn tok<'a>(c: &'a Campaign, id: &str) -> &'a Token {
+        c.tokens.iter().find(|t| t.token_id == id).expect("token")
+    }
+
+    fn warning_codes(events: &[Event]) -> Vec<String> {
+        match events[0].kind.as_ref() {
+            Some(event::Kind::ResolutionUpdated(u)) => u
+                .resolution
+                .as_ref()
+                .unwrap()
+                .warnings
+                .iter()
+                .map(|w| w.code.clone())
+                .collect(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn sheet<'a>(c: &'a Campaign, id: &str) -> &'a Creature {
+        c.creatures.iter().find(|x| x.creature_id == id).unwrap()
+    }
+
+    fn undo_of(seq: u64) -> Intent {
+        intent_of(intent::Kind::Undo(pb::UndoIntent { event_seq: seq }))
+    }
+
+    fn has_creature_event(events: &[Event]) -> bool {
+        events
+            .iter()
+            .any(|e| matches!(e.kind, Some(event::Kind::CreatureUpserted(_))))
+    }
+
+    #[test]
+    fn three_goblins_from_one_sheet_recharge_on_their_own() {
+        let (mut c, mut ids) = world();
+        let g: Vec<String> = [175.0, 245.0, 315.0]
+            .iter()
+            .map(|x| place(&mut c, &mut ids, "c-gob", &[], *x))
+            .collect();
+        let template = sheet(&c, "c-gob").clone();
+        assert!(g
+            .iter()
+            .all(|id| tok(&c, id).recharge_spent_ability_ids.is_empty()));
+
+        let first = step(&mut c, "gm", use_ab(&g[0], "breath", "t-alice"), &mut ids).unwrap();
+        assert!(!warning_codes(&first).contains(&"ability_recharging".to_string()));
+        assert_eq!(tok(&c, &g[0]).recharge_spent_ability_ids, ["breath"]);
+        assert!(tok(&c, &g[1]).recharge_spent_ability_ids.is_empty());
+        assert_eq!(sheet(&c, "c-gob"), &template, "the creature is not changed");
+        assert!(!has_creature_event(&first));
+
+        // Only the spent token reports ability_recharging.
+        let again = step(&mut c, "gm", use_ab(&g[0], "breath", "t-alice"), &mut ids).unwrap();
+        assert!(warning_codes(&again).contains(&"ability_recharging".to_string()));
+        for other in &g[1..] {
+            let ok = step(&mut c, "gm", use_ab(other, "breath", "t-alice"), &mut ids).unwrap();
+            assert!(!warning_codes(&ok).contains(&"ability_recharging".to_string()));
+        }
+        assert_eq!(sheet(&c, "c-gob"), &template);
+    }
+
+    #[test]
+    fn the_recharge_roll_happens_only_at_the_spent_tokens_own_turn() {
+        let (mut c, mut ids) = world();
+        let g: Vec<String> = [175.0, 245.0, 315.0]
+            .iter()
+            .map(|x| place(&mut c, &mut ids, "c-gob", &[], *x))
+            .collect();
+        step(&mut c, "gm", use_ab(&g[1], "breath", "t-alice"), &mut ids).unwrap();
+        c.encounters.push(Encounter {
+            encounter_id: "enc-1".into(),
+            scene_id: "s1".into(),
+            round: 1,
+            turn_index: 0,
+            combatants: g
+                .iter()
+                .enumerate()
+                .map(|(i, t)| Combatant {
+                    token_id: t.clone(),
+                    initiative: 20 - i as i32,
+                    order: i as u32,
+                    ..Default::default()
+                })
+                .collect(),
+        });
+        let end = |c: &mut Campaign, ids: &mut SequentialIds, die: u64| {
+            let i = intent_of(intent::Kind::EndTurn(pb::EndTurnIntent {
+                encounter_id: "enc-1".into(),
+            }));
+            c.apply("gm", i, 1_000, &mut Scripted::new(&[die]), ids)
+                .unwrap()
+        };
+        let rolls = |events: &[Event]| {
+            events
+                .iter()
+                .filter(|e| matches!(e.kind, Some(event::Kind::DiceRolled(_))))
+                .count()
+        };
+        // Goblin 0 ends: goblin 1's turn starts. Its breath is spent; the die
+        // shows 3 against 5, so it stays spent.
+        let events = end(&mut c, &mut ids, 2);
+        assert_eq!(rolls(&events), 1);
+        assert_eq!(tok(&c, &g[1]).recharge_spent_ability_ids, ["breath"]);
+        // Goblin 2's turn: nothing spent there, no roll.
+        let events = end(&mut c, &mut ids, 5);
+        assert_eq!(rolls(&events), 0);
+        // Goblin 0's turn (round 2): no roll either.
+        let events = end(&mut c, &mut ids, 5);
+        assert_eq!(rolls(&events), 0);
+        // Goblin 1 again: the die shows 6, it recharges, and only that token
+        // changes.
+        let events = end(&mut c, &mut ids, 5);
+        assert_eq!(rolls(&events), 1);
+        assert!(tok(&c, &g[1]).recharge_spent_ability_ids.is_empty());
+        let upserts: Vec<&Token> = events
+            .iter()
+            .filter_map(|e| match e.kind.as_ref() {
+                Some(event::Kind::TokenUpserted(u)) => u.token.as_ref(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(upserts.len(), 1);
+        assert_eq!(upserts[0].token_id, g[1]);
+        assert!(!has_creature_event(&events));
+    }
+
+    #[test]
+    fn spell_slots_are_spent_per_token() {
+        let (mut c, mut ids) = world();
+        let a = place(&mut c, &mut ids, "c-caster", &["alice"], 175.0);
+        let b = place(&mut c, &mut ids, "c-caster", &["bob"], 245.0);
+        assert_eq!(tok(&c, &a).resources, tok(&c, &b).resources);
+        assert_eq!(tok(&c, &a).resources[0].current, 2);
+        step(&mut c, "alice", use_ab(&a, "bolt", "t-goblin"), &mut ids).unwrap();
+        assert_eq!(tok(&c, &a).resources[0].current, 1);
+        assert_eq!(tok(&c, &b).resources[0].current, 2, "the other caster");
+        assert_eq!(sheet(&c, "c-caster").resources[0].current, 2, "template");
+        // Bob's token has its own two slots; running dry warns only for it.
+        step(&mut c, "bob", use_ab(&b, "bolt", "t-goblin"), &mut ids).unwrap();
+        step(&mut c, "bob", use_ab(&b, "bolt", "t-goblin"), &mut ids).unwrap();
+        let dry = step(&mut c, "bob", use_ab(&b, "bolt", "t-goblin"), &mut ids).unwrap();
+        assert!(warning_codes(&dry).contains(&"not_enough_resource".to_string()));
+        assert_eq!(tok(&c, &b).resources[0].current, 0);
+        assert_eq!(tok(&c, &a).resources[0].current, 1);
+    }
+
+    #[test]
+    fn undo_restores_that_tokens_state_only() {
+        let (mut c, mut ids) = world();
+        let g: Vec<String> = [175.0, 245.0]
+            .iter()
+            .map(|x| place(&mut c, &mut ids, "c-gob", &[], *x))
+            .collect();
+        let template = sheet(&c, "c-gob").clone();
+        let first = step(&mut c, "gm", use_ab(&g[0], "breath", "t-alice"), &mut ids).unwrap();
+        // The second goblin hits another target, so the later group shares
+        // nothing with the first.
+        step(&mut c, "gm", use_ab(&g[1], "breath", "t-goblin"), &mut ids).unwrap();
+        let g1_after = tok(&c, &g[1]).clone();
+        let undone = step(&mut c, "gm", undo_of(first[0].seq), &mut ids).unwrap();
+        assert!(tok(&c, &g[0]).recharge_spent_ability_ids.is_empty());
+        assert_eq!(tok(&c, &g[1]), &g1_after, "the other goblin stays spent");
+        assert_eq!(g1_after.recharge_spent_ability_ids, ["breath"]);
+        assert_eq!(sheet(&c, "c-gob"), &template, "nothing on the creature");
+        assert!(!has_creature_event(&undone));
+
+        // A later use that spends the same token's slot blocks undoing the
+        // earlier one.
+        let (mut c, mut ids) = world();
+        let a = place(&mut c, &mut ids, "c-caster", &["alice"], 175.0);
+        let first = step(&mut c, "alice", use_ab(&a, "bolt", "t-alice"), &mut ids).unwrap();
+        step(&mut c, "alice", use_ab(&a, "bolt", "t-goblin"), &mut ids).unwrap();
+        let r = step(&mut c, "gm", undo_of(first[0].seq), &mut ids);
+        assert_eq!(code(r), "undo_blocked");
+    }
+
+    #[test]
+    fn players_see_a_tokens_pools_only_if_they_control_it() {
+        let (mut c, mut ids) = world();
+        let a = place(&mut c, &mut ids, "c-caster", &["alice"], 175.0);
+        let b = place(&mut c, &mut ids, "c-caster", &["bob"], 245.0);
+        let g = place(&mut c, &mut ids, "c-gob", &[], 315.0);
+        step(&mut c, "gm", use_ab(&g, "breath", "t-alice"), &mut ids).unwrap();
+        let seen = |who: &str| -> Vec<(String, usize, usize)> {
+            c.snapshot_for(&viewer(&c, who))
+                .tokens
+                .iter()
+                .filter(|t| [&a, &b, &g].contains(&&t.token_id))
+                .map(|t| {
+                    (
+                        t.token_id.clone(),
+                        t.resources.len(),
+                        t.recharge_spent_ability_ids.len(),
+                    )
+                })
+                .collect()
+        };
+        let row = |id: &String, pools: usize, spent: usize| (id.clone(), pools, spent);
+        assert_eq!(seen("gm"), [row(&a, 1, 0), row(&b, 1, 0), row(&g, 0, 1)]);
+        assert_eq!(seen("alice"), [row(&a, 1, 0), row(&b, 0, 0), row(&g, 0, 0)]);
+        assert_eq!(seen("bob"), [row(&a, 0, 0), row(&b, 1, 0), row(&g, 0, 0)]);
+        assert!(seen("spec").iter().all(|t| t.1 == 0 && t.2 == 0));
+        // The same rule on an event.
+        let used = step(&mut c, "alice", use_ab(&a, "bolt", "t-goblin"), &mut ids).unwrap();
+        let ev = used
+            .iter()
+            .find(|e| match e.kind.as_ref() {
+                Some(event::Kind::TokenUpserted(u)) => {
+                    u.token.as_ref().is_some_and(|t| t.token_id == a)
+                }
+                _ => false,
+            })
+            .unwrap();
+        let pools = |who: &str| match c.event_for(ev, &viewer(&c, who)).unwrap().kind {
+            Some(event::Kind::TokenUpserted(u)) => u.token.unwrap().resources.len(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((pools("gm"), pools("alice"), pools("bob")), (1, 1, 0));
+    }
+
+    #[test]
+    fn re_import_reconciles_live_state_with_the_new_sheet() {
+        let mut c = campaign();
+        let mut ids = SequentialIds::new();
+        let sheet_v1 = {
+            let mut s = creature("x", "");
+            s.provenance = Some(Provenance {
+                source: "adventurers-anvil".into(),
+                external_id: "monk".into(),
+                ..Default::default()
+            });
+            s.resources = vec![pool("slots", 4, 4), pool("ki", 3, 3)];
+            s.abilities = vec![
+                attack_ability("flurry", None, Some(5)),
+                attack_ability("gone", None, Some(6)),
+            ];
+            s
+        };
+        let out = c
+            .import_creature("gm", sheet_v1.clone(), Vec::new(), 5_000, &mut ids)
+            .unwrap();
+        assert!(out.token_events.is_empty());
+        let id = out.creature.creature_id.clone();
+        let t = place(&mut c, &mut ids, &id, &[], 175.0);
+        assert_eq!(tok(&c, &t).resources.len(), 2);
+        // Spend: slots 4 -> 3, ki 3 -> 1; both abilities spent.
+        {
+            let token = c.tokens.iter_mut().find(|x| x.token_id == t).unwrap();
+            token.resources[0].current = 3;
+            token.resources[1].current = 1;
+            token.recharge_spent_ability_ids = vec!["flurry".into(), "gone".into()];
+        }
+        let untouched = place(&mut c, &mut ids, "c-goblin", &[], 245.0);
+        let untouched_before = tok(&c, &untouched).clone();
+
+        let mut sheet_v2 = sheet_v1;
+        sheet_v2.resources = vec![pool("slots", 2, 2), pool("rage", 3, 3)];
+        sheet_v2.abilities = vec![attack_ability("flurry", None, Some(5))];
+        let out = c
+            .import_creature("gm", sheet_v2, Vec::new(), 6_000, &mut ids)
+            .unwrap();
+        assert!(out.replaced);
+        assert_eq!(out.token_events.len(), 1);
+        let ev = &out.token_events[0];
+        assert_eq!(ev.seq, out.event.seq + 1);
+        let token = tok(&c, &t);
+        let Some(event::Kind::TokenUpserted(u)) = ev.kind.as_ref() else {
+            panic!("expected TokenUpserted, got {:?}", ev.kind);
+        };
+        assert_eq!(u.token.as_ref(), Some(token));
+        let pools: Vec<(&str, i32, i32)> = token
+            .resources
+            .iter()
+            .map(|r| (r.key.as_str(), r.current, r.max))
+            .collect();
+        // slots: clamped 3 -> 2; ki dropped; rage is new and starts full.
+        assert_eq!(pools, [("slots", 2, 2), ("rage", 3, 3)]);
+        assert_eq!(token.recharge_spent_ability_ids, ["flurry"]);
+        assert_eq!(tok(&c, &untouched), &untouched_before);
+        let g = c.groups.last().unwrap();
+        assert_eq!(g.changed_token_ids, std::slice::from_ref(&t));
+        assert_eq!((g.first_seq, g.last_seq), (out.event.seq, ev.seq));
+        // Importing the same sheet again changes no token.
+        let same = sheet(&c, &id).clone();
+        let again = c
+            .import_creature("gm", same, Vec::new(), 7_000, &mut ids)
+            .unwrap();
+        assert!(again.token_events.is_empty());
+    }
+
+    #[test]
+    fn seed_tokens_get_their_state_filled_at_load() {
+        let mut caster = creature("c-caster", "");
+        caster.resources = vec![pool("slots", 3, 3)];
+        caster.abilities = vec![attack_ability("bolt", Some(("slots", 1)), Some(5))];
+        let mut linked = token("t-1", "c-caster", &[], false, 105.0);
+        linked.recharge_spent_ability_ids = vec!["bolt".into(), "nope".into()];
+        let props = token("t-prop", "", &[], false, 175.0);
+        let c = Campaign::from_snapshot(Snapshot {
+            scenes: vec![scene("s1", 70.0, 5.0)],
+            tokens: vec![linked, props.clone()],
+            creatures: vec![caster],
+            ..Default::default()
+        });
+        let t = tok(&c, "t-1");
+        assert_eq!(t.resources.len(), 1);
+        assert_eq!((t.resources[0].current, t.resources[0].max), (3, 3));
+        assert_eq!(t.recharge_spent_ability_ids, ["bolt"]);
+        assert!(tok(&c, "t-prop").resources.is_empty());
+        assert_eq!(tok(&c, "t-prop").hp_max, props.hp_max);
     }
 }
