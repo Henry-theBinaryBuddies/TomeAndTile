@@ -9,6 +9,7 @@ import {
 	type Creature,
 	type DamageApplied,
 	type Resolution,
+	type RollResult,
 	type TargetOutcome,
 	type Token,
 	type Warning
@@ -93,6 +94,11 @@ export interface TargetView {
 	/** Said instead of a roll: "Roll: unknown" when it is missing, or nothing when none was needed. */
 	rollNote: string;
 	damageRolls: RollCardView[];
+	/**
+	 * The healing roll(s), with the same dice and total as a damage roll. Empty for a flat heal
+	 * with no dice. A roll the server hid (a monster's, seen by a player) keeps its total only.
+	 */
+	healingRolls: RollCardView[];
 	/** Damage actually applied, one entry per type. Empty when the server sent none: never "0 damage". */
 	damage: string[];
 	/** "Healed 8" when healing is above 0, else null. */
@@ -148,6 +154,19 @@ function isSave(outcome: TargetOutcome): boolean {
 	);
 }
 
+/** A healing roll is shown like a damage roll; a redacted one with no label is still named. */
+function healingRollView(roll: RollResult): RollCardView {
+	const view = rollCardView(roll);
+	return view.title === '' ? { ...view, title: 'Healing' } : view;
+}
+
+/** What a screen reader hears for the heal: the amount, and the roll behind it when there was one. */
+function healingPhrase(t: TargetView): string | undefined {
+	const rolled = t.healingRolls.map((r) => r.total).join(', ');
+	if (t.healing) return `${t.healing.toLowerCase()}${rolled ? ` (rolled ${rolled})` : ''}`;
+	return rolled ? `healing roll ${rolled}` : undefined;
+}
+
 function targetView(
 	outcome: TargetOutcome,
 	index: number,
@@ -169,6 +188,7 @@ function targetView(
 		roll: outcome.roll ? rollCardView(outcome.roll) : null,
 		rollNote: outcome.roll || noRollNeeded ? '' : 'Roll: unknown',
 		damageRolls: outcome.damageRolls.map(rollCardView),
+		healingRolls: outcome.healingRolls.map(healingRollView),
 		damage: outcome.damage.map(damageText),
 		healing: outcome.healing > 0 ? `Healed ${outcome.healing}` : null,
 		effects: outcome.effectsApplied.map((id) => conditionName(id).name),
@@ -190,7 +210,13 @@ export function resultCardView(
 	const targets = resolution.outcomes.map((o, i) => targetView(o, i, tokens, multi, sourceName));
 	const results = targets
 		.map((t) => {
-			const parts = [t.outcome.text, ...t.damage, t.healing?.toLowerCase(), ...t.effects, t.droppedToZero ? 'dropped to 0' : undefined];
+			const parts = [
+				t.outcome.text,
+				...t.damage,
+				healingPhrase(t),
+				...t.effects,
+				t.droppedToZero ? 'dropped to 0' : undefined
+			];
 			return `${t.attackNumber ? `attack ${t.attackNumber} ` : ''}${t.name}: ${parts.filter(Boolean).join(', ')}`;
 		})
 		.join('; ');
