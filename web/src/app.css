@@ -15,6 +15,10 @@
 	--panel-min-h: 10rem;
 	--panel-min-w: 15rem;
 	--tabs-h: 3.5rem;
+	/* The strip the home bar or a notch covers. Needs viewport-fit=cover (app.html) to be non-zero. */
+	--safe-bottom: env(safe-area-inset-bottom, 0px);
+	--safe-left: env(safe-area-inset-left, 0px);
+	--safe-right: env(safe-area-inset-right, 0px);
 	--control: 2.25rem;
 	color-scheme: dark;
 }
@@ -269,8 +273,10 @@ body {
 	right: 0;
 	bottom: 0;
 	display: flex;
-	height: var(--tabs-h);
-	padding-bottom: env(safe-area-inset-bottom, 0px);
+	gap: 0.6rem; /* targets are at least 8 px apart */
+	/* The bar is as tall as the buttons plus the home-bar strip, so the buttons keep their size. */
+	height: calc(var(--tabs-h) + var(--safe-bottom));
+	padding: 0 max(0.4rem, var(--safe-right)) var(--safe-bottom) max(0.4rem, var(--safe-left));
 	background: var(--panel-head);
 	border-top: 1px solid var(--border);
 }
@@ -294,14 +300,19 @@ body {
 .phone-sheet {
 	position: fixed;
 	z-index: 25;
-	left: 0;
-	right: 0;
-	bottom: calc(var(--tabs-h) + env(safe-area-inset-bottom, 0px));
+	left: var(--safe-left);
+	right: var(--safe-right);
+	bottom: calc(var(--tabs-h) + var(--safe-bottom));
+	/* Tall enough for a stat block and the ability list; dvh follows the browser bars on a phone. */
 	height: min(55vh, 28rem);
+	height: min(62dvh, 32rem);
 	display: flex;
 	border-radius: 12px 12px 0 0;
 	overflow: hidden;
 	box-shadow: 0 -8px 24px rgb(0 0 0 / 0.45);
+}
+.phone-sheet.closed {
+	display: none;
 }
 .phone-sheet .panel {
 	flex: 1;
@@ -355,4 +366,47 @@ body {
 	margin-top: 0.9rem;
 	padding-top: 0.9rem;
 	border-top: 1px solid var(--border);
+}
+
+/* ---- touch targets (#113): every control is at least 44 px on a phone-width window ---- */
+@media (max-width: 640px) {
+	:root {
+		--control: 2.95rem; /* 44.25 px at the 15 px root */
+	}
+	/* !important because a component's own small size (a chip, an inline Set button) is scoped CSS. */
+	button,
+	select,
+	summary,
+	input:not([type='checkbox']):not([type='radio']) {
+		min-height: var(--control) !important;
+	}
+	button {
+		min-width: var(--control) !important;
+	}
+	/* A checkbox is small, so its label is the target: the whole row is at least 44 px tall. */
+	label:has(> input[type='checkbox']),
+	label:has(> input[type='radio']) {
+		min-height: var(--control);
+	}
+	input[type='checkbox'],
+	input[type='radio'] {
+		width: 1.4rem;
+		height: 1.4rem;
+	}
+	/* An inline question with a Yes and a Keep: laid out as a row so the buttons are apart. */
+	[role='group'] {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.6rem;
+		align-items: center;
+	}
+	/* Neighbouring targets are at least 8 px apart. */
+	.gm,
+	.actions,
+	.controls,
+	.buttons,
+	.chips,
+	.edit {
+		gap: 0.6rem !important;
+	}
 }
