@@ -4,7 +4,7 @@
 // kept by id, because the initiative bar, the chat log and the character sheet read
 // them. Scenes are not kept here (apart from the map target for the map image
 // control); the map renderer takes scenes and token positions from the raw frames.
-import { Role } from '@tomeandtile/contracts';
+import { GridKind, Role } from '@tomeandtile/contracts';
 import type {
 	Creature,
 	Encounter,
@@ -53,6 +53,12 @@ export interface MapTarget {
 	levelId: string;
 	/** The asset id of that level's background now, or '' if it has none. */
 	backgroundAssetId: string;
+	/** Size of one grid cell in scene units, or 0 if the server did not say. */
+	cellSize: number;
+	/** Where the grid starts, in scene units. */
+	gridOffset: { x: number; y: number };
+	/** Square, hex or none. Unspecified is read as square. */
+	gridKind: GridKind;
 }
 
 /** The first level of a scene. Single-level maps, the only kind in M1, have exactly one. */
@@ -63,7 +69,10 @@ export function mapTargetOf(scene: Scene | undefined): MapTarget | null {
 		campaignId: scene.campaignId,
 		sceneId: scene.sceneId,
 		levelId: level.levelId,
-		backgroundAssetId: level.background?.assetId ?? ''
+		backgroundAssetId: level.background?.assetId ?? '',
+		cellSize: scene.grid?.cellSize ?? 0,
+		gridOffset: { x: scene.grid?.offset?.x ?? 0, y: scene.grid?.offset?.y ?? 0 },
+		gridKind: scene.grid?.kind ?? GridKind.UNSPECIFIED
 	};
 }
 
