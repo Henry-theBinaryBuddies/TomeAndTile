@@ -174,9 +174,11 @@ A GM sends a creature file over HTTP; the server validates it, stores the sheet 
 
 `POST /campaigns/{campaign_id}/imports`, body = the raw file, `Authorization: Bearer <token>` (checked before the body is read). GM only. 200 with `Content-Type: application/x-protobuf` and an encoded `ImportResult` (`creature` as stored, `replaced`, `notes`).
 
-**Native format (accepted now):** one `Creature` as Protobuf JSON, exactly what Adventurer's Anvil exports (`contracts/fixtures/anvil/*.json`). It is parsed strictly: an unknown field is an error. **Creature Cauldron files:** a JSON object with a top-level `"app"` key is a Cauldron export; for now it answers 415 `format_not_supported_yet`. The Cauldron importer (#105) plugs in later and will add `notes` (they are always empty for native files).
+**Native format:** one `Creature` as Protobuf JSON, exactly what Adventurer's Anvil exports (`contracts/fixtures/anvil/*.json`). It is parsed strictly: an unknown field is an error. `notes` are empty for native files.
 
-Limits: body at most 1 MiB (`MAX_IMPORT_BYTES`, by `Content-Length` and while reading), four imports at once (own gate, separate from uploads), 500 creatures per campaign.
+**Creature Cauldron format:** a JSON object with a top-level `"app"` key is a Creature Cauldron monster export. The server runs `tt_cauldron_import::import_monster` (`integrations/cauldron-import`, a pure library, ADR 0015) on the bytes, checks the creature's `provenance.source` is `creature-cauldron`, then takes the same path as a native file (validation, ids, re-import by `provenance.source` + `external_id`, the event). A Cauldron file is at most 256 KiB (the importer's `MAX_FILE_BYTES`). Each thing the importer could not map becomes a note, `Warning{code: "import_note", message: "<field>: <reason>"}`, in `ImportResult.notes` and on the `CreatureUpserted` event's `warnings` (at most 50, each cut to 300 characters; the last may be "... and N more"). Abilities (actions) arrive once #106 lands; until then an imported monster has its stat block only.
+
+Limits: body at most 1 MiB for native files (`MAX_IMPORT_BYTES`; 256 KiB for a Cauldron file), by `Content-Length` and while reading), four imports at once (own gate, separate from uploads), 500 creatures per campaign.
 
 Checks before anything changes (400 `bad_creature` with a short message naming the field; the list is `validate_import` in `campaign.rs`, limits are named constants there): name not empty and at most 120 characters; at most 200 abilities, 50 resources, 32 `conditions` and 32 `condition_immunities`; `hp_max` at least 0, `hp_current` within `0..=hp_max`, `hp_temp` within `0..=999`; `armor_class` 0 to 50; `proficiency_bonus` 0 to 10; `passive_perception` 0 to 100; when `scores` is present each score 1 to 30; the five speeds and each targeting distance finite and within `0..=100000` feet; `provenance.source` not empty (for example `adventurers-anvil`); `conditions`, `condition_immunities` and every apply-effect `effect_id` are condition ids (`[a-z0-9_]{1,40}`); resource keys non-empty and unique with `0 <= current <= max`; `ability_id`s non-empty and unique; `recharge.min_roll` 2 to 6; at most 16 steps per ability and 16 damage parts per step; every damage and healing dice string parses with `tt_rules::dice::Expr::parse`, and an attack step's dice also double for a critical hit (`Expr::doubled_dice`, so `100d100` is refused); `portrait`, if set, is a server asset: empty, or a `url` that starts with `http://`, `https://` or `/` and ends with `/assets/<64 lowercase hex>.<png|jpg|webp>` with `asset_id` empty or equal to that hex (ADR 0014; the origin is not compared, `javascript:` and `data:` never pass). Bad JSON is also `bad_creature`.
 
@@ -191,12 +193,15 @@ The event has `actor_user_id` = the GM, an empty `client_intent_id`, the active 
 | 401 | `unauthorized` | no or malformed `Authorization`, dev auth off, bad token, unknown member |
 | 403 | `not_permitted` | signed in but not the GM |
 | 404 | `unknown_campaign` | the path campaign is not this server's campaign |
-| 413 | `file_too_large` | body over 1 MiB |
+| 413 | `file_too_large` | body over 1 MiB, or a Cauldron file over 256 KiB |
 | 400 | `bad_body` | the body could not be read |
 | 408 | `upload_timeout` | the body took longer than 120 s to arrive |
 | 503 | `busy` | four imports already in progress |
 | 400 | `bad_creature` | not JSON, not a `Creature`, or failed a check above |
-| 415 | `format_not_supported_yet` | a Creature Cauldron export (until #105) |
+| 400 | `wrong_app` | `app` is present but is not Creature Cauldron |
+| 415 | `format_not_supported_yet` | a Cauldron `kind` or `format_version` the importer does not support |
+| 400 | `bad_cauldron_file` | any other importer refusal: bad UTF-8 or JSON, a missing or wrongly typed field, over a nesting, list or string limit, a value out of range, a bad name (message = the importer's text, at most 300 characters) |
+| 500 | `importer_error` | the importer returned a creature whose source is not `creature-cauldron` (a bug) |
 | 409 | `too_many_creatures` | 500 creatures exist and this is not a re-import |
 
 NOT SECURITY: with `TT_DEV_AUTH=1` anyone who can reach the server can claim to be the GM and import. Do not expose import to the internet until real sign-in exists.
@@ -282,7 +287,7 @@ The core is tested in `src/tests.rs`. `tests/serve.rs` checks `/healthz` and `/`
 - hostile input: a message over 64 KiB (before and after joining), garbage after joining, text frames and a second Hello (ignored);
 - a client that stops reading is dropped (broadcast lag, found by flooding until the socket buffers fill; 12000 chats of 2000 characters).
 
-`tests/parity.rs` runs the same scripted intents (pregen seed, fixed dice, about 130 scenarios) through `Campaign` and through `tt-mock-server`'s game logic and compares refusal codes, event bodies, warning codes, per-viewer filtering and the final Snapshots, so the web, built against the mock, sees what this server does (#135). `tt-mock-server` is a dev-dependency for that test only; the mock never depends on this crate. Its last test connects both servers' sockets and compares the answers to a `media_token_request` and an intent with no kind. `tests/imports.rs` covers creature import over HTTP and the socket: the five Anvil fixtures, re-import, auth and size errors, the 415 for a Cauldron file, bad creatures changing nothing, the GM's event, a player receiving nothing, and a token taking the creature's hit points. The 120 s timeout and the 503 `busy` answer are not tested end to end.
+`tests/parity.rs` runs the same scripted intents (pregen seed, fixed dice, about 130 scenarios) through `Campaign` and through `tt-mock-server`'s game logic and compares refusal codes, event bodies, warning codes, per-viewer filtering and the final Snapshots, so the web, built against the mock, sees what this server does (#135). `tt-mock-server` is a dev-dependency for that test only; the mock never depends on this crate. Its last test connects both servers' sockets and compares the answers to a `media_token_request` and an intent with no kind. `tests/imports.rs` covers creature import over HTTP and the socket: the five Anvil fixtures, re-import, auth and size errors, the five Cauldron samples (200, notes on the reply and the event, re-import, 413 over 256 KiB, mapped 400/415 codes),  bad creatures changing nothing, the GM's event, a player receiving nothing, and a token taking the creature's hit points. The 120 s timeout and the 503 `busy` answer are not tested end to end.
 
 "Nothing arrives" is asserted with a sentinel chat that must be the next message, never with a sleep.
 

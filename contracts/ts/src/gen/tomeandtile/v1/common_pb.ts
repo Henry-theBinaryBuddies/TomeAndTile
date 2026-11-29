@@ -129,6 +129,11 @@ export type Warning = Message<"tomeandtile.v1.Warning"> & {
    *                          still applied
    *   ability_recharging     the ability's recharge_spent was already true;
    *                          it still resolves
+   * An import (POST /campaigns/{id}/imports) adds one warning per thing the
+   * importer could not map, on its CreatureUpserted and in
+   * ImportResult.notes:
+   *   import_note            message is "<field>: <reason>"; at most 50 per
+   *                          import, the last may be "... and N more"
    *
    * @generated from field: string code = 1;
    */
