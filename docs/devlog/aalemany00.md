@@ -2,6 +2,42 @@
 
 Newest entry first. Format in [README.md](README.md).
 
+## 2026-11-29 — #159 demo campaign: party, scene skeleton
+
+**Did:** Henry opened milestone-4 issues; #159 ("demo campaign: map, party and
+Creature Cauldron monsters") and #160 ("real-device call check") landed on me.
+Separately, PR #131 had gone conflicting because `main` moved past #130's
+merge; merged `main` into the #106 branch to fix it, which surfaced a real
+bug CI's type-check caught: that branch's `web/media`/`web/src/lib/video`
+had silently reverted to pre-#140 content at some earlier point in its own
+history (not something I introduced just now). Took `main`'s versions of
+those 9 files directly; #131 is green again.
+For #159: started a new seed, `contracts/fixtures/seeds/demo-campaign.json`,
+on branch `integrations/159-demo-campaign`. Wired in the five Adventurer's
+Anvil party members (`anvil/*.json`, copied unchanged with a `creatureId`
+added, hand-checked against the sources since there's still no Rust
+toolchain here to add the usual generated-type-parses test) and one scene,
+tokens linked and controlled by `mock-player`. Left the map and the Creature
+Cauldron monster conversion as explicit open items in a new
+`seeds/demo-campaign.README.md` rather than fabricate either: the map needs
+a real licensed image (asked Henry on #159), and the monsters need an actual
+`cargo run` of `tt-cauldron-import` against the sample files, which this
+session can't do. #160 (real-device testing) needs a live deployment and
+physical devices neither of which exist yet either -- left entirely to
+Adrian for once #157 (deploy) lands.
+**Directed Claude to:** Check Henry's and Danny's new issues for anything
+needing action, fix whatever was actually broken, then build as much of #159
+as could be done honestly without fabricating importer output or a licensed
+map.
+**Learned:** A `main`-merge can silently resolve to the wrong side of a file
+when a branch's own history already diverged from it in a way git considers
+"unchanged" relative to some earlier common point -- worth a `git diff
+origin/main HEAD -- <path>` sanity check after any merge touching files this
+branch doesn't actually own changes to, not just trusting a clean merge
+output.
+**Blocked on / next:** Waiting on Henry for a map source/licence on #159.
+Monster conversion and a seed test both need a real `cargo` environment.
+
 ## 2026-11-27 — PR #130/#131 CI, then Henry's review
 
 **Did:** No Rust toolchain exists in this environment, so #105 and #106 went up without a local
