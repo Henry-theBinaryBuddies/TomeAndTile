@@ -1074,10 +1074,11 @@ impl Model {
             let sx = cam
                 .world_to_screen(Pt::new(g.offset.x + kx * g.cell, 0.0))
                 .x;
+            let (x0, x1) = grid_line_span(sx, self.dpr);
             items.push(DrawItem::Rect {
-                x0: (sx - 0.5) as f32,
+                x0,
                 y0: a.y as f32,
-                x1: (sx + 0.5) as f32,
+                x1,
                 y1: b.y as f32,
                 color,
             });
@@ -1088,11 +1089,12 @@ impl Model {
             let sy = cam
                 .world_to_screen(Pt::new(0.0, g.offset.y + ky * g.cell))
                 .y;
+            let (y0, y1) = grid_line_span(sy, self.dpr);
             items.push(DrawItem::Rect {
                 x0: a.x as f32,
-                y0: (sy - 0.5) as f32,
+                y0,
                 x1: b.x as f32,
-                y1: (sy + 0.5) as f32,
+                y1,
                 color,
             });
             ky += 1.0;
@@ -1180,6 +1182,18 @@ impl Model {
 }
 
 // ------------------------------------------------------------------ helpers
+
+/// The CSS-px span of a grid line centred at `center` (CSS px), snapped to
+/// whole device pixels: always `round(dpr)` device pixels wide (at least 1),
+/// starting on a device-pixel edge. Without the snap, a 1-CSS-px line on a
+/// scaled display (125 %, 150 %) covers one or two device pixels depending on
+/// where it falls, so neighbouring cells look different sizes and shimmer as
+/// the map zooms.
+fn grid_line_span(center: f64, dpr: f64) -> (f32, f32) {
+    let width = dpr.round().max(1.0);
+    let start = (center * dpr - width / 2.0).round();
+    ((start / dpr) as f32, ((start + width) / dpr) as f32)
+}
 
 /// Token width in grid cells for a creature size. `Unspecified` and unknown
 /// values count as one cell; Tiny is half a cell.
