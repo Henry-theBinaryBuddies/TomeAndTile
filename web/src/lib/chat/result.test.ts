@@ -199,6 +199,13 @@ describe('warnings', () => {
 		for (const t of texts) expect(t).not.toMatch(/_/);
 	});
 
+	it('have plain words for the two codes a token update can bring', () => {
+		for (const code of ['duration_not_tracked', 'no_hit_points']) {
+			expect(warningText(code)).not.toMatch(/_|server added a note/);
+		}
+		expect(warningText('duration_not_tracked')).not.toBe(warningText('no_hit_points'));
+	});
+
 	it('have a fallback for an unknown code that never shows the server message', () => {
 		expect(warningText('brand_new')).toBe('The server added a note about this (brand_new).');
 		expect(warningText('')).toContain('no reason given');
@@ -343,6 +350,20 @@ describe('applied damage, healing and dropping to 0', () => {
 		expect(v.announcement).toBe(
 			'Brannoch used Longsword. Goblin: Hit, 7 fire (rolled 14), dropped to 0; Brannoch: Automatic, healed 8.'
 		);
+	});
+
+	it('shows applied conditions by name and an unknown id as sent', () => {
+		const t = one(outcome('gob', HitOutcome.SAVE_FAILED, { effectsApplied: ['poisoned', 'bless'] }));
+		expect(t.effects).toEqual(['Poisoned', 'bless']);
+		expect(one(outcome('gob', HitOutcome.HIT)).effects).toEqual([]);
+	});
+
+	it('says the condition in the announcement and has words for the immune warning', () => {
+		const v = view(
+			resolution({ outcomes: [outcome('gob', HitOutcome.SAVE_FAILED, { effectsApplied: ['poisoned'] })] })
+		);
+		expect(v.announcement).toContain('Goblin: Failed the save, Poisoned');
+		expect(warningText('condition_immune')).not.toMatch(/server added a note/);
 	});
 
 	it('keeps untrusted names as plain text', () => {

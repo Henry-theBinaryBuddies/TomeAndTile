@@ -1,6 +1,9 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
 	import { RollMode } from '@tomeandtile/contracts';
+	import { canEditConditions, conditionList, immunityList, roundOf } from '../conditions';
+	import ConditionChips from './ConditionChips.svelte';
+	import ConditionEditor from './ConditionEditor.svelte';
 	import { getGameClient } from '../net';
 	import { rejectionText } from '../chat';
 	import {
@@ -51,6 +54,26 @@
 		return id ? $panelState.tokens[id] : undefined;
 	});
 	const block = $derived(creature ? statBlockView(creature, actingToken) : null);
+	const conditions = $derived(conditionList(
+			actingToken,
+			creature,
+			$panelState.tokens,
+			actingToken ? roundOf($panelState.encounters, actingToken.tokenId) : undefined
+		));
+	const immunities = $derived(immunityList(creature));
+	const isGm = $derived(canEditConditions($panelState.role));
+	let editing = $state(false);
+	let editButton = $state<HTMLButtonElement>();
+	async function closeEditor() {
+		editing = false;
+		await tick();
+		editButton?.focus();
+	}
+	// Another character or token: the editor was for the one before.
+	$effect(() => {
+		actingId;
+		untrack(() => (editing = false));
+	});
 	const groups = $derived(creature ? abilityGroups(creature) : []);
 	const canAct = $derived(actingId !== null);
 
@@ -277,6 +300,28 @@
 		{:else}
 			<p class="note">Ability scores: unknown.</p>
 		{/if}
+		<section class="conditions" aria-label="Conditions">
+			<p class="line"><strong>Conditions:</strong></p>
+			<ConditionChips list={conditions} />
+			{#if immunities.length > 0}
+				<p class="line">
+					<strong>Condition immunities:</strong>
+					{immunities.map((i) => i.name).join(', ')}
+				</p>
+			{/if}
+			{#if isGm && actingId}
+				{#if editing}
+					<!-- Keyed: a different acting token starts a new editor, not the old boxes. -->
+					{#key actingId}
+						<ConditionEditor tokenId={actingId} onclose={closeEditor} />
+					{/key}
+				{:else}
+					<button type="button" bind:this={editButton} onclick={() => (editing = true)}>
+						Edit conditions
+					</button>
+				{/if}
+			{/if}
+		</section>
 		{#each block.lists as list (list.label)}
 			<p class="line"><strong>{list.label}:</strong> {list.value}</p>
 		{/each}

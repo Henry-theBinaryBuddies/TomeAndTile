@@ -87,7 +87,22 @@ export interface PanelState {
 	creatures: Record<string, Creature>;
 	/** The latest state of each ability resolution, by resolution id. */
 	resolutions: Record<string, Resolution>;
+	/**
+	 * Warnings the server put on the last token update, with the intent that caused it (for
+	 * example `condition_immune` on a SetConditionsIntent). Null if there were none. They never
+	 * block anything.
+	 */
+	tokenWarnings: { clientIntentId: string; warnings: Warning[] } | null;
+	/**
+	 * Ids of the intents the server has answered with a TokenUpserted, newest last (the last 50).
+	 * An editor that sent an intent waits for its own id here before it says "Saved". An update
+	 * that nobody asked for (another user, a timer) has no id and is not listed.
+	 */
+	tokenUpdateIds: string[];
 }
+
+/** How many answered intent ids `tokenUpdateIds` keeps. */
+export const MAX_TOKEN_UPDATE_IDS = 50;
 
 export function emptyState(): PanelState {
 	return {
@@ -102,7 +117,9 @@ export function emptyState(): PanelState {
 		encounters: [],
 		tokens: {},
 		creatures: {},
-		resolutions: {}
+		resolutions: {},
+		tokenWarnings: null,
+		tokenUpdateIds: []
 	};
 }
 
@@ -120,7 +137,9 @@ export function applySnapshot(snapshot: Snapshot): PanelState {
 		encounters: [...snapshot.encounters],
 		tokens: Object.fromEntries(snapshot.tokens.map((t) => [t.tokenId, t])),
 		creatures: Object.fromEntries(snapshot.creatures.map((c) => [c.creatureId, c])),
-		resolutions: {}
+		resolutions: {},
+		tokenWarnings: null,
+		tokenUpdateIds: []
 	};
 }
 
@@ -206,7 +225,18 @@ export function applyEvent(state: PanelState, event: Event): PanelState {
 		case 'tokenUpserted': {
 			const token = kind.value.token;
 			if (!token) return base;
-			return { ...base, tokens: { ...state.tokens, [token.tokenId]: token } };
+			return {
+				...base,
+				tokens: { ...state.tokens, [token.tokenId]: token },
+				tokenWarnings:
+					event.warnings.length > 0
+						? { clientIntentId: event.clientIntentId, warnings: [...event.warnings] }
+						: state.tokenWarnings,
+				tokenUpdateIds:
+					event.clientIntentId !== ''
+						? [...state.tokenUpdateIds, event.clientIntentId].slice(-MAX_TOKEN_UPDATE_IDS)
+						: state.tokenUpdateIds
+			};
 		}
 		case 'tokenMoved': {
 			const { tokenId, path, levelId } = kind.value;
