@@ -2,6 +2,8 @@
 
 Status: Accepted (2026-11-12)
 
+> **Note (2026-11-28):** for the class demo, sign-in is by invite link instead of accounts; see [0017](0017-invite-link-sign-in.md). The accounts below remain the plan after the class.
+
 ## Decision
 
 - **Database:** PostgreSQL holds accounts, campaigns, the event log and snapshots. Live scene state is in the server's memory and written behind.
