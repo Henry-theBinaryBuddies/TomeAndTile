@@ -20,6 +20,7 @@ use tt_contracts::v1::{
     SetControllersIntent, Snapshot, StartEncounterIntent, Token, UndoIntent, UseAbilityIntent,
     Vec2,
 };
+use tt_server::auth::AuthMode;
 use tt_server::media::MediaConfig;
 use tt_server::net::MAX_MESSAGE_BYTES;
 use tt_server::rng::RollSource;
@@ -126,7 +127,11 @@ async fn start_with_media(dev_auth: bool, media: Option<MediaConfig>) -> Server 
         listener,
         Config {
             seed: seed(),
-            dev_auth,
+            auth: if dev_auth {
+                AuthMode::Dev
+            } else {
+                AuthMode::Disabled
+            },
             media,
             assets: None,
             rolls: None,
@@ -838,7 +843,7 @@ async fn start_pregen(values: Vec<u64>) -> Server {
         listener,
         Config {
             seed: serde_json::from_str(PREGEN_SEED).expect("pregen seed parses"),
-            dev_auth: true,
+            auth: AuthMode::Dev,
             media: None,
             assets: None,
             rolls: Some(Box::new(FixedRolls { values, i: 0 })),
