@@ -16,6 +16,10 @@ path = "src/lib.rs"
 name = "tt-server"
 path = "src/main.rs"
 
+[[bin]]
+name = "mint-invites"
+path = "src/bin/mint-invites.rs"
+
 [dependencies]
 tt-contracts = { path = "../../contracts/rust" }
 tt-rules = { path = "../rules" }

@@ -254,3 +254,45 @@ pub fn choose_mode(
         (false, None) => Ok(AuthMode::Disabled),
     }
 }
+
+/// One freshly minted invitation. The secret exists only here and in the
+/// printed link; the members file gets its hash.
+pub struct Invite {
+    pub user_id: String,
+    pub display_name: String,
+    pub role: &'static str,
+    pub secret: String,
+}
+
+/// Mint a secret for every campaign member. Returns the members file text
+/// (hashes only) and the invitations. Refuses a campaign with no members or
+/// members the server would not sign in (an unset or unknown role).
+pub fn mint_invites(campaign_members: &[Member]) -> Result<(String, Vec<Invite>), String> {
+    if campaign_members.is_empty() {
+        return Err("the seed has no members to invite".to_string());
+    }
+    let mut invites = Vec::new();
+    let mut listed = Vec::new();
+    for m in campaign_members {
+        let role = match tt_contracts::v1::Role::try_from(m.role) {
+            Ok(tt_contracts::v1::Role::Gm) => "GM",
+            Ok(tt_contracts::v1::Role::Player) => "player",
+            Ok(tt_contracts::v1::Role::Spectator) => "spectator",
+            _ => return Err(format!("member {:?} has no usable role", m.user_id)),
+        };
+        let secret = new_secret()?;
+        listed.push(serde_json::json!({
+            "user_id": m.user_id,
+            "secret_sha256": digest_to_hex(&hash_secret(&secret)),
+        }));
+        invites.push(Invite {
+            user_id: m.user_id.clone(),
+            display_name: m.display_name.clone(),
+            role,
+            secret,
+        });
+    }
+    let json = serde_json::to_string_pretty(&serde_json::json!({ "members": listed }))
+        .map_err(|e| e.to_string())?;
+    Ok((json + "\n", invites))
+}
