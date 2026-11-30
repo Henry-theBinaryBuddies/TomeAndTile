@@ -987,6 +987,58 @@ fn grid_vanishes_when_zoomed_far_out_and_fades_in_between() {
 }
 
 #[test]
+fn grid_lines_are_whole_device_pixels_at_any_scale_and_zoom() {
+    // A 1-CSS-px line at 125 % or 150 % covered one or two device pixels
+    // depending on where it fell, so cells looked uneven and shimmered while
+    // zooming. Every line must now be the same whole number of device pixels
+    // wide and start on a device-pixel edge.
+    for dpr in [1.0, 1.25, 1.5, 1.75, 2.0, 3.0] {
+        let mut m = model_as("u", Role::Gm, vec![]);
+        m.set_device_pixel_ratio(dpr);
+        let want = f64::max(f64::round(dpr), 1.0);
+        for zoom in [0.37, 0.8, 1.0, 1.13, 2.71, 5.5] {
+            for origin in [
+                Pt::new(0.0, 0.0),
+                Pt::new(-13.37, 7.21),
+                Pt::new(101.9, -55.55),
+            ] {
+                m.camera = Camera {
+                    origin,
+                    zoom,
+                    width: 800.0,
+                    height: 600.0,
+                };
+                let list = m.draw_list();
+                let mut seen = 0;
+                for item in &list.items {
+                    let DrawItem::Rect { x0, y0, x1, y1, .. } = *item else {
+                        continue;
+                    };
+                    // The thin side is the line's width; the long side spans the view.
+                    let (lo, hi) = if x1 - x0 < y1 - y0 {
+                        (x0, x1)
+                    } else {
+                        (y0, y1)
+                    };
+                    let (lo, hi) = (f64::from(lo) * dpr, f64::from(hi) * dpr);
+                    assert!(
+                        (hi - lo - want).abs() < 1e-3,
+                        "line {} device px wide at dpr {dpr}, zoom {zoom}, want {want}",
+                        hi - lo
+                    );
+                    assert!(
+                        (lo - lo.round()).abs() < 1e-3,
+                        "line starts at {lo} device px (dpr {dpr}, zoom {zoom}), not on an edge"
+                    );
+                    seen += 1;
+                }
+                assert!(seen > 0, "no grid at dpr {dpr}, zoom {zoom}");
+            }
+        }
+    }
+}
+
+#[test]
 fn grid_covers_only_the_visible_area() {
     let m = model_as("u", Role::Gm, vec![]);
     let list = m.draw_list();
