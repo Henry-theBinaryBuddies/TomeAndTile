@@ -53,7 +53,11 @@
 		font-size: 0.85rem;
 	}
 	.blocked button {
-		min-height: 44px;
 		padding: 0 0.8rem;
+	}
+	@media (max-width: 640px) {
+		.blocked button {
+			min-height: 44px;
+		}
 	}
 </style>

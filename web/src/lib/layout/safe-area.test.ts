@@ -6,9 +6,10 @@ import { describe, expect, it } from 'vitest';
 // read from disk. The module names sit in variables so the type checker does not look for them.
 const fsName = 'node:fs';
 const urlName = 'node:url';
-const { readFileSync } = await import(/* @vite-ignore */ fsName);
+const { readFileSync, readdirSync } = await import(/* @vite-ignore */ fsName);
 const { fileURLToPath } = await import(/* @vite-ignore */ urlName);
 const read = (rel: string): string => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
+const componentsDir = fileURLToPath(new URL('../components/', import.meta.url));
 const css = read('../../app.css');
 const html = read('../../app.html');
 
@@ -38,5 +39,42 @@ describe('the 44 px touch rule', () => {
 	it('applies to a phone-width window only, not to every touch screen', () => {
 		expect(css).toMatch(/@media \(max-width: 640px\) \{\s*:root \{\s*--control: 2\.95rem/);
 		expect(css).not.toMatch(/@media \(max-width: 640px\), \(pointer: coarse\)/);
+	});
+
+	it('is not made bigger for a touch screen of any width either', () => {
+		expect(css).not.toContain('pointer: coarse');
+	});
+
+	// A hard-coded 44 px in a panel's own CSS would also make that control tall on a desktop.
+	const files: string[] = readdirSync(componentsDir).filter((f: string) => f.endsWith('.svelte'));
+
+	/** Lines that set `min-height: 44px` outside a phone-width media query. */
+	function loose(text: string): string[] {
+		const out: string[] = [];
+		const stack: boolean[] = []; // true for each open block that is a phone media query
+		let pending = false;
+		for (const line of text.split('\n')) {
+			const open = (line.match(/\{/g) ?? []).length;
+			const close = (line.match(/\}/g) ?? []).length;
+			if (/@media \(max-width: 640px\)/.test(line)) pending = true;
+			if (/min-height: 44px/.test(line) && !stack.includes(true)) out.push(line.trim());
+			for (let i = 0; i < open; i++) {
+				stack.push(pending);
+				pending = false;
+			}
+			for (let i = 0; i < close; i++) stack.pop();
+		}
+		return out;
+	}
+
+	it('is not hard-coded in any panel outside a phone-width media query', () => {
+		for (const f of files) {
+			expect(loose(read(`../components/${f}`)), f).toEqual([]);
+		}
+	});
+
+	it('notices a loose rule (the check itself works)', () => {
+		expect(loose('.a {\n\tmin-height: 44px;\n}')).toEqual(['min-height: 44px;']);
+		expect(loose('@media (max-width: 640px) {\n\t.a {\n\t\tmin-height: 44px;\n\t}\n}')).toEqual([]);
 	});
 });
