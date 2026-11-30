@@ -10,6 +10,7 @@ import {
 	joinLabel,
 	micButtonLabel,
 	shownParticipant,
+	showAudioPrompt,
 	statusText,
 	tileView
 } from './view';
@@ -186,5 +187,24 @@ describe('deviceLabel', () => {
 		expect(deviceLabel('USB Mic', 0, 'audioinput')).toBe('USB Mic');
 		expect(deviceLabel('', 1, 'audioinput')).toBe('Microphone 2');
 		expect(deviceLabel('  ', 0, 'videoinput')).toBe('Camera 1');
+	});
+});
+
+describe('the "enable sound" prompt', () => {
+	const statuses: MediaStatus[] = ['idle', 'connecting', 'joined', 'leaving'];
+
+	it('shows only while joined and the browser is blocking sound', () => {
+		for (const status of statuses) {
+			expect(showAudioPrompt({ status, audioPlaybackBlocked: true }), status).toBe(status === 'joined');
+		}
+	});
+
+	it('does not show when sound is not blocked', () => {
+		for (const status of statuses) expect(showAudioPrompt({ status, audioPlaybackBlocked: false }), status).toBe(false);
+	});
+
+	it('goes away after a call ends even though the module keeps the flag set', () => {
+		expect(showAudioPrompt({ status: 'joined', audioPlaybackBlocked: true })).toBe(true);
+		expect(showAudioPrompt({ status: 'idle', audioPlaybackBlocked: true })).toBe(false);
 	});
 });
