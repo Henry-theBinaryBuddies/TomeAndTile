@@ -215,7 +215,7 @@ pub(crate) fn authorize_gm(
     };
     let auth = {
         let state = shared.lock();
-        authenticate(&state.campaign, shared.dev_auth, &hello)
+        authenticate(&state.campaign, &shared.auth, &hello)
     };
     match auth {
         Ok(viewer) if viewer.role == Role::Gm => Ok(viewer),

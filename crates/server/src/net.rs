@@ -24,7 +24,7 @@ use tt_contracts::v1::{
 };
 
 use crate::assets::{scan_dir, AssetConfig, DiskStore, UploadGate, MAX_CONCURRENT_UPLOADS};
-use crate::auth::authenticate;
+use crate::auth::{authenticate, AuthMode};
 use crate::campaign::{Campaign, Rejection};
 use crate::ids::Uuid7Ids;
 use crate::import::{self, MAX_CONCURRENT_IMPORTS};
@@ -44,8 +44,9 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct Config {
     /// Full, unfiltered starting state of the one campaign.
     pub seed: Snapshot,
-    /// DEV ONLY, not security: accept `dev:<user_id>` tokens. See `auth`.
-    pub dev_auth: bool,
+    /// How Hellos are authenticated (`auth`): invite secrets, DEV ONLY
+    /// `dev:<user_id>` tokens, or off.
+    pub auth: AuthMode,
     /// LiveKit settings (ADR 0007); None turns video and voice off.
     pub media: Option<MediaConfig>,
     /// Asset upload (ADR 0014); None turns uploads off.
@@ -68,7 +69,7 @@ pub(crate) struct State {
 pub(crate) struct Shared {
     // A std mutex is enough: it is never held across an await.
     state: Mutex<State>,
-    pub(crate) dev_auth: bool,
+    pub(crate) auth: AuthMode,
     media: Option<MediaConfig>,
     pub(crate) assets: Option<AssetState>,
     /// Caps concurrent imports (own gate, separate from uploads).
@@ -104,7 +105,7 @@ pub async fn serve(listener: TcpListener, config: Config) -> std::io::Result<()>
             tx,
             provisional_assets,
         }),
-        dev_auth: config.dev_auth,
+        auth: config.auth,
         media: config.media,
         assets,
         import_gate: UploadGate::new(MAX_CONCURRENT_IMPORTS),
@@ -280,7 +281,7 @@ fn join(
     hello: &Hello,
 ) -> Option<(Viewer, Bytes, broadcast::Receiver<Arc<Event>>)> {
     let state = shared.lock();
-    let viewer = authenticate(&state.campaign, shared.dev_auth, hello).ok()?;
+    let viewer = authenticate(&state.campaign, &shared.auth, hello).ok()?;
     let rx = state.tx.subscribe();
     let snapshot = state.campaign.snapshot_for(&viewer);
     Some((viewer, encode(server_message::Kind::Snapshot(snapshot)), rx))

@@ -17,6 +17,7 @@ use tt_contracts::v1::{
     Creature, Event, Hello, ImportResult, Intent, Level, Member, Role, Scene, ServerMessage,
     Snapshot, Vec2,
 };
+use tt_server::auth::AuthMode;
 use tt_server::{serve, Config};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -127,7 +128,7 @@ async fn start() -> Server {
         listener,
         Config {
             seed: seed(),
-            dev_auth: true,
+            auth: AuthMode::Dev,
             media: None,
             assets: None,
             rolls: None,
