@@ -31,9 +31,9 @@ export interface ImportFailed {
 	ok: false;
 	reason: ImportFailure;
 	/**
-	 * For `bad_creature` only: the server's message, which names the field that was wrong. Plain
-	 * text, cut short. The server's words are shown for this one code because it is the only way
-	 * the GM can tell which field to fix.
+	 * For `bad_creature` and `bad_cauldron_file` only: the server's message, which names the
+	 * field that was wrong. Plain text, cut short. The server's words are shown for these two
+	 * codes because it is the only way the GM can tell which field to fix.
 	 */
 	detail?: string;
 }
@@ -70,10 +70,13 @@ export function checkImportFile(file: ImportFile): ImportFailure | null {
 const MESSAGES: Record<string, string> = {
 	// Checked in the browser first, and sent back by the server as well.
 	empty_file: 'That file is empty. Choose a creature file (.json).',
-	file_too_large: 'That file is larger than 1 MiB. Choose a smaller file.',
+	file_too_large: 'That file is too large. A creature file must be under 1 MiB, and a Creature Cauldron file under 256 KiB.',
 	wrong_type: 'Choose a creature file that ends in .json.',
 	// From the server (crates/server/src/import.rs).
 	bad_creature: 'The server could not use that file as a creature. Check that it is a creature export.',
+	wrong_app: 'That file is not from Creature Cauldron. Export the creature from Creature Cauldron and try again.',
+	bad_cauldron_file: 'The server could not read that Creature Cauldron file. Export it again and try again.',
+	importer_error: 'The server could not finish the import because of a problem on its side. Tell the developers, then try again later.',
 	format_not_supported_yet: 'The server cannot read Creature Cauldron files yet.',
 	too_many_creatures: 'This campaign has as many creatures as it can hold.',
 	bad_body: 'The server could not read the file. Try again.',
@@ -90,15 +93,18 @@ const MESSAGES: Record<string, string> = {
 	bad_response: 'The server answered, but not in a way this page understands. Try again.'
 };
 
+/** The codes whose server message names what was wrong, so the GM can fix the file. */
+const CODES_WITH_DETAIL = ['bad_creature', 'bad_cauldron_file'];
+
 /**
- * Plain-language text for a failure. The server's own words are shown for one code only,
- * `bad_creature`, so the GM can see which field to fix.
+ * Plain-language text for a failure. The server's own words are added after our sentence for
+ * two codes only, `bad_creature` and `bad_cauldron_file`, so the GM can see what to fix.
  */
 export function importFailureText(reason: ImportFailure, detail?: string): string {
-	if (reason === 'bad_creature' && detail) {
-		return `The server could not use that file as a creature: ${detail}`;
-	}
 	const known = MESSAGES[reason];
+	if (CODES_WITH_DETAIL.includes(reason) && detail && known) {
+		return `${known} The server said: ${detail}`;
+	}
 	if (known) return known;
 	const status = /^http_(\d{3})$/.exec(reason)?.[1];
 	if (status === '401') return MESSAGES.unauthorized;
@@ -116,7 +122,7 @@ async function failureOf(response: Response): Promise<ImportFailed> {
 		const { code, message } = (body ?? {}) as { code?: unknown; message?: unknown };
 		if (typeof code === 'string' && /^[a-z_]{1,40}$/.test(code)) {
 			const detail =
-				code === 'bad_creature' && typeof message === 'string'
+				CODES_WITH_DETAIL.includes(code) && typeof message === 'string'
 					? message.trim().slice(0, MAX_NOTE_CHARS)
 					: '';
 			return detail ? { ok: false, reason: code, detail } : { ok: false, reason: code };
