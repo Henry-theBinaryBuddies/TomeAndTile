@@ -42,6 +42,9 @@
 					{#each target.damageRolls as damage, i (i)}
 						<RollCard who={view.sourceName} view={damage} {undone} />
 					{/each}
+					{#each target.healingRolls as heal, i (i)}
+						<RollCard who={view.sourceName} view={heal} {undone} />
+					{/each}
 					{#if target.damage.length > 0 || target.healing || target.effects.length > 0 || target.droppedToZero}
 						<p class="applied">
 							{#if target.damage.length > 0}<span>Damage: {target.damage.join(', ')}</span>{/if}

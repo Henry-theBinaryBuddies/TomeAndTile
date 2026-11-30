@@ -323,6 +323,83 @@ describe('applied damage, healing and dropping to 0', () => {
 		expect(one(outcome('t1', HitOutcome.AUTOMATIC, { healing: 0 })).healing).toBeNull();
 	});
 
+	describe('healing rolls', () => {
+		const heal = (total: number, over: Parameters<typeof create<typeof RollResultSchema>>[1] = {}) =>
+			create(RollResultSchema, {
+				notation: '2d8+3',
+				label: 'Healing',
+				purpose: RollPurpose.HEALING,
+				total,
+				dice: [create(DieSchema, { sides: 8, value: 4 }), create(DieSchema, { sides: 8, value: 4 })],
+				...over
+			});
+
+		it('shows the dice and total of a heal with a roll, beside "Healed N"', () => {
+			const t = one(outcome('t1', HitOutcome.AUTOMATIC, { healing: 8, healingRolls: [heal(11)] }));
+			expect(t.healingRolls).toHaveLength(1);
+			expect(t.healingRolls[0].total).toBe(11);
+			expect(t.healingRolls[0].title).toBe('Healing');
+			expect(t.healingRolls[0].dice.map((d) => d.text)).toEqual(['d8: 4', 'd8: 4']);
+			expect(t.healing).toBe('Healed 8');
+		});
+
+		it('has no healing line for a flat step with no healing dice', () => {
+			const t = one(outcome('t1', HitOutcome.AUTOMATIC, { healing: 5 }));
+			expect(t.healingRolls).toEqual([]);
+			expect(t.healing).toBe('Healed 5');
+		});
+
+		it('keeps a healing roll out of the damage rolls', () => {
+			const t = one(
+				outcome('t1', HitOutcome.AUTOMATIC, { healing: 8, healingRolls: [heal(11)], damageRolls: [] })
+			);
+			expect(t.damageRolls).toEqual([]);
+		});
+
+		it('shows a redacted monster roll as a name and a total, with nothing invented', () => {
+			const hidden = create(RollResultSchema, { label: '', notation: '', total: 9, purpose: RollPurpose.HEALING });
+			const t = one(outcome('gob', HitOutcome.AUTOMATIC, { healing: 9, healingRolls: [hidden] }));
+			expect(t.healingRolls[0]).toMatchObject({ title: 'Healing', total: 9, dice: [], modifiers: [], notation: '' });
+		});
+
+		it('keeps the server label of a redacted roll when it has one', () => {
+			const hidden = create(RollResultSchema, { label: 'Second Wind', notation: '', total: 9 });
+			expect(one(outcome('t1', HitOutcome.AUTOMATIC, { healingRolls: [hidden] })).healingRolls[0].title).toBe('Second Wind');
+		});
+
+		it('puts the roll in the screen reader announcement', () => {
+			const v = view(
+				resolution({
+					outcomes: [outcome('t1', HitOutcome.AUTOMATIC, { healing: 8, healingRolls: [heal(11)] })]
+				})
+			);
+			expect(v.announcement).toBe('Brannoch used Longsword. Brannoch: Automatic, healed 8 (rolled 11).');
+		});
+
+		it('says the roll even when nothing was healed', () => {
+			const v = view(
+				resolution({ outcomes: [outcome('t1', HitOutcome.AUTOMATIC, { healing: 0, healingRolls: [heal(11)] })] })
+			);
+			expect(v.announcement).toBe('Brannoch used Longsword. Brannoch: Automatic, healing roll 11.');
+		});
+
+		it('says the heal, then the conditions applied, in one sentence', () => {
+			const v = view(
+				resolution({
+					outcomes: [
+						outcome('t1', HitOutcome.AUTOMATIC, { healing: 8, healingRolls: [heal(11)], effectsApplied: ['bless'] })
+					]
+				})
+			);
+			expect(v.announcement).toBe('Brannoch used Longsword. Brannoch: Automatic, healed 8 (rolled 11), bless.');
+		});
+
+		it('keeps the old sentence for a flat heal', () => {
+			const v = view(resolution({ outcomes: [outcome('t1', HitOutcome.AUTOMATIC, { healing: 8 })] }));
+			expect(v.announcement).toBe('Brannoch used Longsword. Brannoch: Automatic, healed 8.');
+		});
+	});
+
 	it('flags a drop to 0 and says nothing about death saves', () => {
 		const t = one(
 			outcome('gob', HitOutcome.HIT, {
