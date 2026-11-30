@@ -9,6 +9,7 @@
 	import { rejectionText } from '../chat';
 	import { createMapController, startRenderer } from '../map';
 	import { getGameClient } from '../net';
+	import { noMapText } from '../status';
 	import {
 		endTargetingOnEscape,
 		endTargetingWhenGone,
@@ -17,6 +18,12 @@
 		pickOnMap,
 		targetingSession
 	} from '../sheet';
+
+	const { state: gameState } = getGameClient();
+	// Said when the table has loaded but no map image is on it.
+	const emptyMap = $derived(
+		noMapText({ joined: $gameState.joined, hasMap: $gameState.mapTarget !== null, role: $gameState.role })
+	);
 
 	let canvas: HTMLCanvasElement | undefined = $state();
 	let slot: HTMLDivElement | undefined = $state();
@@ -101,6 +108,8 @@
 		<p class="map-hint map-unavailable" role="status">{unavailable}</p>
 	{:else if !ready}
 		<p class="map-hint" role="status">Loading the map…</p>
+	{:else if emptyMap}
+		<p class="map-hint" role="status">{emptyMap}</p>
 	{/if}
 </main>
 

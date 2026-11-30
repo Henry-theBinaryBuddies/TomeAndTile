@@ -5,6 +5,7 @@
 	import { floatingPanels } from '../layout/model';
 	import { isPhone, viewportSize } from '../layout/viewport';
 	import ConditionAnnouncer from './ConditionAnnouncer.svelte';
+	import ConnectionBanner from './ConnectionBanner.svelte';
 	import DockRegion from './DockRegion.svelte';
 	import MapPlaceholder from './MapPlaceholder.svelte';
 	import Panel from './Panel.svelte';
@@ -29,6 +30,7 @@
 <MapPlaceholder />
 <VideoAudio />
 <ConditionAnnouncer />
+<ConnectionBanner />
 
 {#if $isPhone}
 	<PhoneTabs />
