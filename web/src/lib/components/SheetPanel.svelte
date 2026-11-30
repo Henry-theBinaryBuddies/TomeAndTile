@@ -2,6 +2,7 @@
 	import { tick, untrack } from 'svelte';
 	import { Role, RollMode } from '@tomeandtile/contracts';
 	import { canEditConditions, conditionList, immunityList, roundOf } from '../conditions';
+	import { noSheetText } from '../status';
 	import ConditionChips from './ConditionChips.svelte';
 	import ConditionEditor from './ConditionEditor.svelte';
 	import { getGameClient } from '../net';
@@ -181,7 +182,7 @@
 {#if !$panelState.joined}
 	<p class="empty">Connecting…</p>
 {:else if !current || !creature || !block}
-	<p class="empty">No character sheet to show yet.</p>
+	<p class="empty">{noSheetText({ role: $panelState.role })}</p>
 {:else}
 	<div class="sheet">
 		<header class="who">
