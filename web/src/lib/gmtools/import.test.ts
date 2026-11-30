@@ -186,6 +186,16 @@ describe('bad_creature names the field', () => {
 });
 
 describe('the new Creature Cauldron codes', () => {
+	it('says a file of an unsupported kind or version cannot be read, and what to do', () => {
+		const text = importFailureText('format_not_supported_yet');
+		expect(text).toMatch(/kind or version/);
+		expect(text).toMatch(/Export a monster from an up-to-date Creature Cauldron/);
+		// A 415 with no usable code gets the same words.
+		expect(importFailureText('http_415')).toBe(text);
+		// Not the old words, which said Cauldron files were not supported at all.
+		expect(text).not.toMatch(/cannot read Creature Cauldron files yet/);
+	});
+
 	it('says what to do for each one', () => {
 		expect(importFailureText('wrong_app')).toMatch(/not from Creature Cauldron/);
 		expect(importFailureText('importer_error')).toMatch(/problem on its side/);

@@ -77,7 +77,8 @@ const MESSAGES: Record<string, string> = {
 	wrong_app: 'That file is not from Creature Cauldron. Export the creature from Creature Cauldron and try again.',
 	bad_cauldron_file: 'The server could not read that Creature Cauldron file. Export it again and try again.',
 	importer_error: 'The server could not finish the import because of a problem on its side. Tell the developers, then try again later.',
-	format_not_supported_yet: 'The server cannot read Creature Cauldron files yet.',
+	format_not_supported_yet:
+		"This Creature Cauldron file is a kind or version this server can't read yet. Export a monster from an up-to-date Creature Cauldron and try again.",
 	too_many_creatures: 'This campaign has as many creatures as it can hold.',
 	bad_body: 'The server could not read the file. Try again.',
 	unauthorized: 'The server did not accept your sign-in. Reload the page and try again.',
