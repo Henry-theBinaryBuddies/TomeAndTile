@@ -91,7 +91,11 @@ export interface TargetView {
 	 * Damage rolls are always the source's, so they are not covered by this.
 	 */
 	rollWho: string;
-	/** Said instead of a roll: "Roll: unknown" when it is missing, or nothing when none was needed. */
+	/**
+	 * Said instead of a roll: "No roll needed" for a failed save with no roll (the target fails
+	 * automatically, for example while paralyzed), "Roll: unknown" when a roll is missing, or
+	 * nothing for an automatic outcome.
+	 */
 	rollNote: string;
 	damageRolls: RollCardView[];
 	/**
@@ -176,6 +180,9 @@ function targetView(
 ): TargetView {
 	const view = outcomeView(outcome.outcome);
 	const noRollNeeded = outcome.outcome === HitOutcome.AUTOMATIC;
+	// The rules engine sends a failed save with no roll when the target fails it automatically
+	// (crates/rules `auto_fails_save`). A passed save always has a roll, so it stays "unknown".
+	const autoFail = outcome.outcome === HitOutcome.SAVE_FAILED;
 	const name = nameOf(tokens, outcome.tokenId);
 	return {
 		key: index,
@@ -186,7 +193,7 @@ function targetView(
 		attackNumber: multi ? outcome.stepIndex + 1 : null,
 		outcome: view,
 		roll: outcome.roll ? rollCardView(outcome.roll) : null,
-		rollNote: outcome.roll || noRollNeeded ? '' : 'Roll: unknown',
+		rollNote: outcome.roll || noRollNeeded ? '' : autoFail ? 'No roll needed' : 'Roll: unknown',
 		damageRolls: outcome.damageRolls.map(rollCardView),
 		healingRolls: outcome.healingRolls.map(healingRollView),
 		damage: outcome.damage.map(damageText),

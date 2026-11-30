@@ -98,6 +98,23 @@ describe('resultCardView', () => {
 		expect(v.targets[0].rollNote).toBe('Roll: unknown');
 	});
 
+	it('says no roll was needed for a failed save with no roll', () => {
+		const v = view(resolution({ outcomes: [outcome('gob', HitOutcome.SAVE_FAILED)] }));
+		expect(v.targets[0].roll).toBeNull();
+		expect(v.targets[0].rollNote).toBe('No roll needed');
+		expect(v.targets[0].outcome.text).toBe('Failed the save');
+	});
+
+	it('shows the roll, not the note, for a failed save that has a roll', () => {
+		const v = view(resolution({ outcomes: [outcome('gob', HitOutcome.SAVE_FAILED, { roll: roll(4) })] }));
+		expect(v.targets[0].rollNote).toBe('');
+	});
+
+	it('still says unknown for a passed save or a miss with no roll', () => {
+		const v = view(resolution({ outcomes: [outcome('a', HitOutcome.SAVE_SUCCEEDED), outcome('b', HitOutcome.MISS)] }));
+		expect(v.targets.map((t) => t.rollNote)).toEqual(['Roll: unknown', 'Roll: unknown']);
+	});
+
 	it('does not call a missing roll unknown when none was needed', () => {
 		const v = view(resolution({ outcomes: [outcome('gob', HitOutcome.AUTOMATIC)] }));
 		expect(v.targets[0].rollNote).toBe('');
