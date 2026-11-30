@@ -50,7 +50,7 @@
 	}}
 >
 	<fieldset>
-		<legend>Start an encounter</legend>
+		<legend>Who is in the encounter</legend>
 		{#if choices.length === 0}
 			<p class="note">There are no tokens on this map yet.</p>
 		{:else}

@@ -37,12 +37,19 @@ export interface Rect {
 export interface PanelState {
 	placement: Placement;
 	collapsed: boolean;
+	/**
+	 * Relative size inside its dock: a panel with share 2 gets twice the room of one with share 1
+	 * (it becomes the panel's flex-grow). Only meaningful while docked.
+	 */
+	share: number;
 	/** Position and size used while floating. Kept when docked so floating again restores it. */
 	rect: Rect;
 }
 
 export interface LayoutState {
 	panels: Record<PanelId, PanelState>;
+	/** Size of each docked edge in px: the width of the left and right docks, the height of top and bottom. */
+	docks: Record<Edge, number>;
 	/** Stacking order: position inside a docked edge, and which floating panel is on top (last). */
 	order: PanelId[];
 }
@@ -55,24 +62,57 @@ export interface Viewport {
 export const FLOAT_SIZE = { w: 320, h: 360 } as const;
 export const MIN_FLOAT = { w: 200, h: 120 } as const;
 
+// The default is made for the map: it fills the centre, initiative is a slim bar across the top,
+// the sheet is on the left, chat is on the right with the video tiles above it, and the GM tools
+// are a small tab under the sheet that opens like a drawer.
 const DEFAULT_PLACEMENT: Record<PanelId, Edge> = {
 	chat: 'right',
 	video: 'right',
 	initiative: 'top',
-	sheet: 'bottom',
-	tools: 'bottom'
+	sheet: 'left',
+	tools: 'left'
 };
+
+const DEFAULT_SHARE: Record<PanelId, number> = {
+	chat: 2,
+	video: 1,
+	initiative: 1,
+	sheet: 3,
+	tools: 1
+};
+
+const DEFAULT_COLLAPSED: Record<PanelId, boolean> = {
+	chat: false,
+	video: false,
+	initiative: false,
+	sheet: false,
+	tools: true
+};
+
+export const DEFAULT_DOCKS: Record<Edge, number> = { top: 112, left: 280, right: 300, bottom: 200 };
+
+/** The smallest a dock can be dragged to. */
+export const MIN_DOCK: Record<Edge, number> = { top: 72, bottom: 72, left: 200, right: 200 };
+
+/** Docks may take at most this share of the window across (or down), so the map always keeps the rest. */
+export const MAX_DOCK_SHARE = 0.7;
+
+/** The smallest a docked panel can be dragged to, along its dock: columns are tall, rows are wide. */
+export const MIN_PANEL_PX = { column: 160, row: 240 } as const;
+
+const STACK_ORDER: PanelId[] = ['initiative', 'sheet', 'tools', 'video', 'chat'];
 
 export function defaultLayout(): LayoutState {
 	const panels = {} as Record<PanelId, PanelState>;
 	PANEL_IDS.forEach((id, i) => {
 		panels[id] = {
 			placement: DEFAULT_PLACEMENT[id],
-			collapsed: false,
+			collapsed: DEFAULT_COLLAPSED[id],
+			share: DEFAULT_SHARE[id],
 			rect: { x: 96 + i * 32, y: 96 + i * 32, ...FLOAT_SIZE }
 		};
 	});
-	return { panels, order: [...PANEL_IDS] };
+	return { panels, docks: { ...DEFAULT_DOCKS }, order: [...STACK_ORDER] };
 }
 
 function clamp(n: number, lo: number, hi: number): number {
@@ -168,6 +208,68 @@ export function clampAll(state: LayoutState, vp: Viewport): LayoutState {
 	return changed ? { ...state, panels } : state;
 }
 
+const OPPOSITE: Record<Edge, Edge> = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' };
+
+/** How far an edge's dock can be dragged: from its minimum to what leaves the map its share. */
+export function dockLimits(state: LayoutState, edge: Edge, vp: Viewport): { min: number; max: number } {
+	const across = edge === 'left' || edge === 'right' ? vp.width : vp.height;
+	const other = OPPOSITE[edge];
+	const otherSize = panelsAt(state, other).length > 0 ? state.docks[other] : 0;
+	const min = MIN_DOCK[edge];
+	return { min, max: Math.max(min, Math.floor(across * MAX_DOCK_SHARE) - otherSize) };
+}
+
+/** Set one dock's size, kept inside its limits. Returns the same object if nothing changed. */
+export function setDockSize(state: LayoutState, edge: Edge, px: number, vp: Viewport): LayoutState {
+	if (!Number.isFinite(px)) return state;
+	const { min, max } = dockLimits(state, edge, vp);
+	const size = Math.round(clamp(px, min, max));
+	return size === state.docks[edge] ? state : { ...state, docks: { ...state.docks, [edge]: size } };
+}
+
+/** Make a dock bigger (positive) or smaller (negative) by some px, for the keyboard and for dragging. */
+export function nudgeDock(state: LayoutState, edge: Edge, delta: number, vp: Viewport): LayoutState {
+	return setDockSize(state, edge, state.docks[edge] + delta, vp);
+}
+
+/**
+ * Move the divider between a docked panel and the one after it in the same dock. A positive
+ * `delta` (px) makes `id` bigger and the next panel smaller; the pair keeps its combined room,
+ * and neither goes below its minimum. `totalPx` is the length of the dock the panels share.
+ * Does nothing unless both panels are open, so a collapsed panel keeps its share.
+ */
+export function resizePanels(
+	state: LayoutState,
+	edge: Edge,
+	id: PanelId,
+	delta: number,
+	totalPx: number
+): LayoutState {
+	const ids = panelsAt(state, edge);
+	const next = ids[ids.indexOf(id) + 1];
+	if (!next || state.panels[id].collapsed || state.panels[next].collapsed) return state;
+	if (!Number.isFinite(delta) || !(totalPx > 0)) return state;
+	const open = ids.filter((p) => !state.panels[p].collapsed);
+	const totalShare = open.reduce((sum, p) => sum + state.panels[p].share, 0);
+	const pxPerShare = totalPx / totalShare;
+	const pairShare = state.panels[id].share + state.panels[next].share;
+	const pairPx = pairShare * pxPerShare;
+	const min = MIN_PANEL_PX[edge === 'left' || edge === 'right' ? 'column' : 'row'];
+	if (pairPx < 2 * min) return state;
+	const a = clamp(state.panels[id].share * pxPerShare + delta, min, pairPx - min);
+	const shareA = Math.round((a / pxPerShare) * 1000) / 1000;
+	const shareB = Math.round((pairShare - shareA) * 1000) / 1000;
+	if (shareA === state.panels[id].share && shareB === state.panels[next].share) return state;
+	return {
+		...state,
+		panels: {
+			...state.panels,
+			[id]: { ...state.panels[id], share: shareA },
+			[next]: { ...state.panels[next], share: shareB }
+		}
+	};
+}
+
 export function panelsAt(state: LayoutState, edge: Edge): PanelId[] {
 	return state.order.filter((id) => state.panels[id].placement === edge);
 }
@@ -189,6 +291,10 @@ function isRect(v: unknown): v is Rect {
 	);
 }
 
+function isShare(v: unknown): v is number {
+	return typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 100;
+}
+
 /** Turn untrusted saved JSON back into a valid layout, falling back to defaults field by field. */
 export function parseLayout(value: unknown): LayoutState {
 	const base = defaultLayout();
@@ -199,9 +305,18 @@ export function parseLayout(value: unknown): LayoutState {
 		const placement = PLACEMENTS.find((p) => p === saved.placement);
 		base.panels[id] = {
 			placement: placement ?? base.panels[id].placement,
-			collapsed: typeof saved.collapsed === 'boolean' ? saved.collapsed : false,
+			collapsed: typeof saved.collapsed === 'boolean' ? saved.collapsed : base.panels[id].collapsed,
+			share: isShare(saved.share) ? saved.share : base.panels[id].share,
 			rect: isRect(saved.rect) ? { ...saved.rect } : base.panels[id].rect
 		};
+	}
+	if (isRecord(value.docks)) {
+		for (const edge of EDGES) {
+			const size = value.docks[edge];
+			if (typeof size === 'number' && Number.isFinite(size) && size >= MIN_DOCK[edge] && size <= 4000) {
+				base.docks[edge] = Math.round(size);
+			}
+		}
 	}
 	if (Array.isArray(value.order)) {
 		const seen = new Set<PanelId>();

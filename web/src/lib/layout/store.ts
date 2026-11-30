@@ -5,7 +5,9 @@ import { writable, type Readable } from 'svelte/store';
 import * as model from './model';
 import type { Edge, LayoutState, PanelId, Placement, Viewport } from './model';
 
-export const LAYOUT_STORAGE_KEY = 'tt:layout:v1';
+// v2: the default arrangement changed and docks and panels have sizes. A layout saved under v1
+// is left alone, so everyone starts from the new default once.
+export const LAYOUT_STORAGE_KEY = 'tt:layout:v2';
 
 type Storage = Pick<globalThis.Storage, 'getItem' | 'setItem'>;
 
@@ -15,6 +17,9 @@ export interface LayoutStore extends Readable<LayoutState> {
 	setFloatPosition(id: PanelId, x: number, y: number, vp: Viewport): void;
 	moveFloat(id: PanelId, dx: number, dy: number, vp: Viewport): void;
 	toggleCollapsed(id: PanelId): void;
+	setDockSize(edge: Edge, px: number, vp: Viewport): void;
+	nudgeDock(edge: Edge, delta: number, vp: Viewport): void;
+	resizePanels(edge: Edge, id: PanelId, delta: number, totalPx: number): void;
 	clamp(vp: Viewport): void;
 	reset(): void;
 }
@@ -44,6 +49,10 @@ export function createLayoutStore(storage?: Storage): LayoutStore {
 		setFloatPosition: (id, x, y, vp) => update((s) => model.setFloatPosition(s, id, x, y, vp)),
 		moveFloat: (id, dx, dy, vp) => update((s) => model.moveFloat(s, id, dx, dy, vp)),
 		toggleCollapsed: (id) => update((s) => model.toggleCollapsed(s, id)),
+		setDockSize: (edge, px, vp) => update((s) => model.setDockSize(s, edge, px, vp)),
+		nudgeDock: (edge, delta, vp) => update((s) => model.nudgeDock(s, edge, delta, vp)),
+		resizePanels: (edge, id, delta, totalPx) =>
+			update((s) => model.resizePanels(s, edge, id, delta, totalPx)),
 		clamp: (vp) => update((s) => model.clampAll(s, vp)),
 		reset: () => set(model.defaultLayout())
 	};

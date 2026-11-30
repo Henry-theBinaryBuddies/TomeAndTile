@@ -43,6 +43,11 @@
 			: undefined
 	);
 
+	// A docked panel's room in its dock. Dragging a divider changes the shares.
+	const dockStyle = $derived(
+		mode === 'docked' && !collapsed ? `flex-grow:${panel.share}` : undefined
+	);
+
 	function onPlacement(e: Event) {
 		layout.setPlacement(id, (e.currentTarget as HTMLSelectElement).value as Placement, $viewportSize);
 	}
@@ -82,7 +87,7 @@
 <section
 	class="panel {mode}"
 	class:collapsed
-	style={floatStyle}
+	style={floatStyle ?? dockStyle}
 	data-panel={id}
 	aria-labelledby="panel-{id}-title"
 >
@@ -106,11 +111,14 @@
 				>✕</button
 			>
 		{:else}
-			<select aria-label="{title} position" value={panel.placement} onchange={onPlacement}>
-				{#each PLACEMENTS as placement (placement)}
-					<option value={placement}>{PLACEMENT_LABELS[placement]}</option>
-				{/each}
-			</select>
+			<!-- A collapsed panel is only a small labelled tab: its title and the button to open it. -->
+			{#if !collapsed}
+				<select aria-label="{title} position" value={panel.placement} onchange={onPlacement}>
+					{#each PLACEMENTS as placement (placement)}
+						<option value={placement}>{PLACEMENT_LABELS[placement]}</option>
+					{/each}
+				</select>
+			{/if}
 			<button
 				type="button"
 				class="icon"
