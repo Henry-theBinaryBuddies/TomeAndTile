@@ -6,13 +6,15 @@
 #   -SkipChecks   skip the tool, wasm target and wasm-bindgen checks (steps 1-2)
 #   -Seed <path>  start the server from this saved state (sets TT_SEED for the server window only)
 #   -CheckOnly    run the checks and builds (steps 1-5), then stop without starting anything
+#   -WebPort <n>  serve the web app on this port instead of 5173 (when another app uses 5173)
 #
 # Values from .env are never printed. Windows PowerShell 5.1 compatible.
 param(
     [switch]$NoBrowser,
     [switch]$SkipChecks,
     [string]$Seed = '',
-    [switch]$CheckOnly
+    [switch]$CheckOnly,
+    [int]$WebPort = 5173
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,7 +22,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $web = Join-Path $root 'web'
 $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
 $serverPort = 8788
-$webPort = 5173
+$webPort = $WebPort
 $gmUrl = "http://localhost:$webPort/?token=dev:mock-gm"
 $playerUrl = "http://localhost:$webPort/?token=dev:mock-player"
 $total = 7
@@ -272,6 +274,7 @@ if (Test-Listening $serverPort) {
 
 if (Test-Listening $webPort) {
     Write-Host "  something already listens on port $webPort; assuming the web app is running, not starting another"
+    Write-Host "  (if that is a different app, close this and run: play.bat -WebPort 5180)" -ForegroundColor Yellow
 } else {
     $body = "Set-Location -LiteralPath " + (Quote-Single $web) + "; " +
         "`$env:VITE_TT_SOCKET_URL = 'ws://localhost:$serverPort/ws'; " +
@@ -305,7 +308,7 @@ if ($NoBrowser) {
     Start-Sleep -Seconds 1
     Start-Process $playerUrl
     Write-Host '  opened the GM and player pages'
-    Write-Host '  If the second page reuses the first one'"'"'s identity (a browser that shares the login), open'
+    Write-Host "  If the second page reuses the first one's identity (a browser that shares the login), open"
     Write-Host '  the player URL in a private window instead. Do not open the same identity twice.'
 }
 
