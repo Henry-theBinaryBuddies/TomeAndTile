@@ -13,6 +13,12 @@
 #   cargo install wasm-bindgen-cli --version <that version> --locked
 set -euo pipefail
 
+# WSL cannot see the Windows cargo and rustup, so building there fails confusingly.
+if [ -n "${WSL_DISTRO_NAME:-}" ] || grep -qi microsoft /proc/version 2>/dev/null; then
+  echo "This looks like WSL. Use Git Bash instead, or double-click play.bat." >&2
+  exit 1
+fi
+
 cd "$(dirname "$0")/.."
 
 profile=release
@@ -29,7 +35,8 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-want=$(awk '/^name = "wasm-bindgen"$/ {getline; gsub(/[^0-9.]/, "", $0); print; exit}' Cargo.lock)
+# Cargo.lock may have CRLF line endings (Windows checkout), so strip \r before matching.
+want=$(awk '{sub(/\r$/, "")} /^name = "wasm-bindgen"$/ {getline; sub(/\r$/, ""); gsub(/[^0-9.]/, "", $0); print; exit}' Cargo.lock)
 have=$(wasm-bindgen --version 2>/dev/null | awk '{print $2}' || true)
 if [ -z "$want" ]; then
   echo "could not find wasm-bindgen in Cargo.lock" >&2

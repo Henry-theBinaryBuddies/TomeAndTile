@@ -15,3 +15,6 @@ pkg/
 Thumbs.db
 # renderer demo build output (also covered by pkg/ above)
 crates/renderer/demo/pkg/
+
+# local play-test files made by play.bat
+.local/
