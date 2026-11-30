@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
-	import { RollMode } from '@tomeandtile/contracts';
+	import { Role, RollMode } from '@tomeandtile/contracts';
 	import { canEditConditions, conditionList, immunityList, roundOf } from '../conditions';
 	import ConditionChips from './ConditionChips.svelte';
 	import ConditionEditor from './ConditionEditor.svelte';
@@ -15,6 +15,7 @@
 		endTargeting,
 		keepTargeting,
 		limitWarning,
+		liveState,
 		pickCount,
 		pickToken,
 		picksTargets,
@@ -53,7 +54,17 @@
 		const id = current ? actingTokenId(current, chosenTokenId) : null;
 		return id ? $panelState.tokens[id] : undefined;
 	});
-	const block = $derived(creature ? statBlockView(creature, actingToken) : null);
+	// The token's own pools and recharge marks, when this viewer may see them (see liveState). Two
+	// tokens of one creature keep their own, so this follows the token that acts.
+	const live = $derived(
+		creature
+			? liveState(actingToken, creature, {
+					userId: $panelState.userId,
+					isGm: $panelState.role === Role.GM
+				})
+			: undefined
+	);
+	const block = $derived(creature ? statBlockView(creature, actingToken, live) : null);
 	const conditions = $derived(conditionList(
 			actingToken,
 			creature,
@@ -74,7 +85,7 @@
 		actingId;
 		untrack(() => (editing = false));
 	});
-	const groups = $derived(creature ? abilityGroups(creature) : []);
+	const groups = $derived(creature ? abilityGroups(creature, live) : []);
 	const canAct = $derived(actingId !== null);
 
 	// ---- targeting ----
@@ -334,7 +345,7 @@
 		{/each}
 		{#if block.resources.length > 0}
 			<p class="line">
-				<strong>Resources:</strong>
+				<strong>{block.resourcesLive ? 'Resources' : 'Resources (stat block maximums)'}:</strong>
 				{block.resources.map((r) => `${r.label} ${r.value}`).join(', ')}
 			</p>
 		{/if}
