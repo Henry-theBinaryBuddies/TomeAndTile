@@ -433,8 +433,12 @@
 		color: var(--muted);
 	}
 	.picker select {
-		min-height: 44px;
 		max-width: 100%;
+	}
+	@media (max-width: 640px) {
+		.picker select {
+			min-height: 44px;
+		}
 	}
 	.stats {
 		display: flex;
@@ -505,9 +509,13 @@
 		overflow-wrap: anywhere;
 	}
 	.use {
-		min-height: 44px;
 		padding: 0 0.8rem;
 		font-weight: 600;
+	}
+	@media (max-width: 640px) {
+		.use {
+			min-height: 44px;
+		}
 	}
 	.plain {
 		font-weight: 600;
@@ -558,10 +566,14 @@
 		gap: 0.6rem;
 	}
 	.tokens button {
-		min-height: 44px;
 		padding: 0 0.8rem;
 		max-width: 100%;
 		overflow-wrap: anywhere;
+	}
+	@media (max-width: 640px) {
+		.tokens button {
+			min-height: 44px;
+		}
 	}
 	.tokens button.picked {
 		border-color: var(--accent);
@@ -598,7 +610,11 @@
 		display: flex;
 		gap: 0.3rem;
 		align-items: center;
-		min-height: 44px;
+	}
+	@media (max-width: 640px) {
+		.mode label {
+			min-height: 44px;
+		}
 	}
 	/* Confirm and Cancel stay on screen however long the target list is (#113). */
 	.targeting .actions {
@@ -614,8 +630,12 @@
 		gap: 0.6rem;
 	}
 	.actions button {
-		min-height: 44px;
 		padding: 0 1rem;
+	}
+	@media (max-width: 640px) {
+		.actions button {
+			min-height: 44px;
+		}
 	}
 	.small-print {
 		font-size: 0.75rem;
