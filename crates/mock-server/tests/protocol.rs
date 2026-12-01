@@ -85,6 +85,7 @@ async fn join(addr: SocketAddr, token: &str) -> (Ws, Snapshot) {
             campaign_id: "campaign-mock".into(),
             session_token: token.into(),
             last_seq: 0,
+            server_instance: String::new(),
         }),
     )
     .await;
@@ -584,4 +585,70 @@ async fn a_player_cannot_move_a_token_they_do_not_control() {
     let (mut ws, _) = join(addr, "p").await;
     send_intent(&mut ws, "m1", move_intent("token-goblin", &[(0.0, 0.0)])).await;
     assert_eq!(recv_rejected(&mut ws).await.code, "not_permitted");
+}
+
+#[tokio::test]
+async fn snapshot_has_an_instance_and_the_chat_history_per_viewer() {
+    let addr = start_server().await;
+    let (mut gm, first) = join(addr, "gm").await;
+    assert!(first.history.is_empty());
+    assert!(!first.server_instance.is_empty());
+    send_intent(
+        &mut gm,
+        "c1",
+        intent::Kind::Chat(ChatIntent {
+            text: "hello".into(),
+        }),
+    )
+    .await;
+    send_intent(
+        &mut gm,
+        "r1",
+        roll_intent("1d20", RollMode::Normal, RollVisibility::Public),
+    )
+    .await;
+    send_intent(
+        &mut gm,
+        "r2",
+        roll_intent("1d20", RollMode::Normal, RollVisibility::GmOnly),
+    )
+    .await;
+    send_intent(
+        &mut gm,
+        "m1",
+        move_intent("token-goblin", &[(210.0, 210.0)]),
+    )
+    .await;
+    for _ in 0..4 {
+        recv_event(&mut gm).await;
+    }
+
+    let (_g, gm_snap) = join(addr, "gm").await;
+    assert_eq!(gm_snap.server_instance, first.server_instance);
+    let seqs: Vec<u64> = gm_snap.history.iter().map(|e| e.seq).collect();
+    assert_eq!(seqs, [1, 2, 3], "chat and both rolls, not the move");
+    let (_p, player) = join(addr, "player").await;
+    let seqs: Vec<u64> = player.history.iter().map(|e| e.seq).collect();
+    assert_eq!(seqs, [1, 2], "the GM_ONLY roll is withheld");
+}
+
+#[tokio::test]
+async fn a_resume_hello_still_gets_a_snapshot() {
+    let addr = start_server().await;
+    let (_gm, first) = join(addr, "gm").await;
+    let mut ws = connect(addr).await;
+    send(
+        &mut ws,
+        client_message::Kind::Hello(Hello {
+            campaign_id: "campaign-mock".into(),
+            session_token: "gm".into(),
+            last_seq: 1,
+            server_instance: first.server_instance,
+        }),
+    )
+    .await;
+    assert!(matches!(
+        recv(&mut ws).await,
+        server_message::Kind::Snapshot(_)
+    ));
 }
