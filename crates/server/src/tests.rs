@@ -5873,3 +5873,78 @@ fn replay_since_refuses_what_it_cannot_prove() {
     assert_eq!(seeded.replay_since(5, &gm), None);
     assert_eq!(seeded.replay_since(10, &gm), Some(vec![]));
 }
+
+// ------------------------------------------------------------ rate limit (#136)
+
+mod rate {
+    use crate::net::{
+        RateLimiter, RateVerdict, RATE_BURST, RATE_FLOOD_REJECTIONS, RATE_FLOOD_WINDOW,
+        RATE_PER_SEC,
+    };
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    #[test]
+    fn a_burst_is_allowed_then_refused() {
+        let t0 = Instant::now();
+        let mut l = RateLimiter::new(t0);
+        for i in 0..RATE_BURST {
+            assert_eq!(l.check(t0), RateVerdict::Allow, "intent {i}");
+        }
+        assert_eq!(l.check(t0), RateVerdict::Reject);
+    }
+
+    #[test]
+    fn tokens_refill_at_the_set_rate_and_never_beyond_the_burst() {
+        let t0 = Instant::now();
+        let mut l = RateLimiter::new(t0);
+        for _ in 0..RATE_BURST {
+            l.check(t0);
+        }
+        assert_eq!(l.check(t0), RateVerdict::Reject);
+        // One second gives RATE_PER_SEC more, then it is empty again.
+        let t1 = t0 + Duration::from_secs(1);
+        for i in 0..RATE_PER_SEC {
+            assert_eq!(l.check(t1), RateVerdict::Allow, "refilled {i}");
+        }
+        assert_eq!(l.check(t1), RateVerdict::Reject);
+        // A long idle spell refills only up to the burst.
+        let t2 = t1 + Duration::from_secs(3600);
+        for _ in 0..RATE_BURST {
+            assert_eq!(l.check(t2), RateVerdict::Allow);
+        }
+        assert_eq!(l.check(t2), RateVerdict::Reject);
+    }
+
+    #[test]
+    fn a_steady_flood_closes_the_connection_but_a_slow_one_does_not() {
+        let t0 = Instant::now();
+        let mut l = RateLimiter::new(t0);
+        for _ in 0..RATE_BURST {
+            l.check(t0);
+        }
+        let mut closed_at = None;
+        for i in 0..(RATE_FLOOD_REJECTIONS + 5) {
+            if l.check(t0) == RateVerdict::Close {
+                closed_at = Some(i);
+                break;
+            }
+        }
+        assert_eq!(closed_at, Some(RATE_FLOOD_REJECTIONS));
+
+        // Refusals older than the window are forgotten.
+        let mut l = RateLimiter::new(t0);
+        for _ in 0..RATE_BURST {
+            l.check(t0);
+        }
+        for _ in 0..RATE_FLOOD_REJECTIONS {
+            assert_eq!(l.check(t0), RateVerdict::Reject);
+        }
+        let later = t0 + RATE_FLOOD_WINDOW + Duration::from_secs(1);
+        // Drain the refilled bucket, then one more refusal is just a refusal.
+        for _ in 0..RATE_BURST {
+            assert_eq!(l.check(later), RateVerdict::Allow);
+        }
+        assert_eq!(l.check(later), RateVerdict::Reject);
+    }
+}

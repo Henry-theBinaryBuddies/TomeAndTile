@@ -261,6 +261,7 @@ With `TT_DEV_AUTH=1` anyone who can reach the server can claim to be the GM and 
 
 | Code | When |
 |---|---|
+| `rate_limited` | any message after Hello (an intent or a `MediaTokenRequest`) over the connection's rate limit (#136): a token bucket of `RATE_BURST` = 40 that refills at `RATE_PER_SEC` = 20 per second, one bucket per socket. The message is not applied and uses no `seq`; `client_intent_id` is echoed (empty for a media request). A connection with more than 200 such refusals in 10 seconds (`RATE_FLOOD_REJECTIONS`, `RATE_FLOOD_WINDOW`) is closed |
 | `not_permitted` | spectator or non-member sending anything; (for `MediaTokenRequest`, see above); player moving a token (or using an ability of a source token, or setting its hit points) they do not control, that is hidden, or that does not exist; non-GM `set_controllers`, `set_level_background`, `set_conditions`, `create_token`, `remove_token`, `undo`, `start_encounter`, `set_initiative` or `end_encounter`; `end_turn` by a player who does not control the current combatant's visible token or who cannot see the encounter |
 | `malformed_intent` | the intent has no kind |
 | `not_implemented` | `use_ability`: a plugin step, several attack steps together with a save or flat step, or ability data the engine cannot use (including dice that do not parse) |

@@ -1269,6 +1269,14 @@ export const SnapshotSchema: GenMessage<Snapshot> = /*@__PURE__*/
  * The server refused an intent outright (not permitted, malformed). Rule
  * violations are warnings on events, not rejections.
  *
+ * Any client message after Hello (an intent or a MediaTokenRequest) can also
+ * be refused with code "rate_limited" (#136): each connection has a token
+ * bucket of 40 messages that refills at 20 per second. The refused message
+ * is not applied; client_intent_id is echoed (empty for a MediaTokenRequest).
+ * A connection that keeps flooding (more than 200 refusals in 10 seconds) is
+ * closed; reconnecting gives a fresh bucket. Clients should slow down and may
+ * resend after a moment.
+ *
  * @generated from message tomeandtile.v1.IntentRejected
  */
 export type IntentRejected = Message<"tomeandtile.v1.IntentRejected"> & {
