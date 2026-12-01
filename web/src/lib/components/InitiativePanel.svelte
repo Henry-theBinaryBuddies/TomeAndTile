@@ -319,12 +319,21 @@
 		{/if}
 	</div>
 {:else if gmEncounter}
-	<StartEncounter />
+	<!-- Closed until the GM wants it, so the top bar stays slim and the map keeps its room. -->
+	<details class="start-drawer">
+		<summary>Start an encounter</summary>
+		<StartEncounter />
+	</details>
 {:else}
 	<p class="empty">No combat in progress.</p>
 {/if}
 
 <style>
+	.start-drawer summary {
+		cursor: pointer;
+		font-weight: 600;
+		padding: 0.2rem 0;
+	}
 	.initiative {
 		display: flex;
 		flex-wrap: wrap;

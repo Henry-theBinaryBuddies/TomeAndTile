@@ -7,6 +7,7 @@
 	import ConditionAnnouncer from './ConditionAnnouncer.svelte';
 	import ConnectionBanner from './ConnectionBanner.svelte';
 	import DockRegion from './DockRegion.svelte';
+	import LayoutMenu from './LayoutMenu.svelte';
 	import MapPlaceholder from './MapPlaceholder.svelte';
 	import Panel from './Panel.svelte';
 	import PhoneTabs from './PhoneTabs.svelte';
@@ -40,6 +41,7 @@
 		<DockRegion edge="left" />
 		<DockRegion edge="right" />
 		<DockRegion edge="bottom" />
+		<LayoutMenu />
 	</div>
 	{#each floating as id (id)}
 		<Panel {id} mode="floating" />

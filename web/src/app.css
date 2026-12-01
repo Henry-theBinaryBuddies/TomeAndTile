@@ -9,8 +9,6 @@
 	--accent: #8ab4ff;
 	--map-a: #151a24;
 	--map-b: #1b2130;
-	--dock-side: min(320px, 42vw);
-	--dock-edge-h: 12rem;
 	/* The least a docked panel is given: its header and a few lines. Past that the dock scrolls. */
 	--panel-min-h: 10rem;
 	--panel-min-w: 15rem;
@@ -114,32 +112,82 @@ body {
 		'bottom bottom bottom';
 	pointer-events: none;
 }
+/* A dock is two things: the wrapper, which takes its size (set from the layout store) and holds
+   the divider on its map-facing edge, and the dock inside, which lays out the panels. */
+.dock-wrap {
+	position: relative;
+	min-width: 0;
+	min-height: 0;
+	pointer-events: none;
+}
+.dock-wrap-top {
+	grid-area: top;
+	max-height: 70vh;
+}
+.dock-wrap-bottom {
+	grid-area: bottom;
+	max-height: 70vh;
+}
+.dock-wrap-left {
+	grid-area: left;
+	max-width: 70vw;
+}
+.dock-wrap-right {
+	grid-area: right;
+	max-width: 70vw;
+}
 .dock {
 	display: flex;
+	width: 100%;
+	height: 100%;
 	min-width: 0;
 	min-height: 0;
 	pointer-events: auto;
 }
-.dock-top {
-	grid-area: top;
-	flex-direction: row;
-}
+.dock-top,
 .dock-bottom {
-	grid-area: bottom;
 	flex-direction: row;
 }
-.dock-left {
-	grid-area: left;
-	flex-direction: column;
-	width: var(--dock-side);
-}
+.dock-left,
 .dock-right {
-	grid-area: right;
 	flex-direction: column;
-	width: var(--dock-side);
 }
-/* Panels share the dock, but never get smaller than they can be read at: a dock with more
-   panels than fit scrolls instead of squeezing them. */
+/* The divider between a dock and the map sits on the dock's own edge, half over the map. */
+.dock-splitter {
+	position: absolute;
+	z-index: 5;
+	display: flex;
+}
+.dock-splitter.left {
+	top: 0;
+	bottom: 0;
+	right: -4px;
+}
+.dock-splitter.right {
+	top: 0;
+	bottom: 0;
+	left: -4px;
+}
+.dock-splitter.top {
+	left: 0;
+	right: 0;
+	bottom: -4px;
+}
+.dock-splitter.bottom {
+	left: 0;
+	right: 0;
+	top: -4px;
+}
+.dock-splitter.left > *,
+.dock-splitter.right > * {
+	height: 100%;
+}
+.dock-splitter.top > *,
+.dock-splitter.bottom > * {
+	width: 100%;
+}
+/* Panels share the dock in the proportions in the layout store (the panel's flex-grow), but never
+   get smaller than they can be read at: a dock with more panels than fit scrolls instead. */
 .dock-left,
 .dock-right {
 	overflow-y: auto;
@@ -155,32 +203,32 @@ body {
 	flex: 1 1 0;
 	min-width: var(--panel-min-w);
 }
-.dock-top .panel:not(.collapsed),
-.dock-bottom .panel:not(.collapsed) {
-	height: var(--dock-edge-h);
-}
 .dock-left .panel,
 .dock-right .panel {
 	flex: 1 1 0;
 	min-height: var(--panel-min-h);
 }
-.dock-left .panel[data-panel='chat']:not(.collapsed),
-.dock-right .panel[data-panel='chat']:not(.collapsed) {
-	/* Chat needs room for its log and two forms; give it three times the share of its neighbours. */
-	flex-grow: 3;
-	min-height: calc(var(--panel-min-h) + 5rem);
-}
+/* A collapsed panel is a small labelled tab: only its header, as wide as its title needs. */
 .dock-left .panel.collapsed,
 .dock-right .panel.collapsed,
 .dock-top .panel.collapsed,
 .dock-bottom .panel.collapsed {
 	flex: 0 0 auto;
 	min-height: 0;
+	min-width: 9rem;
 }
 .dock-top .panel.collapsed,
 .dock-bottom .panel.collapsed {
 	align-self: flex-start;
-	min-width: 12rem;
+}
+/* A dock of only tabs shrinks to them. */
+.dock-wrap.only-tabs.dock-wrap-left,
+.dock-wrap.only-tabs.dock-wrap-right {
+	width: auto;
+}
+.dock-wrap.only-tabs.dock-wrap-top,
+.dock-wrap.only-tabs.dock-wrap-bottom {
+	height: auto;
 }
 
 /* ---- panels ---- */
