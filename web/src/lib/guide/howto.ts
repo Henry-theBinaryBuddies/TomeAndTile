@@ -1,0 +1,107 @@
+// The short "how to play" card shown on a first visit. It only explains what the page already
+// does; it holds no game rules. The text is per role, because a GM, a player and a spectator
+// have different first steps. Names here match the panel names on screen: Sheet, Chat,
+// Initiative, Tools, Video.
+import { Role } from '@tomeandtile/contracts';
+
+/** Saved once the card has been closed, so it is not shown again. Bump the number to show it again. */
+export const HOWTO_STORAGE_KEY = 'tt:howto:v1';
+
+type Storage = Pick<globalThis.Storage, 'getItem' | 'setItem'>;
+
+export interface HowToStep {
+	/** A few words, bold on the card. */
+	lead: string;
+	text: string;
+}
+
+export interface HowTo {
+	title: string;
+	steps: HowToStep[];
+}
+
+const MAP: HowToStep = {
+	lead: 'The map',
+	text: 'It is the big area in the middle. Scroll to zoom. Drag the background to look around.'
+};
+
+const PHONE: HowToStep = {
+	lead: 'On a phone',
+	text: 'Use the tabs at the bottom to open Sheet, Chat, Initiative and the rest. Tap a tab again to close it.'
+};
+
+/** The steps for this role, or null if the role is not known yet (the table has not loaded). */
+export function howToPlay(role: Role): HowTo | null {
+	if (role === Role.PLAYER) {
+		return {
+			title: 'How to play',
+			steps: [
+				MAP,
+				{ lead: 'Move', text: 'Drag your token on the map to where you want it. The server checks the move.' },
+				{
+					lead: 'Act',
+					text: 'Open Sheet, press an ability, then click a token on the map or pick one in the list. Press Confirm.'
+				},
+				{ lead: 'Roll', text: 'In Chat, open Roll dice, type a roll such as d20+5 and press Roll.' },
+				{
+					lead: 'Your turn',
+					text: 'A strip at the top of the map says when it is your turn. When you are done, press End turn in Initiative.'
+				},
+				PHONE
+			]
+		};
+	}
+	if (role === Role.GM) {
+		return {
+			title: 'How to run the table',
+			steps: [
+				MAP,
+				{
+					lead: 'Set the scene',
+					text: 'Open Tools to set the map picture, import a creature file and put a creature on the map.'
+				},
+				{
+					lead: 'Start a fight',
+					text: 'In Initiative, open Start an encounter and choose who is in it.'
+				},
+				{
+					lead: 'Run turns',
+					text: 'A strip at the top of the map says whose turn it is. Press End turn in Initiative when it is done.'
+				},
+				{
+					lead: 'Fix a mistake',
+					text: 'Result cards in Chat have Undo and Re-roll buttons that only the GM sees.'
+				},
+				PHONE
+			]
+		};
+	}
+	if (role === Role.SPECTATOR) {
+		return {
+			title: 'You are watching',
+			steps: [
+				MAP,
+				{ lead: 'Follow along', text: 'Chat shows rolls and results. Initiative shows whose turn it is.' },
+				PHONE
+			]
+		};
+	}
+	return null;
+}
+
+/** True until the card has been closed once. Private mode or a blocked store shows it each visit. */
+export function shouldShowHowTo(storage: Storage | undefined): boolean {
+	try {
+		return storage?.getItem(HOWTO_STORAGE_KEY) !== 'seen';
+	} catch {
+		return true;
+	}
+}
+
+export function markHowToSeen(storage: Storage | undefined): void {
+	try {
+		storage?.setItem(HOWTO_STORAGE_KEY, 'seen');
+	} catch {
+		// Not remembered: the card shows again next visit, which is harmless.
+	}
+}

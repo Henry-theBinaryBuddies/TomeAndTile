@@ -1,0 +1,132 @@
+<script lang="ts">
+	import { onMount, tick } from 'svelte';
+	import { getGameClient } from '../net';
+	import { howToPlay, howToRequests, markHowToSeen, shouldShowHowTo } from '../guide';
+	import { isPhone } from '../layout/viewport';
+
+	// A short card for a first visit, and a button to bring it back. It is closed with the button or
+	// Escape. It is not a modal: the table behind it keeps working. Once it has been closed it is
+	// not opened again by itself, only by the button.
+	const { state: gameState } = getGameClient();
+
+	const card = $derived(howToPlay($gameState.role));
+	let open = $state(false);
+	let decided = $state(false);
+	let closeButton = $state<HTMLButtonElement>();
+	let openButton = $state<HTMLButtonElement>();
+	const storage = () => (typeof localStorage === 'undefined' ? undefined : localStorage);
+
+	// Decided once, when the role is first known: show the card if it was never closed before.
+	$effect(() => {
+		if (decided || !card) return;
+		decided = true;
+		if (shouldShowHowTo(storage())) {
+			open = true;
+			tick().then(() => closeButton?.focus());
+		}
+	});
+
+	// The How to play button in the layout menu asks for the card again.
+	let seenRequests = $howToRequests;
+	$effect(() => {
+		const n = $howToRequests;
+		if (n === seenRequests) return;
+		seenRequests = n;
+		if (card) void reopen();
+	});
+
+	async function close() {
+		open = false;
+		markHowToSeen(storage());
+		await tick();
+		// On a desktop the button is in the layout menu: put focus back there.
+		(openButton ?? document.querySelector<HTMLButtonElement>('.howto-menu-button'))?.focus();
+	}
+	async function reopen() {
+		open = true;
+		await tick();
+		closeButton?.focus();
+	}
+	function onKey(e: KeyboardEvent) {
+		if (open && e.key === 'Escape') {
+			e.stopPropagation();
+			void close();
+		}
+	}
+	onMount(() => {
+		// Capture, so the first Escape closes the card before a phone sheet or targeting sees it.
+		window.addEventListener('keydown', onKey, true);
+		return () => window.removeEventListener('keydown', onKey, true);
+	});
+</script>
+
+{#if card}
+	{#if open}
+		<div class="howto" role="dialog" aria-modal="false" aria-labelledby="howto-title">
+			<h2 id="howto-title">{card.title}</h2>
+			<ul>
+				{#each card.steps as step (step.lead)}
+					<li><strong>{step.lead}.</strong> {step.text}</li>
+				{/each}
+			</ul>
+			<button type="button" class="primary" bind:this={closeButton} onclick={close}>Got it</button>
+			<p class="hint">Press Escape to close. You can open this again with the How to play button.</p>
+		</div>
+	{/if}
+	<!-- On a desktop the button is in the layout menu. On a phone the shell has no layout menu, so
+	     there it sits just above the tabs. -->
+	{#if !open && $isPhone}
+		<button type="button" class="howto-open" bind:this={openButton} onclick={reopen}
+			>How to play</button
+		>
+	{/if}
+{/if}
+
+<style>
+	.howto {
+		position: fixed;
+		z-index: 60;
+		top: 3.5rem;
+		left: 50%;
+		transform: translateX(-50%);
+		width: min(32rem, calc(100vw - 1rem));
+		max-height: calc(100vh - 5rem);
+		overflow-y: auto;
+		box-sizing: border-box;
+		padding: 0.8rem 1rem;
+		background: var(--panel);
+		color: var(--text);
+		border: 2px solid var(--accent);
+		border-radius: 0.6rem;
+	}
+	h2 {
+		margin: 0 0 0.4rem;
+		font-size: 1.1rem;
+	}
+	ul {
+		margin: 0 0 0.6rem;
+		padding-left: 1.1rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.3rem;
+	}
+	.hint {
+		margin: 0.4rem 0 0;
+		font-size: 0.8rem;
+		color: var(--muted);
+	}
+	.howto-open {
+		position: fixed;
+		z-index: 6;
+		/* Above the phone tabs, at the right. */
+		bottom: calc(var(--tabs-h) + 0.5rem + env(safe-area-inset-bottom, 0px));
+		right: max(0.5rem, var(--safe-right));
+		font-size: 0.8rem;
+		padding: 0.25rem 0.6rem;
+		opacity: 0.85;
+	}
+	.howto-open:hover,
+	.howto-open:focus-visible {
+		opacity: 1;
+	}
+</style>
