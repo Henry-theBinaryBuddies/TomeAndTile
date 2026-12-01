@@ -99,14 +99,18 @@ describe('importCreature', () => {
 	it('returns the server code from a JSON error', async () => {
 		for (const [status, code] of [
 			[400, 'bad_creature'],
+			[400, 'bad_cauldron_file'],
+			[400, 'wrong_app'],
+			[500, 'importer_error'],
 			[403, 'not_permitted'],
 			[413, 'file_too_large'],
 			[415, 'format_not_supported_yet'],
 			[503, 'busy']
 		] as const) {
 			const out = await importCreature(options({ fetch: fail(status, { code, message: 'x' }) }));
-			// Only bad_creature carries the server's message: it names the field to fix.
-			expect(out).toEqual(code === 'bad_creature' ? { ok: false, reason: code, detail: 'x' } : { ok: false, reason: code });
+			// Only bad_creature and bad_cauldron_file carry the server's message: it names the field to fix.
+			const withDetail = code === 'bad_creature' || code === 'bad_cauldron_file';
+			expect(out).toEqual(withDetail ? { ok: false, reason: code, detail: 'x' } : { ok: false, reason: code });
 		}
 	});
 
@@ -125,7 +129,7 @@ describe('importCreature', () => {
 
 describe('importFailureText', () => {
 	it('has plain words for every code the server sends', () => {
-		for (const code of ['empty_file', 'file_too_large', 'wrong_type', 'bad_creature', 'format_not_supported_yet', 'too_many_creatures', 'bad_body', 'unauthorized', 'not_permitted', 'unknown_campaign', 'upload_timeout', 'busy', 'method_not_allowed', 'no_active_map', 'network', 'bad_response']) {
+		for (const code of ['empty_file', 'file_too_large', 'wrong_type', 'bad_creature', 'wrong_app', 'bad_cauldron_file', 'importer_error', 'format_not_supported_yet', 'too_many_creatures', 'bad_body', 'unauthorized', 'not_permitted', 'unknown_campaign', 'upload_timeout', 'busy', 'method_not_allowed', 'no_active_map', 'network', 'bad_response']) {
 			const text = importFailureText(code);
 			expect(text, code).not.toContain('_');
 			expect(text, code).not.toMatch(/failed\. Try again\.$/);
@@ -168,12 +172,38 @@ describe('bad_creature names the field', () => {
 	});
 
 	it('puts the field in the words shown, and falls back to the generic text without it', () => {
+		const generic = importFailureText('bad_creature');
+		expect(generic).toMatch(/Check that it is a creature export/);
+		// The generic sentence comes first, then the server's words.
 		expect(importFailureText('bad_creature', 'armor_class must be 0 to 40')).toBe(
-			'The server could not use that file as a creature: armor_class must be 0 to 40'
+			`${generic} The server said: armor_class must be 0 to 40`
 		);
-		expect(importFailureText('bad_creature')).toMatch(/Check that it is a creature export/);
+		const cauldron = importFailureText('bad_cauldron_file');
+		expect(importFailureText('bad_cauldron_file', 'name is empty')).toBe(`${cauldron} The server said: name is empty`);
 		// The server's message is never shown for another code.
 		expect(importFailureText('busy', 'secret words')).not.toContain('secret');
+	});
+});
+
+describe('the new Creature Cauldron codes', () => {
+	it('says a file of an unsupported kind or version cannot be read, and what to do', () => {
+		const text = importFailureText('format_not_supported_yet');
+		expect(text).toMatch(/kind or version/);
+		expect(text).toMatch(/Export a monster from an up-to-date Creature Cauldron/);
+		// A 415 with no usable code gets the same words.
+		expect(importFailureText('http_415')).toBe(text);
+		// Not the old words, which said Cauldron files were not supported at all.
+		expect(text).not.toMatch(/cannot read Creature Cauldron files yet/);
+	});
+
+	it('says what to do for each one', () => {
+		expect(importFailureText('wrong_app')).toMatch(/not from Creature Cauldron/);
+		expect(importFailureText('importer_error')).toMatch(/problem on its side/);
+		expect(importFailureText('bad_cauldron_file')).toMatch(/Export it again/);
+	});
+
+	it('mentions both size limits when a file is too large', () => {
+		expect(importFailureText('file_too_large')).toMatch(/1 MiB.*256 KiB/);
 	});
 });
 
