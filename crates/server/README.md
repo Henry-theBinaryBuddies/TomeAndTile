@@ -72,11 +72,20 @@ There are no accounts yet (ADR 0008). For anything reachable from the internet u
 
 ## Behaviour
 
-- Reconnect: `Hello.last_seq` is accepted but ignored. Every join gets a full `Snapshot`.
+- Reconnect (#126): see "Reconnect and chat history" below.
 - Events are broadcast unfiltered inside the process; each connection filters for its own viewer (using current state, under a brief lock) before encoding. Rejections go only to the sender.
 - The event log is in memory only and never trimmed. Nothing is persisted.
 - Visibility: only a GM's `GM_ONLY` roll is hidden; every other roll is forced `PUBLIC`.
 - Dice come from `Config.rolls` (an optional boxed `RollSource`); `None` uses the operating system. Tests inject a scripted one.
+
+## Reconnect and chat history (#126)
+
+- Every `Snapshot` carries `server_instance`, a random id (16 bytes, hex) picked when the process starts. It changes on every restart, because the in-memory log and `seq` restart too.
+- Every `Snapshot` also carries `history`: the newest 200 (`HISTORY_LIMIT` in `view.rs`) chat-log events this viewer may see, oldest first: `ChatPosted`, `DiceRolled`, `ResolutionUpdated`, and an `EventUndone` that undoes one of those (so an undone card shows as undone). Each goes through `event_for`, so a player's history has no `GM_ONLY` rolls or hidden-source results, and a monster's roll has blank dice (#133). Its events may have a `seq` at or below the Snapshot's; they are for the chat log only.
+- Resume: a `Hello` with `last_seq` > 0 and `server_instance` equal to the current instance, with `last_seq` at most the campaign's `seq` and every event after `last_seq` still in the log (`Campaign::replay_since` checks the count, so a bounded log would fall back), gets NO Snapshot. It gets each logged event after `last_seq` that `event_for` lets this viewer have, in order, then live events. Anything else (fresh join, another instance, `last_seq` ahead of the server, a trimmed log) gets a normal Snapshot.
+- No event is lost or repeated at the seam: `join` subscribes to the broadcast and collects the replay under the one state lock, and every broadcast happens under that lock, so each event is either in the replay or arrives afterwards. A live event at or below the replayed `seq` is dropped as a guard.
+- Role, members and the other Snapshot fields that events do not carry do not change within one instance today, so a resume skips nothing it needs. If that changes (members joining live), such changes need an event or a resume must send a Snapshot.
+- A restart empties the log: the clients reconnect with the old instance id, get a Snapshot with an empty history and the new instance, and keep nothing of the old chat.
 
 ## Using an ability (`UseAbilityIntent`)
 
