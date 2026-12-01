@@ -91,6 +91,7 @@ async fn join(addr: SocketAddr, token: &str) -> (Ws, Snapshot) {
             campaign_id: "campaign-mock".into(),
             session_token: token.into(),
             last_seq: 0,
+            server_instance: String::new(),
         }),
     )
     .await;

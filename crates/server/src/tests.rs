@@ -830,6 +830,7 @@ fn hello(token: &str, campaign_id: &str) -> Hello {
         campaign_id: campaign_id.into(),
         session_token: token.into(),
         last_seq: 0,
+        server_instance: String::new(),
     }
 }
 
@@ -5797,4 +5798,78 @@ mod per_token_state {
         assert!(tok(&c, "t-prop").resources.is_empty());
         assert_eq!(tok(&c, "t-prop").hp_max, props.hp_max);
     }
+}
+
+// ------------------------------------------------- history and replay (#126)
+
+/// seq 1 chat, 2 public roll, 3 GM_ONLY roll, 4 chat.
+fn campaign_with_chat_log() -> Campaign {
+    let mut c = campaign();
+    run(&mut c, "gm", chat("one")).unwrap();
+    run(
+        &mut c,
+        "gm",
+        roll("1d20", RollMode::Normal, RollVisibility::Public, "a"),
+    )
+    .unwrap();
+    run(
+        &mut c,
+        "gm",
+        roll("1d20", RollMode::Normal, RollVisibility::GmOnly, "b"),
+    )
+    .unwrap();
+    run(&mut c, "gm", chat("two")).unwrap();
+    c
+}
+
+fn seqs(events: &[Event]) -> Vec<u64> {
+    events.iter().map(|e| e.seq).collect()
+}
+
+#[test]
+fn history_is_filtered_like_live_events_and_capped() {
+    let c = campaign_with_chat_log();
+    assert_eq!(seqs(&c.history_for(&viewer(&c, "gm"))), [1, 2, 3, 4]);
+    assert_eq!(seqs(&c.history_for(&viewer(&c, "alice"))), [1, 2, 4]);
+    assert_eq!(c.snapshot_for(&viewer(&c, "spec")).history.len(), 3);
+
+    let mut big = campaign();
+    for n in 0..(crate::view::HISTORY_LIMIT + 25) {
+        run(&mut big, "gm", chat(&format!("m{n}"))).unwrap();
+    }
+    let h = big.history_for(&viewer(&big, "alice"));
+    assert_eq!(h.len(), crate::view::HISTORY_LIMIT);
+    assert_eq!(h[0].seq, 26);
+    assert_eq!(h.last().unwrap().seq, big.seq);
+}
+
+#[test]
+fn replay_since_gives_the_missed_events_for_that_viewer() {
+    let c = campaign_with_chat_log();
+    let gm = viewer(&c, "gm");
+    let alice = viewer(&c, "alice");
+    assert_eq!(seqs(&c.replay_since(1, &gm).unwrap()), [2, 3, 4]);
+    assert_eq!(seqs(&c.replay_since(1, &alice).unwrap()), [2, 4]);
+    // Caught up: nothing to send, and a resume is still right.
+    assert_eq!(c.replay_since(4, &alice), Some(vec![]));
+}
+
+#[test]
+fn replay_since_refuses_what_it_cannot_prove() {
+    let c = campaign_with_chat_log();
+    let gm = viewer(&c, "gm");
+    assert_eq!(c.replay_since(0, &gm), None, "a fresh join");
+    assert_eq!(c.replay_since(5, &gm), None, "ahead of the server");
+
+    // A log that no longer holds the start (a future bounded log).
+    let mut trimmed = c.clone();
+    trimmed.log.drain(..2);
+    assert_eq!(trimmed.replay_since(1, &gm), None);
+    assert_eq!(seqs(&trimmed.replay_since(2, &gm).unwrap()), [3, 4]);
+
+    // A seeded campaign starts above 0 with an empty log.
+    let mut seeded = campaign();
+    seeded.seq = 10;
+    assert_eq!(seeded.replay_since(5, &gm), None);
+    assert_eq!(seeded.replay_since(10, &gm), Some(vec![]));
 }

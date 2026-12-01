@@ -155,6 +155,7 @@ fn hello(token: &str, campaign_id: &str) -> Vec<u8> {
         campaign_id: campaign_id.into(),
         session_token: token.into(),
         last_seq: 0,
+        server_instance: String::new(),
     }))
 }
 
@@ -1173,4 +1174,307 @@ async fn a_gm_starts_an_encounter_and_the_player_ends_only_brannochs_turn() {
     }
     let (_late, snap) = join(&server, "mock-player").await;
     assert_eq!(snap.encounters.len(), 1);
+}
+
+// ------------------------------------------------- history and resume (#126)
+
+/// Hello with a resume request.
+fn hello_resume(user: &str, last_seq: u64, instance: &str) -> Vec<u8> {
+    client_message(client_message::Kind::Hello(Hello {
+        campaign_id: String::new(),
+        session_token: format!("dev:{user}"),
+        last_seq,
+        server_instance: instance.into(),
+    }))
+}
+
+/// Connect and send a resume Hello (nothing read yet).
+async fn reconnect(server: &Server, user: &str, last_seq: u64, instance: &str) -> Client {
+    let mut c = Client::connect(server.addr).await;
+    c.send_raw(hello_resume(user, last_seq, instance)).await;
+    c
+}
+
+fn chat_text(e: &Event) -> &str {
+    match e.kind.as_ref() {
+        Some(event::Kind::ChatPosted(c)) => &c.text,
+        other => panic!("expected chat, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_fresh_join_gets_the_instance_and_the_visible_history_oldest_first() {
+    let server = start(true).await;
+    let (mut gm, snap0) = join(&server, "gm").await;
+    assert!(snap0.history.is_empty());
+    assert_eq!(snap0.server_instance.len(), 32);
+    gm.send_intent("c1", chat_kind("one")).await;
+    gm.send_intent("r1", roll_kind(RollVisibility::Public, "open"))
+        .await;
+    gm.send_intent("r2", roll_kind(RollVisibility::GmOnly, "secret"))
+        .await;
+    gm.send_intent("m1", move_kind("t-goblin")).await;
+    gm.send_intent("c2", chat_kind("two")).await;
+    for _ in 0..5 {
+        gm.recv_event().await;
+    }
+
+    let (_g, gm_snap) = join(&server, "gm").await;
+    assert_eq!(gm_snap.server_instance, snap0.server_instance);
+    assert_eq!(gm_snap.seq, 5);
+    // Map events are not chat history; the GM sees the secret roll.
+    let seqs: Vec<u64> = gm_snap.history.iter().map(|e| e.seq).collect();
+    assert_eq!(seqs, [1, 2, 3, 5]);
+
+    let (_a, alice) = join(&server, "alice").await;
+    let seqs: Vec<u64> = alice.history.iter().map(|e| e.seq).collect();
+    assert_eq!(seqs, [1, 2, 5], "the GM_ONLY roll (seq 3) is withheld");
+    assert_eq!(chat_text(&alice.history[0]), "one");
+    assert_eq!(chat_text(&alice.history[2]), "two");
+}
+
+#[tokio::test]
+async fn another_server_run_has_another_instance_id() {
+    let a = start(true).await;
+    let b = start(true).await;
+    let (_ca, sa) = join(&a, "gm").await;
+    let (_cb, sb) = join(&b, "gm").await;
+    assert_ne!(sa.server_instance, sb.server_instance);
+}
+
+#[tokio::test]
+async fn history_keeps_only_the_newest_200_events() {
+    let server = start(true).await;
+    let (mut gm, _) = join(&server, "gm").await;
+    for n in 0..230 {
+        gm.send_intent(&format!("c{n}"), chat_kind(&format!("m{n}")))
+            .await;
+        gm.expect_chat(&format!("m{n}")).await;
+    }
+    let (_a, alice) = join(&server, "alice").await;
+    assert_eq!(alice.history.len(), 200);
+    assert_eq!(chat_text(&alice.history[0]), "m30");
+    assert_eq!(chat_text(&alice.history[199]), "m229");
+    assert!(alice.history.windows(2).all(|w| w[0].seq < w[1].seq));
+}
+
+#[tokio::test]
+async fn a_players_history_has_no_hidden_results_and_no_monster_dice() {
+    // Initiative d20s 15 and 5; the goblin's roll is public but its sheet is
+    // not the player's. A hidden goblin then attacks Brannoch.
+    let server = start_pregen(vec![14, 4]).await;
+    let (mut gm, _) = join(&server, "mock-gm").await;
+    gm.send_intent(
+        "start-1",
+        intent::Kind::StartEncounter(StartEncounterIntent {
+            scene_id: "scene-mock".into(),
+            token_ids: vec!["token-brannoch".into(), "token-goblin".into()],
+        }),
+    )
+    .await;
+    for _ in 0..3 {
+        gm.recv_event().await;
+    }
+    gm.send_intent("gmroll", roll_kind(RollVisibility::GmOnly, "secret"))
+        .await;
+    gm.recv_event().await;
+    gm.send_intent(
+        "mk",
+        intent::Kind::CreateToken(CreateTokenIntent {
+            scene_id: "scene-mock".into(),
+            creature_id: "creature-goblin".into(),
+            position: Some(Vec2 { x: 210.0, y: 210.0 }),
+            hidden: true,
+            ..Default::default()
+        }),
+    )
+    .await;
+    let hidden_id = token_event(&gm.recv_event().await).token_id.clone();
+    gm.send_intent(
+        "stab",
+        intent::Kind::UseAbility(UseAbilityIntent {
+            source_token_id: hidden_id,
+            ability_id: "rusty-blade".into(),
+            target_token_ids: vec!["token-brannoch".into()],
+            ..Default::default()
+        }),
+    )
+    .await;
+    while gm.recv_event().await.client_intent_id != "stab" {}
+
+    let (_g, gm_snap) = join(&server, "mock-gm").await;
+    let gm_results = gm_snap
+        .history
+        .iter()
+        .filter(|e| matches!(e.kind, Some(event::Kind::ResolutionUpdated(_))))
+        .count();
+    assert_eq!(gm_results, 1, "the GM sees the hidden goblin's attack");
+
+    let (_p, player) = join(&server, "mock-player").await;
+    let mut dice = Vec::new();
+    for e in &player.history {
+        match e.kind.as_ref() {
+            Some(event::Kind::DiceRolled(d)) => {
+                let r = d.roll.as_ref().expect("roll");
+                assert_eq!(r.visibility, RollVisibility::Public as i32);
+                dice.push(r.dice.len());
+            }
+            other => panic!("only the two initiative rolls may be here, got {other:?}"),
+        }
+    }
+    assert_eq!(dice.len(), 2);
+    assert!(dice.contains(&0), "the monster's dice are blank");
+    assert!(dice.iter().any(|n| *n > 0), "Brannoch's dice are not");
+}
+
+#[tokio::test]
+async fn undone_results_come_with_their_undo_in_the_history() {
+    let server = start_pregen(vec![14, 2]).await;
+    let (mut gm, _) = join(&server, "mock-gm").await;
+    let (mut player, _) = join(&server, "mock-player").await;
+    player
+        .send_intent(
+            "atk-1",
+            intent::Kind::UseAbility(UseAbilityIntent {
+                source_token_id: "token-brannoch".into(),
+                ability_id: "longsword".into(),
+                target_token_ids: vec!["token-goblin".into()],
+                ..Default::default()
+            }),
+        )
+        .await;
+    for _ in 0..2 {
+        gm.recv_event().await;
+    }
+    gm.send_intent("undo", intent::Kind::Undo(UndoIntent { event_seq: 1 }))
+        .await;
+    for _ in 0..3 {
+        gm.recv_event().await;
+    }
+    let (_p, snap) = join(&server, "mock-player").await;
+    let kinds: Vec<(u64, &str)> = snap
+        .history
+        .iter()
+        .map(|e| match e.kind {
+            Some(event::Kind::ResolutionUpdated(_)) => (e.seq, "result"),
+            Some(event::Kind::EventUndone(_)) => (e.seq, "undone"),
+            _ => (e.seq, "other"),
+        })
+        .collect();
+    // Seq 2 is the goblin's token (not chat), 3 the restored token; 4 undoes
+    // the result, 5 the token change (not chat history).
+    assert_eq!(kinds, [(1, "result"), (4, "undone")]);
+}
+
+#[tokio::test]
+async fn resume_replays_exactly_the_missed_events_and_no_snapshot() {
+    let server = start(true).await;
+    let (mut gm, _) = join(&server, "gm").await;
+    let (mut alice, snap) = join(&server, "alice").await;
+    gm.send_intent("c1", chat_kind("a")).await;
+    alice.expect_chat("a").await;
+    // Alice's connection drops here, having applied seq 1.
+    drop(alice);
+    gm.send_intent("c2", chat_kind("b")).await;
+    gm.send_intent("r1", roll_kind(RollVisibility::GmOnly, "secret"))
+        .await;
+    gm.send_intent("m1", move_kind("t-goblin")).await;
+    gm.send_intent("c3", chat_kind("c")).await;
+    for _ in 0..5 {
+        gm.recv_event().await;
+    }
+
+    let mut again = reconnect(&server, "alice", 1, &snap.server_instance).await;
+    // No Snapshot: the first message is an event. The GM_ONLY roll (seq 3)
+    // is withheld as it would be live; the goblin move (4) she may see.
+    let seqs = [
+        again.recv_event().await.seq,
+        again.recv_event().await.seq,
+        again.recv_event().await.seq,
+    ];
+    assert_eq!(seqs, [2, 4, 5]);
+    // Then live, with nothing duplicated.
+    gm.send_intent("c4", chat_kind("d")).await;
+    assert_eq!(again.expect_chat("d").await.seq, 6);
+}
+
+#[tokio::test]
+async fn resume_at_the_current_seq_replays_nothing_and_continues_live() {
+    let server = start(true).await;
+    let (mut gm, snap) = join(&server, "gm").await;
+    gm.send_intent("c1", chat_kind("a")).await;
+    gm.expect_chat("a").await;
+    let mut again = reconnect(&server, "gm", 1, &snap.server_instance).await;
+    gm.send_intent("c2", chat_kind("b")).await;
+    assert_eq!(again.expect_chat("b").await.seq, 2);
+}
+
+#[tokio::test]
+async fn a_resume_that_cannot_be_honoured_gets_a_snapshot() {
+    let server = start(true).await;
+    let (mut gm, snap) = join(&server, "gm").await;
+    gm.send_intent("c1", chat_kind("a")).await;
+    gm.send_intent("c2", chat_kind("b")).await;
+    gm.expect_chat("a").await;
+    gm.expect_chat("b").await;
+    let inst = snap.server_instance.clone();
+    for (last_seq, instance) in [
+        (0, inst.as_str()),         // fresh join
+        (1, "some-older-instance"), // the server restarted
+        (1, ""),                    // no instance sent
+        (3, inst.as_str()),         // ahead of the server
+    ] {
+        let mut c = reconnect(&server, "alice", last_seq, instance).await;
+        match c.recv().await.kind {
+            Some(server_message::Kind::Snapshot(s)) => {
+                assert_eq!(s.seq, 2);
+                assert_eq!(s.server_instance, inst);
+                assert_eq!(s.history.len(), 2);
+            }
+            other => panic!("({last_seq}, {instance:?}) expected a Snapshot, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn events_broadcast_during_a_resume_are_neither_lost_nor_repeated() {
+    const TOTAL: u64 = 200;
+    let server = start(true).await;
+    let (mut gm, snap) = join(&server, "gm").await;
+    gm.send_intent("c0", chat_kind("first")).await;
+    gm.expect_chat("first").await;
+
+    // The GM floods while several clients resume from seq 1 at different
+    // moments of the flood.
+    let flood = tokio::spawn(async move {
+        for n in 1..TOTAL {
+            gm.send_intent(&format!("f{n}"), chat_kind(&format!("f{n}")))
+                .await;
+            if n % 8 == 0 {
+                tokio::task::yield_now().await;
+            }
+        }
+        gm
+    });
+    let mut readers = Vec::new();
+    for i in 0..8_u64 {
+        let addr = server.addr;
+        let inst = snap.server_instance.clone();
+        readers.push(tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(i * 3)).await;
+            let mut c = Client::connect(addr).await;
+            c.send_raw(hello_resume("alice", 1, &inst)).await;
+            let mut seqs = Vec::new();
+            while seqs.last() != Some(&TOTAL) {
+                // A Snapshot here would panic: it is not an event.
+                seqs.push(c.recv_event().await.seq);
+            }
+            seqs
+        }));
+    }
+    let want: Vec<u64> = (2..=TOTAL).collect();
+    for r in readers {
+        assert_eq!(r.await.expect("reader"), want);
+    }
+    drop(flood.await.expect("flood"));
 }

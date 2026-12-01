@@ -131,6 +131,7 @@ async fn connect(addr: SocketAddr, token: &str) -> Ws {
             campaign_id: "camp".into(),
             session_token: token.into(),
             last_seq: 0,
+            server_instance: String::new(),
         })),
     };
     ws.send(Message::Binary(hello.encode_to_vec().into()))
