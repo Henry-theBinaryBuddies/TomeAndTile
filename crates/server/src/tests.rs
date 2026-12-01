@@ -5948,3 +5948,67 @@ mod rate {
         assert_eq!(l.check(later), RateVerdict::Reject);
     }
 }
+
+// ------------------------------------------------------------ log bound (#136)
+
+fn undo_seq(seq: u64) -> Intent {
+    intent_of(intent::Kind::Undo(tt_contracts::v1::UndoIntent {
+        event_seq: seq,
+    }))
+}
+
+#[test]
+fn the_log_and_groups_are_bounded_and_old_undo_groups_are_unknown() {
+    use crate::campaign::MAX_LOG_EVENTS;
+    let mut c = campaign();
+    // seq 1: an undoable move that will fall out of the log.
+    run(&mut c, "gm", mv("t-alice", vec![p(200.0, 105.0)])).unwrap();
+    for n in 0..MAX_LOG_EVENTS {
+        run(&mut c, "gm", chat(&format!("m{n}"))).unwrap();
+    }
+    // The newest move is still undoable.
+    let last_move = run(&mut c, "gm", mv("t-alice", vec![p(300.0, 105.0)])).unwrap()[0].seq;
+
+    assert_eq!(c.log.len(), MAX_LOG_EVENTS, "log is capped");
+    assert_eq!(c.groups.len(), MAX_LOG_EVENTS, "groups follow the log");
+    assert_eq!(c.log.last().unwrap().seq, c.seq);
+    assert_eq!(c.log[0].seq, c.seq - MAX_LOG_EVENTS as u64 + 1);
+    assert!(
+        c.groups.iter().all(|g| g.first_seq >= c.log[0].seq),
+        "no group refers to a dropped event"
+    );
+
+    // Undo of the dropped group: the existing unknown_event.
+    assert_eq!(code(run(&mut c, "gm", undo_seq(1))), "unknown_event");
+    // Undo of a recent group still works (and the undo itself is logged).
+    assert!(!run(&mut c, "gm", undo_seq(last_move)).unwrap().is_empty());
+    assert_eq!(c.log.len(), MAX_LOG_EVENTS);
+    assert_eq!(token_pos(&c, "t-alice").unwrap().x, 200.0);
+}
+
+#[test]
+fn a_resume_older_than_the_bounded_log_gets_a_snapshot_and_history_still_works() {
+    use crate::campaign::MAX_LOG_EVENTS;
+    let mut c = campaign();
+    for n in 0..(MAX_LOG_EVENTS + 50) {
+        run(&mut c, "gm", chat(&format!("m{n}"))).unwrap();
+    }
+    let gm = viewer(&c, "gm");
+    let oldest = c.log[0].seq;
+    // Needs events the log dropped: no resume.
+    assert_eq!(c.replay_since(1, &gm), None);
+    assert_eq!(c.replay_since(oldest - 2, &gm), None);
+    // Needs only what it holds: a resume (the event just before the first
+    // kept one is covered).
+    let ok = c.replay_since(oldest - 1, &gm).unwrap();
+    assert_eq!(ok.len(), MAX_LOG_EVENTS);
+    // History is the newest 200 chat events, oldest first.
+    let h = c.history_for(&gm);
+    assert_eq!(h.len(), crate::view::HISTORY_LIMIT);
+    assert_eq!(h.last().unwrap().seq, c.seq);
+    assert!(h.windows(2).all(|w| w[0].seq < w[1].seq));
+    assert_eq!(
+        c.snapshot_for(&gm).history.len(),
+        crate::view::HISTORY_LIMIT
+    );
+}

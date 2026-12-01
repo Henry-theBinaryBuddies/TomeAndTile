@@ -24,6 +24,10 @@ use tt_rules::dice::{self, Expr};
 use crate::ids::IdSource;
 use crate::rng::RollSource;
 
+/// Most events `Campaign::log` keeps (#136); the oldest are dropped. Undo
+/// groups whose first event is dropped go with them (`unknown_event`), and a
+/// resume older than the log gets a Snapshot.
+pub const MAX_LOG_EVENTS: usize = 5000;
 /// Longest chat text, in characters.
 pub const MAX_CHAT_CHARS: usize = 2000;
 /// Longest dice label, in characters.
@@ -149,7 +153,8 @@ pub struct Campaign {
     pub assets: HashMap<String, AssetRef>,
     /// Sequence number of the last event; 0 before any.
     pub seq: u64,
-    /// Append-only event log, unfiltered (server-side only).
+    /// Event log, unfiltered (server-side only). Append-only, except that the
+    /// oldest events are dropped beyond [`MAX_LOG_EVENTS`].
     pub log: Vec<Event>,
     /// One entry per applied intent, in `seq` order; see [`AppliedGroup`].
     pub groups: Vec<AppliedGroup>,
@@ -354,6 +359,7 @@ impl Campaign {
             before_creatures: Vec::new(),
             undone: false,
         });
+        self.trim_log();
         Ok(ImportOutcome {
             event,
             token_events,
@@ -478,7 +484,22 @@ impl Campaign {
             before_creatures,
             undone: false,
         });
+        self.trim_log();
         Ok(events)
+    }
+
+    /// Keep at most [`MAX_LOG_EVENTS`] events (the newest) and drop the undo
+    /// groups whose first event is no longer in the log, so `groups` stays
+    /// bounded too. Undo of a dropped group answers `unknown_event`.
+    fn trim_log(&mut self) {
+        let excess = self.log.len().saturating_sub(MAX_LOG_EVENTS);
+        if excess == 0 {
+            return;
+        }
+        self.log.drain(..excess);
+        let oldest = self.log.first().map_or(u64::MAX, |e| e.seq);
+        let dropped = self.groups.partition_point(|g| g.first_seq < oldest);
+        self.groups.drain(..dropped);
     }
 
     /// `UseAbilityIntent`: resolve an attack ability with the rules engine.

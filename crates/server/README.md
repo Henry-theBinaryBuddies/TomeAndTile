@@ -74,7 +74,7 @@ There are no accounts yet (ADR 0008). For anything reachable from the internet u
 
 - Reconnect (#126): see "Reconnect and chat history" below.
 - Events are broadcast unfiltered inside the process; each connection filters for its own viewer (using current state, under a brief lock) before encoding. Rejections go only to the sender.
-- The event log is in memory only and never trimmed. Nothing is persisted.
+- The event log is in memory only; nothing is persisted. It keeps the newest `MAX_LOG_EVENTS` = 5000 events (`campaign.rs`, #136): older ones are dropped, together with the undo groups whose first event was dropped, so `undo` of such an event answers `unknown_event`. A resume that needs a dropped event gets a Snapshot, and the chat history (the newest 200 chat-log events) works as before. Recent history is all undo needs.
 - Visibility: only a GM's `GM_ONLY` roll is hidden; every other roll is forced `PUBLIC`.
 - Dice come from `Config.rolls` (an optional boxed `RollSource`); `None` uses the operating system. Tests inject a scripted one.
 
@@ -281,7 +281,7 @@ With `TT_DEV_AUTH=1` anyone who can reach the server can claim to be the GM and 
 | `too_many_targets` | `use_ability`: more than 64 target ids (a rejection; the warning of the same name is for more targets than `max_targets`) |
 | `duplicate_target` | `use_ability`: a target id listed more times than the ability has attack steps (once for any ability with at most one attack step) |
 | `unknown_target` | `use_ability`: a target token that does not exist, is hidden from a player sender, or has no creature |
-| `unknown_event` | `undo`: no event with that `seq` in the log |
+| `unknown_event` | `undo`: no event with that `seq` in the log (the log keeps the newest 5000 events, so an old group is unknown too) |
 | `not_first_event` | `undo`: the event belongs to a group but is not its first |
 | `not_undoable` | `undo`: the group is a chat, roll, set controllers, set level background, encounter intent or undo |
 | `already_undone` | `undo`: the group was already undone |
