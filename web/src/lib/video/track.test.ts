@@ -50,9 +50,9 @@ describe('track action', () => {
 	});
 
 	it('attaches a track that was not there at mount once the participant info is refreshed', () => {
-		// The media module rebuilds the participant list (new objects) on every refresh, and
-		// the tiles pass the participant object as the version. At mount a remote track often
-		// does not exist yet, so the first attach finds nothing; the refresh must try again.
+		// At mount a remote track often does not exist yet, so the first attach finds nothing;
+		// when the track arrives its version changes and the action must try again. (Here the
+		// version is a stand-in object; the tiles pass a text made from the track state.)
 		const found = new Set<string>();
 		const calls: string[] = [];
 		const media = {
@@ -91,12 +91,42 @@ describe('what a tile re-attaches on', () => {
 	});
 	const call = { micEnabled: true, cameraEnabled: false };
 
-	it('re-attaches video when someone else gets a new participant object', () => {
+	it('leaves video alone when someone else gets a new participant object with the same tracks', () => {
 		const { media, calls } = fakeMedia();
 		const p = person();
 		const action = track(element, videoTrackParams(media, p, call));
 		action.update(videoTrackParams(media, { ...p }, call));
-		expect(calls).toEqual(['attach p1 video', 'detach p1 video', 'attach p1 video']);
+		expect(calls).toEqual(['attach p1 video']);
+	});
+
+	it('leaves video and audio alone when someone starts or stops speaking', () => {
+		const { media, calls } = fakeMedia();
+		const quiet = person();
+		const talking = person({ isSpeaking: true });
+		const video = track(element, videoTrackParams(media, quiet, call));
+		video.update(videoTrackParams(media, talking, call));
+		video.update(videoTrackParams(media, quiet, call));
+		const audio = track(element, audioTrackParams(media, quiet));
+		audio.update(audioTrackParams(media, talking));
+		audio.update(audioTrackParams(media, quiet));
+		expect(calls).toEqual(['attach p1 video', 'attach p1 audio']);
+	});
+
+	it('re-attaches video when their camera track is published or arrives', () => {
+		const { media, calls } = fakeMedia();
+		const off = person();
+		const published = person({ cameraEnabled: true, camera: { published: true, subscribed: false } });
+		const arrived = person({ cameraEnabled: true, camera: { published: true, subscribed: true } });
+		const action = track(element, videoTrackParams(media, off, call));
+		action.update(videoTrackParams(media, published, call));
+		action.update(videoTrackParams(media, arrived, call));
+		expect(calls).toEqual([
+			'attach p1 video',
+			'detach p1 video',
+			'attach p1 video',
+			'detach p1 video',
+			'attach p1 video'
+		]);
 	});
 
 	it('leaves video alone when nothing about the participant or the call changed', () => {
@@ -117,11 +147,12 @@ describe('what a tile re-attaches on', () => {
 		expect(calls).toEqual(['attach p1 video', 'detach p1 video', 'attach p1 video']);
 	});
 
-	it('re-attaches audio when a remote participant gets a new participant object', () => {
+	it('re-attaches audio when their mic track arrives', () => {
 		const { media, calls } = fakeMedia();
-		const p = person();
-		const action = track(element, audioTrackParams(media, p));
-		action.update(audioTrackParams(media, { ...p }));
+		const waiting = person({ mic: { published: true, subscribed: false } });
+		const action = track(element, audioTrackParams(media, waiting));
+		action.update(audioTrackParams(media, { ...waiting }));
+		action.update(audioTrackParams(media, person()));
 		expect(calls).toEqual(['attach p1 audio', 'detach p1 audio', 'attach p1 audio']);
 	});
 });

@@ -150,8 +150,12 @@
 		gap: 0.6rem;
 	}
 	.bar button {
-		min-height: 44px;
 		padding: 0 0.8rem;
+	}
+	@media (max-width: 640px) {
+		.bar button {
+			min-height: 44px;
+		}
 	}
 	.note,
 	.status,
@@ -183,8 +187,12 @@
 		color: var(--muted);
 	}
 	.devices select {
-		min-height: 44px;
 		max-width: 100%;
+	}
+	@media (max-width: 640px) {
+		.devices select {
+			min-height: 44px;
+		}
 	}
 	.tiles {
 		list-style: none;
