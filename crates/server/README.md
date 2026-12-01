@@ -18,10 +18,37 @@ The server reads only its environment. To keep settings (and the LiveKit secret)
 | `TT_BIND` | bind address | 127.0.0.1 |
 | `TT_SEED` | path to a `Snapshot` JSON file | embedded `contracts/fixtures/seeds/pregen-table.json`, the pregenerated table (a note is logged to stderr) |
 | `TT_MEMBERS_FILE` | path to the invite members file (see Sign-in); not with `TT_DEV_AUTH` | unset |
-| `TT_DEV_AUTH` | `1` enables dev sign-in; not with `TT_MEMBERS_FILE` | off: every Hello is refused, and a stderr line says so |
+| `TT_DEV_AUTH` | `1` enables dev sign-in; not with `TT_MEMBERS_FILE`. Refused at start-up with an https `TT_PUBLIC_URL` or a non-loopback `TT_BIND` unless `TT_DEV_AUTH_ALLOW_REMOTE=1` (see Start-up guards) | off: every Hello is refused, and a stderr line says so |
+| `TT_DEV_AUTH_ALLOW_REMOTE` | `1` lets `TT_DEV_AUTH=1` start with an https `TT_PUBLIC_URL` or a non-loopback `TT_BIND`, with a loud warning. NOT SECURITY: anyone who can reach the server is the GM | off |
+| `TT_PUBLIC_URL` | `http://` or `https://` base for asset links (see Asset upload); required when `TT_BIND` is not loopback | unset |
+| `TT_ASSET_QUOTA_BYTES` | disk quota for uploads (see Asset upload) | 2 GiB |
 | `TT_LIVEKIT_URL` | LiveKit server URL, `wss://...` or `ws://...` | unset |
 | `TT_LIVEKIT_API_KEY` | LiveKit API key | unset |
 | `TT_LIVEKIT_API_SECRET` | LiveKit API secret | unset |
+
+### Start-up guards (#136)
+
+The server refuses to start (message on stderr, exit code 1) when:
+
+| Settings | Why | Way out |
+|---|---|---|
+| `TT_DEV_AUTH=1` and `TT_PUBLIC_URL` starts with `https://` | a tunnel or proxy may put dev sign-in (anyone is the GM) on the internet | use `TT_MEMBERS_FILE`; or also set `TT_DEV_AUTH_ALLOW_REMOTE=1` (loud warning) |
+| `TT_DEV_AUTH=1` and `TT_BIND` is not loopback | same, on the network | same |
+| `TT_BIND` is not loopback and `TT_PUBLIC_URL` is unset | asset links would be built from the request's `Host` header, which a client chooses | set `TT_PUBLIC_URL`, or bind to loopback |
+
+Loopback means `localhost`, anything in `127.0.0.0/8`, or `::1`. `0.0.0.0`, `::`, LAN addresses and other host names are not loopback. The decision is `startup::check_startup` (a pure function, unit-tested). Resource limits and codes added by #136 are in the table below.
+
+### Limits (#136)
+
+| Limit | Value | Where | Over the limit |
+|---|---|---|---|
+| intents per connection | burst 40, 20 per second (`RATE_BURST`, `RATE_PER_SEC`) | `net.rs`, one bucket per socket, every message after Hello | `rate_limited`; over 200 in 10 s the socket is closed |
+| event log | newest 5000 events (`MAX_LOG_EVENTS`) | `campaign.rs` | oldest dropped; undo of one is `unknown_event`; an old resume gets a Snapshot |
+| creature data per campaign | 16 MiB encoded (`MAX_CREATURE_BYTES_TOTAL`) | `campaign.rs` | import refused: `campaign_full` (HTTP 409) |
+| creatures per campaign | 500 | `campaign.rs` | `too_many_creatures` |
+| concurrent `GET /assets` | 16 (`MAX_ASSET_SENDS`), 3 s wait | `upload.rs` | 503 `busy` |
+| concurrent uploads | 4 | `assets.rs` | 503 `busy` |
+| asset directory size | `TT_ASSET_QUOTA_BYTES`, 2 GiB | `assets.rs` | 507 `quota_exceeded` |
 
 `GET /` returns a one-line banner, `GET /healthz` returns `ok`, `/ws` is the game socket (binary frames; first frame must be `Hello`).
 

@@ -6,6 +6,9 @@
 //! * `TT_MEMBERS_FILE`: path to the invite members file (ADR 0017); enables
 //!   invite-link sign-in. Never combine with `TT_DEV_AUTH`.
 //! * `TT_DEV_AUTH=1`: enable `dev:<user_id>` login. DEV ONLY, NOT SECURITY.
+//!   Refused when `TT_PUBLIC_URL` is https or `TT_BIND` is not loopback,
+//!   unless `TT_DEV_AUTH_ALLOW_REMOTE=1` is also set (#136).
+//!   A `TT_BIND` that is not loopback also needs `TT_PUBLIC_URL`.
 //! * `TT_LIVEKIT_URL`, `TT_LIVEKIT_API_KEY`, `TT_LIVEKIT_API_SECRET`: all
 //!   three enable video and voice, none leaves it off, anything in between
 //!   is a start-up error. Values are never printed.
@@ -22,6 +25,7 @@ use tt_contracts::v1::Snapshot;
 use tt_server::assets::{AssetConfig, DEFAULT_ASSET_QUOTA_BYTES};
 use tt_server::auth::{choose_mode, AuthMode};
 use tt_server::media::MediaConfig;
+use tt_server::startup::{check_startup, StartupSettings};
 use tt_server::{serve, Config};
 
 /// The dev seed, used when `TT_SEED` is unset.
@@ -194,6 +198,29 @@ async fn main() -> ExitCode {
         Some(a) => eprintln!("tt-server: asset upload ON (dir {})", a.dir.display()),
         None => eprintln!("tt-server: asset upload OFF (TT_ASSET_DIR not set)"),
     }
+    let bind = std::env::var("TT_BIND")
+        .ok()
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let settings = StartupSettings {
+        dev_auth: matches!(auth, AuthMode::Dev),
+        dev_auth_allow_remote: std::env::var("TT_DEV_AUTH_ALLOW_REMOTE").is_ok_and(|v| v == "1"),
+        public_url: std::env::var("TT_PUBLIC_URL")
+            .ok()
+            .map(|u| u.trim().to_string()),
+        bind: bind.clone(),
+    };
+    match check_startup(&settings) {
+        Ok(warnings) => {
+            for w in warnings {
+                eprintln!("tt-server: {w}");
+            }
+        }
+        Err(message) => {
+            eprintln!("tt-server: {message}");
+            return ExitCode::FAILURE;
+        }
+    }
     let port = match std::env::var("TT_PORT") {
         Ok(p) => match p.parse::<u16>() {
             Ok(p) => p,
@@ -204,7 +231,6 @@ async fn main() -> ExitCode {
         },
         Err(_) => 8788,
     };
-    let bind = std::env::var("TT_BIND").unwrap_or_else(|_| "127.0.0.1".to_string());
     let listener = match tokio::net::TcpListener::bind((bind.as_str(), port)).await {
         Ok(l) => l,
         Err(e) => {
