@@ -1982,6 +1982,7 @@ async fn wire_replies(addr: SocketAddr, token: &str) -> Vec<(String, String)> {
             campaign_id: String::new(),
             session_token: token.into(),
             last_seq: 0,
+            server_instance: String::new(),
         }),
     )
     .await;

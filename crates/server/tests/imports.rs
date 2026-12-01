@@ -659,6 +659,7 @@ impl Client {
             campaign_id: "camp".into(),
             session_token: token.into(),
             last_seq: 0,
+            server_instance: String::new(),
         }))
         .await;
         match c.recv().await.kind {
