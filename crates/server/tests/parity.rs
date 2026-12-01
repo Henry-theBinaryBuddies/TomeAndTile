@@ -37,6 +37,7 @@ use tt_contracts::v1::{
     UndoIntent, UseAbilityIntent, Vec2, Warning,
 };
 use tt_mock_server::parity::ParityGame;
+use tt_server::auth::AuthMode;
 use tt_server::campaign::Campaign;
 use tt_server::ids::SequentialIds;
 use tt_server::rng::RollSource;
@@ -2037,7 +2038,7 @@ async fn media_requests_and_kindless_intents_get_the_same_refusals_on_the_wire()
         listener,
         tt_server::Config {
             seed: tt_mock_server::fixture_snapshot(),
-            dev_auth: true,
+            auth: AuthMode::Dev,
             media: None,
             assets: None,
             rolls: None,

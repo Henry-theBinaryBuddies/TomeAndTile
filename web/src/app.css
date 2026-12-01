@@ -22,11 +22,6 @@
 	--control: 2.25rem;
 	color-scheme: dark;
 }
-@media (pointer: coarse) {
-	:root {
-		--control: 2.75rem;
-	}
-}
 
 * {
 	box-sizing: border-box;

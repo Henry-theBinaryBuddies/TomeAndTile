@@ -5,6 +5,7 @@
 		audioParticipants,
 		audioTrackParams,
 		getMediaClient,
+		showAudioPrompt,
 		track
 	} from '../video';
 
@@ -24,8 +25,9 @@
 </div>
 
 <!-- Browsers block sound until the person does something. The prompt lives here, not in the
-     Video panel, so it is still there when that panel is collapsed or closed. -->
-{#if $callState.audioPlaybackBlocked}
+     Video panel, so it is still there when that panel is collapsed or closed. It goes away when
+     the call ends: the media module keeps the blocked flag set after that. -->
+{#if showAudioPrompt($callState)}
 	<div class="blocked" role="status">
 		<span>{AUDIO_BLOCKED_TEXT}</span>
 		<button type="button" onclick={() => void media.startAudioPlayback()}>{AUDIO_BLOCKED_BUTTON}</button>
@@ -53,7 +55,11 @@
 		font-size: 0.85rem;
 	}
 	.blocked button {
-		min-height: 44px;
 		padding: 0 0.8rem;
+	}
+	@media (max-width: 640px) {
+		.blocked button {
+			min-height: 44px;
+		}
 	}
 </style>

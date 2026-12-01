@@ -7,7 +7,7 @@ Layout: a pure core (`campaign.rs`, `view.rs`, `auth.rs`, `ids.rs`, `rng.rs`) wi
 ## Run
 
 ```
-TT_DEV_AUTH=1 cargo run -p tt-server
+TT_DEV_AUTH=1 cargo run -p tt-server      # local development; see Sign-in for invite links
 ```
 
 The server reads only its environment. To keep settings (and the LiveKit secret) in a git-ignored `.env` instead, copy `.env.example` to `.env`, fill in what you need, and start with `tools/run-server.ps1` (PowerShell) or `bash tools/run-server.sh`. Both load `.env`, skip comments and empty values, print only the variable names, and pass extra arguments to `cargo run`.
@@ -17,16 +17,58 @@ The server reads only its environment. To keep settings (and the LiveKit secret)
 | `TT_PORT` | listen port | 8788 (the mock uses 8787) |
 | `TT_BIND` | bind address | 127.0.0.1 |
 | `TT_SEED` | path to a `Snapshot` JSON file | embedded `contracts/fixtures/seeds/pregen-table.json`, the pregenerated table (a note is logged to stderr) |
-| `TT_DEV_AUTH` | `1` enables dev sign-in | off: every Hello is refused, and a stderr line says so |
+| `TT_MEMBERS_FILE` | path to the invite members file (see Sign-in); not with `TT_DEV_AUTH` | unset |
+| `TT_DEV_AUTH` | `1` enables dev sign-in; not with `TT_MEMBERS_FILE` | off: every Hello is refused, and a stderr line says so |
 | `TT_LIVEKIT_URL` | LiveKit server URL, `wss://...` or `ws://...` | unset |
 | `TT_LIVEKIT_API_KEY` | LiveKit API key | unset |
 | `TT_LIVEKIT_API_SECRET` | LiveKit API secret | unset |
 
 `GET /` returns a one-line banner, `GET /healthz` returns `ok`, `/ws` is the game socket (binary frames; first frame must be `Hello`).
 
-## DEV AUTH IS NOT SECURITY
+## Sign-in (ADR 0017)
 
-There are no accounts yet (ADR 0008). With `TT_DEV_AUTH=1` a `Hello.session_token` of `dev:<user_id>` signs in as that member of the seeded campaign, with that member's role. Anyone who can reach the socket can claim to be any member, including the GM. Never enable it on a reachable server. Any other token, an unknown member, or a `Hello.campaign_id` that differs from the campaign's (when both are set) closes the socket. A missing or unknown token is never treated as a player.
+Three modes, chosen at start-up:
+
+| Mode | How | Meaning |
+|---|---|---|
+| Invite | `TT_MEMBERS_FILE=<path>` | each member has a secret invite link; the mode for a reachable server |
+| Dev | `TT_DEV_AUTH=1` | `dev:<user_id>` tokens; local development only (below) |
+| Off | neither set | every Hello is refused; stderr says "sign-in is OFF" |
+
+`TT_DEV_AUTH=1` together with `TT_MEMBERS_FILE` is refused at start-up. So is a members file that is not valid JSON of the right shape, names a `user_id` that is not a member of the seeded campaign, has a digest that is not 64 lowercase hex characters, or repeats a `user_id` or a digest. The message names the entry number, never a digest. The server does not start.
+
+### Members file
+
+`TT_MEMBERS_FILE` points to a JSON file kept outside the repository and readable only by the server's user:
+
+```json
+{ "members": [ { "user_id": "gm", "secret_sha256": "<64 lowercase hex characters>" } ] }
+```
+
+Roles and display names stay in the campaign's membership (the seed). The file only links a secret to a `user_id`. A member without an entry cannot sign in.
+
+### How the check works
+
+The secret is the `Hello.session_token` and the `Authorization: Bearer` value for `POST /campaigns/{id}/assets` and `/imports`. The server hashes it with SHA-256 and compares the digest with every stored digest in constant time (no early exit). A match is that member, with the role from the campaign; no match closes the socket (or answers 401), exactly as a bad dev token does. A player or spectator secret on an upload or import is 403. Media tokens are requested over the socket, so they use the same sign-in. Secrets and digests are never logged.
+
+### Minting links
+
+```
+bash tools/mint-invites.sh --out /secure/place/members.json --base-url https://your-site     # POSIX
+tools/mint-invites.ps1 --out C:\secure\members.json --base-url https://your-site              # PowerShell
+```
+
+(or `cargo run -p tt-server --bin mint-invites -- ...`). Options: `--out` (required), `--seed <Snapshot.json>` (the same file as `TT_SEED`; default is the embedded dev seed), `--base-url` (default `http://localhost:5173`), `--force`. It makes 32 random bytes per member (base64url, 43 characters), writes only `{user_id, secret_sha256}` to `--out`, and prints each member's link `<base-url>/#invite=<secret>` with their role and name once. Send each link privately; the secrets cannot be recovered. It refuses to overwrite `--out` unless `--force`. On Unix the file is created with mode 0600; on Windows it gets the folder's default permissions, so write it somewhere private.
+
+Mint from the same seed the server uses, or a member's entry will not match the campaign and the server will refuse to start.
+
+### Revoking and restarts
+
+To revoke or rotate a member, remove or change their line (or re-mint everyone with `--force`) and restart the server. There is no persistence yet, so a restart also returns the campaign to its seed; uploaded assets stay on disk.
+
+## DEV AUTH IS NOT SECURITY (development only)
+
+There are no accounts yet (ADR 0008). For anything reachable from the internet use invite sign-in above ([ADR 0017](../../docs/adr/0017-invite-link-sign-in.md)). With `TT_DEV_AUTH=1` a `Hello.session_token` of `dev:<user_id>` signs in as that member of the seeded campaign, with that member's role. Anyone who can reach the socket can claim to be any member, including the GM. Never enable it on a reachable server. Any other token, an unknown member, or a `Hello.campaign_id` that differs from the campaign's (when both are set) closes the socket. A missing or unknown token is never treated as a player.
 
 ## Behaviour
 
@@ -166,7 +208,7 @@ Every error is JSON `{"code","message"}`:
 
 At start-up the directory is scanned once: each file named `<64 hex>.<png|jpg|webp>` whose bytes pass the pipeline, whose hash equals its name and whose extension matches its format is registered (up to 1000 files; others are skipped with a note on stderr), so uploads stay usable after a restart. Without `TT_PUBLIC_URL` their link is only a guess from the listener address (a wildcard bind such as `0.0.0.0` becomes `127.0.0.1`); uploading the same file again replaces it with the `Host`-based link. Set `TT_PUBLIC_URL` when clients are not on this machine. An intent can only name an `asset_id` this server registered.
 
-NOT SECURITY: with `TT_DEV_AUTH=1` anyone who can reach the server can claim to be the GM and upload. Do not expose upload to the internet until real sign-in exists.
+With `TT_DEV_AUTH=1` anyone who can reach the server can claim to be the GM and upload: NOT SECURITY. On a reachable server use invite sign-in (`TT_MEMBERS_FILE`); the secret is then the Bearer value, and only the GM's works.
 
 ## Creature import (ADR 0015, #103)
 
@@ -204,7 +246,7 @@ The event has `actor_user_id` = the GM, an empty `client_intent_id`, the active 
 | 500 | `importer_error` | the importer returned a creature whose source is not `creature-cauldron` (a bug) |
 | 409 | `too_many_creatures` | 500 creatures exist and this is not a re-import |
 
-NOT SECURITY: with `TT_DEV_AUTH=1` anyone who can reach the server can claim to be the GM and import. Do not expose import to the internet until real sign-in exists.
+With `TT_DEV_AUTH=1` anyone who can reach the server can claim to be the GM and import: NOT SECURITY. On a reachable server use invite sign-in (`TT_MEMBERS_FILE`); the secret is then the Bearer value, and only the GM's works.
 
 ## Rejection codes (`IntentRejected.code`)
 
