@@ -94,6 +94,12 @@ export const DEFAULT_DOCKS: Record<Edge, number> = { top: 112, left: 280, right:
 /** The smallest a dock can be dragged to. */
 export const MIN_DOCK: Record<Edge, number> = { top: 72, bottom: 72, left: 200, right: 200 };
 
+/**
+ * A top or bottom dock that holds more than the initiative bar (a sheet or chat, say) needs room
+ * to be read: 10rem at the default font size, the minimum from #137.
+ */
+export const MIN_DOCK_WITH_CONTENT = 160;
+
 /** Docks may take at most this share of the window across (or down), so the map always keeps the rest. */
 export const MAX_DOCK_SHARE = 0.7;
 
@@ -192,7 +198,11 @@ export function toggleCollapsed(state: LayoutState, id: PanelId): LayoutState {
 	return patchPanel(state, id, { collapsed: !state.panels[id].collapsed });
 }
 
-/** Re-clamp every floating panel after the window changes size. Returns the same object if nothing moved. */
+/**
+ * Re-clamp what the window can change: every floating panel, and every dock size. A dock size can
+ * come from a bigger screen or from a saved layout, so it is kept inside `dockLimits` here, on load
+ * and on resize. Returns the same object if nothing moved.
+ */
 export function clampAll(state: LayoutState, vp: Viewport): LayoutState {
 	let changed = false;
 	const panels = { ...state.panels };
@@ -205,18 +215,47 @@ export function clampAll(state: LayoutState, vp: Viewport): LayoutState {
 			changed = true;
 		}
 	}
-	return changed ? { ...state, panels } : state;
+	const floated = changed ? { ...state, panels } : state;
+	return clampDocks(floated, vp);
+}
+
+/** Keep every dock size inside its limits, one edge after the other. Same object if all fit. */
+export function clampDocks(state: LayoutState, vp: Viewport): LayoutState {
+	let next = state;
+	for (const edge of EDGES) {
+		const size = dockSize(next, edge, vp);
+		if (size !== next.docks[edge]) next = { ...next, docks: { ...next.docks, [edge]: size } };
+	}
+	return next;
 }
 
 const OPPOSITE: Record<Edge, Edge> = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' };
 
+/** The least a dock can be: bigger for a top or bottom dock that holds more than initiative. */
+export function dockMin(state: LayoutState, edge: Edge): number {
+	if (edge === 'left' || edge === 'right') return MIN_DOCK[edge];
+	const holdsMore = panelsAt(state, edge).some(
+		(id) => id !== 'initiative' && !state.panels[id].collapsed
+	);
+	return holdsMore ? Math.max(MIN_DOCK[edge], MIN_DOCK_WITH_CONTENT) : MIN_DOCK[edge];
+}
+
 /** How far an edge's dock can be dragged: from its minimum to what leaves the map its share. */
 export function dockLimits(state: LayoutState, edge: Edge, vp: Viewport): { min: number; max: number } {
 	const across = edge === 'left' || edge === 'right' ? vp.width : vp.height;
+	const cap = Math.floor(across * MAX_DOCK_SHARE);
 	const other = OPPOSITE[edge];
-	const otherSize = panelsAt(state, other).length > 0 ? state.docks[other] : 0;
-	const min = MIN_DOCK[edge];
-	return { min, max: Math.max(min, Math.floor(across * MAX_DOCK_SHARE) - otherSize) };
+	// A dock of only collapsed tabs is not drawn at its size, so it takes none of the room.
+	const otherDrawn = panelsAt(state, other).some((id) => !state.panels[id].collapsed);
+	const otherSize = otherDrawn ? Math.min(state.docks[other], cap) : 0;
+	const min = dockMin(state, edge);
+	return { min, max: Math.max(min, cap - otherSize) };
+}
+
+/** The size a dock is drawn at: the saved size, kept inside its limits. */
+export function dockSize(state: LayoutState, edge: Edge, vp: Viewport): number {
+	const { min, max } = dockLimits(state, edge, vp);
+	return Math.round(clamp(state.docks[edge], min, max));
 }
 
 /** Set one dock's size, kept inside its limits. Returns the same object if nothing changed. */
@@ -229,14 +268,15 @@ export function setDockSize(state: LayoutState, edge: Edge, px: number, vp: View
 
 /** Make a dock bigger (positive) or smaller (negative) by some px, for the keyboard and for dragging. */
 export function nudgeDock(state: LayoutState, edge: Edge, delta: number, vp: Viewport): LayoutState {
-	return setDockSize(state, edge, state.docks[edge] + delta, vp);
+	return setDockSize(state, edge, dockSize(state, edge, vp) + delta, vp);
 }
 
 /**
  * Move the divider between a docked panel and the one after it in the same dock. A positive
  * `delta` (px) makes `id` bigger and the next panel smaller; the pair keeps its combined room,
  * and neither goes below its minimum. `totalPx` is the length of the dock the panels share.
- * Does nothing unless both panels are open, so a collapsed panel keeps its share.
+ * The next panel is the next open one: a collapsed panel between them is skipped and keeps its share.
+ * Does nothing unless there is an open panel on each side of the divider.
  */
 export function resizePanels(
 	state: LayoutState,
@@ -246,8 +286,8 @@ export function resizePanels(
 	totalPx: number
 ): LayoutState {
 	const ids = panelsAt(state, edge);
-	const next = ids[ids.indexOf(id) + 1];
-	if (!next || state.panels[id].collapsed || state.panels[next].collapsed) return state;
+	const next = nextOpenPanel(state, edge, id);
+	if (!next || state.panels[id].collapsed) return state;
 	if (!Number.isFinite(delta) || !(totalPx > 0)) return state;
 	const open = ids.filter((p) => !state.panels[p].collapsed);
 	const totalShare = open.reduce((sum, p) => sum + state.panels[p].share, 0);
@@ -268,6 +308,12 @@ export function resizePanels(
 			[next]: { ...state.panels[next], share: shareB }
 		}
 	};
+}
+
+/** The next open panel after `id` in its dock: the one the divider after `id` resizes. */
+export function nextOpenPanel(state: LayoutState, edge: Edge, id: PanelId): PanelId | undefined {
+	const ids = panelsAt(state, edge);
+	return ids.slice(ids.indexOf(id) + 1).find((p) => !state.panels[p].collapsed);
 }
 
 export function panelsAt(state: LayoutState, edge: Edge): PanelId[] {

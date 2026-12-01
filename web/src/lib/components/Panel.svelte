@@ -87,6 +87,7 @@
 <section
 	class="panel {mode}"
 	class:collapsed
+	id="panel-{id}"
 	style={floatStyle ?? dockStyle}
 	data-panel={id}
 	aria-labelledby="panel-{id}-title"

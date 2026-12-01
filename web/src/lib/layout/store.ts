@@ -6,10 +6,12 @@ import * as model from './model';
 import type { Edge, LayoutState, PanelId, Placement, Viewport } from './model';
 
 // v2: the default arrangement changed and docks and panels have sizes. A layout saved under v1
-// is left alone, so everyone starts from the new default once.
+// is not read, so everyone starts from the new default once. The old v1 entry is removed.
 export const LAYOUT_STORAGE_KEY = 'tt:layout:v2';
+const OLD_LAYOUT_STORAGE_KEY = 'tt:layout:v1';
 
-type Storage = Pick<globalThis.Storage, 'getItem' | 'setItem'>;
+type Storage = Pick<globalThis.Storage, 'getItem' | 'setItem'> &
+	Partial<Pick<globalThis.Storage, 'removeItem'>>;
 
 export interface LayoutStore extends Readable<LayoutState> {
 	setPlacement(id: PanelId, placement: Placement, vp: Viewport): void;
@@ -20,11 +22,21 @@ export interface LayoutStore extends Readable<LayoutState> {
 	setDockSize(edge: Edge, px: number, vp: Viewport): void;
 	nudgeDock(edge: Edge, delta: number, vp: Viewport): void;
 	resizePanels(edge: Edge, id: PanelId, delta: number, totalPx: number): void;
+	/**
+	 * Drag support: apply a divider move of `delta` px, counted from `base` (the layout when the drag
+	 * began), so a pointer that goes past a limit and comes back stays in step with the divider.
+	 */
+	resizePanelsFrom(base: LayoutState, edge: Edge, id: PanelId, delta: number, totalPx: number): void;
 	clamp(vp: Viewport): void;
 	reset(): void;
 }
 
 function load(storage: Storage | undefined): LayoutState {
+	try {
+		storage?.removeItem?.(OLD_LAYOUT_STORAGE_KEY);
+	} catch {
+		// Not being able to tidy the old entry is harmless.
+	}
 	try {
 		const raw = storage?.getItem(LAYOUT_STORAGE_KEY);
 		return raw ? model.parseLayout(JSON.parse(raw)) : model.defaultLayout();
@@ -53,6 +65,8 @@ export function createLayoutStore(storage?: Storage): LayoutStore {
 		nudgeDock: (edge, delta, vp) => update((s) => model.nudgeDock(s, edge, delta, vp)),
 		resizePanels: (edge, id, delta, totalPx) =>
 			update((s) => model.resizePanels(s, edge, id, delta, totalPx)),
+		resizePanelsFrom: (base, edge, id, delta, totalPx) =>
+			set(model.resizePanels(base, edge, id, delta, totalPx)),
 		clamp: (vp) => update((s) => model.clampAll(s, vp)),
 		reset: () => set(model.defaultLayout())
 	};

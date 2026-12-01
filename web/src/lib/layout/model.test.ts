@@ -3,15 +3,20 @@ import {
 	DEFAULT_DOCKS,
 	MAX_DOCK_SHARE,
 	MIN_DOCK,
+	MIN_DOCK_WITH_CONTENT,
 	PANEL_IDS,
 	clampAll,
+	clampDocks,
 	clampRect,
 	defaultLayout,
 	dockPanel,
 	floatPanel,
 	floatingPanels,
 	dockLimits,
+	dockMin,
+	dockSize,
 	moveFloat,
+	nextOpenPanel,
 	nudgeDock,
 	panelsAt,
 	parseLayout,
@@ -324,5 +329,149 @@ describe('saved sizes', () => {
 		expect(s.docks.right).toBe(DEFAULT_DOCKS.right); // below the minimum
 		expect(s.docks.top).toBe(130);
 		expect(s.docks.bottom).toBe(DEFAULT_DOCKS.bottom); // absurdly large
+	});
+});
+
+describe('a saved dock size meeting a smaller window (review of #173)', () => {
+	const small = { width: 1280, height: 720 };
+	const saved = (docks: Partial<LayoutState['docks']>): LayoutState => ({
+		...defaultLayout(),
+		docks: { ...defaultLayout().docks, ...docks }
+	});
+
+	it('brings a left dock saved on a 1920 px screen inside the limits at 1280 px', () => {
+		const state = saved({ left: 1044 });
+		const clamped = clampAll(state, small);
+		const { max } = dockLimits(clamped, 'left', small);
+		expect(clamped.docks.left).toBe(max);
+		expect(clamped.docks.left).toBeLessThan(1044);
+		// The map keeps at least 30% of the width.
+		expect(clamped.docks.left + clamped.docks.right).toBeLessThanOrEqual(
+			Math.floor(small.width * MAX_DOCK_SHARE)
+		);
+	});
+
+	it('does not let a huge top or bottom dock hide the map', () => {
+		const withBottom = dockPanel(saved({ top: 3000, bottom: 3000 }), 'tools', 'bottom');
+		const open = toggleCollapsed(withBottom, 'tools');
+		const clamped = clampAll(open, small);
+		expect(clamped.docks.top + clamped.docks.bottom).toBeLessThanOrEqual(
+			Math.floor(small.height * MAX_DOCK_SHARE)
+		);
+		expect(clamped.docks.top).toBeGreaterThanOrEqual(MIN_DOCK.top);
+	});
+
+	it('clamps on load: parseLayout accepts the size, clampAll then fixes it', () => {
+		const loaded = parseLayout({ panels: {}, docks: { left: 4000, right: 4000 } });
+		expect(loaded.docks.left).toBe(4000);
+		const clamped = clampAll(loaded, small);
+		expect(clamped.docks.left + clamped.docks.right).toBeLessThanOrEqual(
+			Math.floor(small.width * MAX_DOCK_SHARE)
+		);
+	});
+
+	it('reports the size a dock is drawn at, even before it is re-clamped', () => {
+		const state = saved({ left: 1044 });
+		expect(dockSize(state, 'left', small)).toBe(dockLimits(state, 'left', small).max);
+		expect(dockSize(defaultLayout(), 'left', small)).toBe(DEFAULT_DOCKS.left);
+	});
+
+	it('keeps the value inside the limits, so aria-valuenow never passes aria-valuemax', () => {
+		for (const left of [0, 50, 1044, 4000]) {
+			const state = saved({ left });
+			const { min, max } = dockLimits(state, 'left', small);
+			const drawn = dockSize(state, 'left', small);
+			expect(drawn).toBeGreaterThanOrEqual(min);
+			expect(drawn).toBeLessThanOrEqual(max);
+		}
+	});
+
+	it('nudges from the size drawn, not from an out-of-range saved size', () => {
+		const state = saved({ left: 1044 });
+		const { max } = dockLimits(state, 'left', small);
+		expect(nudgeDock(state, 'left', -16, small).docks.left).toBe(max - 16);
+	});
+
+	it('returns the same object when every size already fits', () => {
+		const state = defaultLayout();
+		expect(clampAll(state, small)).toBe(state);
+		expect(clampDocks(state, small)).toBe(state);
+	});
+
+	it('does not mutate its input', () => {
+		const state = saved({ left: 4000 });
+		const snapshot = JSON.stringify(state);
+		clampAll(state, small);
+		expect(JSON.stringify(state)).toBe(snapshot);
+	});
+
+	it('does not count a dock of only collapsed tabs against the other side', () => {
+		// Left holds the sheet and the tools tab. Collapse the sheet too: the left dock is only tabs.
+		const tabs = toggleCollapsed(saved({ left: 600 }), 'sheet');
+		expect(dockLimits(tabs, 'right', small).max).toBe(Math.floor(small.width * MAX_DOCK_SHARE));
+	});
+});
+
+describe('top and bottom docks that hold more than initiative', () => {
+	it('stay small for the initiative bar alone', () => {
+		expect(dockMin(defaultLayout(), 'top')).toBe(MIN_DOCK.top);
+	});
+
+	it('need a readable minimum once a sheet or chat is docked there', () => {
+		const withChat = dockPanel(defaultLayout(), 'chat', 'top');
+		expect(dockMin(withChat, 'top')).toBe(MIN_DOCK_WITH_CONTENT);
+		expect(MIN_DOCK_WITH_CONTENT).toBeGreaterThanOrEqual(160);
+		const withSheet = dockPanel(defaultLayout(), 'sheet', 'bottom');
+		expect(dockMin(withSheet, 'bottom')).toBe(MIN_DOCK_WITH_CONTENT);
+	});
+
+	it('do not need it for a collapsed panel, only a tab', () => {
+		// The tools panel starts collapsed.
+		const collapsed = dockPanel(defaultLayout(), 'tools', 'bottom');
+		expect(collapsed.panels.tools.collapsed).toBe(true);
+		expect(dockMin(collapsed, 'bottom')).toBe(MIN_DOCK.bottom);
+	});
+
+	it('is not applied to side docks', () => {
+		expect(dockMin(defaultLayout(), 'left')).toBe(MIN_DOCK.left);
+	});
+
+	it('is the lowest a drag or key press can reach, and a small saved size is raised to it', () => {
+		const big = { width: 1280, height: 720 };
+		const withChat = dockPanel(defaultLayout(), 'chat', 'top');
+		expect(setDockSize(withChat, 'top', 20, big).docks.top).toBe(MIN_DOCK_WITH_CONTENT);
+		// The default top size (112) is below it, so it is drawn at the minimum.
+		expect(dockSize(withChat, 'top', big)).toBe(MIN_DOCK_WITH_CONTENT);
+		expect(clampAll(withChat, big).docks.top).toBe(MIN_DOCK_WITH_CONTENT);
+	});
+});
+
+describe('dividers across a collapsed panel', () => {
+	// The right dock holds video (1) and chat (2). Dock tools there as well, between them.
+	const three = (): LayoutState => {
+		const s = dockPanel(defaultLayout(), 'tools', 'right');
+		return { ...s, order: ['initiative', 'sheet', 'video', 'tools', 'chat'] };
+	};
+
+	it('finds the next open panel, skipping collapsed ones', () => {
+		const s = three(); // tools is collapsed by default
+		expect(nextOpenPanel(s, 'right', 'video')).toBe('chat');
+		expect(nextOpenPanel(s, 'right', 'chat')).toBeUndefined();
+		const open = toggleCollapsed(s, 'tools');
+		expect(nextOpenPanel(open, 'right', 'video')).toBe('tools');
+	});
+
+	it('resizes the two open panels on either side and leaves the collapsed one alone', () => {
+		const s = three();
+		const t = resizePanels(s, 'right', 'video', 40, 600);
+		expect(t.panels.video.share).toBeGreaterThan(s.panels.video.share);
+		expect(t.panels.chat.share).toBeLessThan(s.panels.chat.share);
+		expect(t.panels.tools.share).toBe(s.panels.tools.share);
+		expect(t.panels.tools.collapsed).toBe(true);
+	});
+
+	it('does nothing when no open panel follows', () => {
+		const s = three();
+		expect(resizePanels(s, 'right', 'chat', 40, 600)).toBe(s);
 	});
 });

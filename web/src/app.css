@@ -122,9 +122,11 @@ body {
 }
 .dock-wrap-top {
 	grid-area: top;
+	max-height: 70vh;
 }
 .dock-wrap-bottom {
 	grid-area: bottom;
+	max-height: 70vh;
 }
 .dock-wrap-left {
 	grid-area: left;

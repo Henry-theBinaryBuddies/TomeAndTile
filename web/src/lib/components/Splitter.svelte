@@ -1,7 +1,10 @@
 <script lang="ts">
 	// A divider you can drag with the mouse, a pen or a finger, or move with the arrow keys.
-	// It knows nothing about docks: it reports how far it moved in px (positive is right or down)
-	// and its parent decides what that means. It is a focusable separator, so it works without a mouse.
+	// It knows nothing about docks. A drag reports `ondrag(total)`: how far the pointer is from where
+	// the drag began, in px (positive is right or down). Reporting the total, not each step, means a
+	// divider held at a limit does not lose the pointer: going back past the limit starts moving it
+	// again only when the pointer is back where the divider is. The arrow keys report `onnudge(delta)`.
+	// It is a focusable separator, so it works without a mouse.
 	let {
 		orientation,
 		label,
@@ -9,7 +12,10 @@
 		min,
 		max,
 		valueText,
-		onmove
+		controls,
+		onstart,
+		ondrag,
+		onnudge
 	}: {
 		/** `vertical` is a vertical line (it moves left and right); `horizontal` moves up and down. */
 		orientation: 'vertical' | 'horizontal';
@@ -18,27 +24,30 @@
 		min?: number;
 		max?: number;
 		valueText?: string;
-		onmove: (delta: number) => void;
+		/** The ids of the elements this divider resizes (aria-controls). */
+		controls?: string;
+		/** A drag is about to begin: take note of what it will change. */
+		onstart?: () => void;
+		ondrag: (total: number) => void;
+		onnudge: (delta: number) => void;
 	} = $props();
 
-	let last: number | null = null;
+	let origin: number | null = null;
 	const at = (e: PointerEvent) => (orientation === 'vertical' ? e.clientX : e.clientY);
 
 	function down(e: PointerEvent) {
 		if (e.pointerType === 'mouse' && e.button !== 0) return;
 		e.preventDefault();
 		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-		last = at(e);
+		origin = at(e);
+		onstart?.();
 	}
 	function move(e: PointerEvent) {
-		if (last === null) return;
-		const now = at(e);
-		if (now === last) return;
-		onmove(now - last);
-		last = now;
+		if (origin === null) return;
+		ondrag(at(e) - origin);
 	}
 	function up() {
-		last = null;
+		origin = null;
 	}
 
 	// 16 px a press, or 64 px with Shift. Left and Up are negative, Right and Down positive.
@@ -47,7 +56,7 @@
 		const forward = orientation === 'vertical' ? 'ArrowRight' : 'ArrowDown';
 		if (e.key !== back && e.key !== forward) return;
 		e.preventDefault();
-		onmove((e.key === back ? -1 : 1) * (e.shiftKey ? 64 : 16));
+		onnudge((e.key === back ? -1 : 1) * (e.shiftKey ? 64 : 16));
 	}
 </script>
 
@@ -62,6 +71,7 @@
 	aria-valuemin={min}
 	aria-valuemax={max}
 	aria-valuetext={valueText}
+	aria-controls={controls}
 	title="Drag, or use the arrow keys. Hold Shift to move faster."
 	onpointerdown={down}
 	onpointermove={move}
