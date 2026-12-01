@@ -194,18 +194,20 @@ A GM uploads a map image over HTTP, then sends `set_level_background` with the r
 |---|---|---|
 | `TT_ASSET_DIR` | directory for uploaded files (created if missing; start-up fails if it cannot be created or is not a directory) | unset: uploads OFF |
 | `TT_PUBLIC_URL` | `http://` or `https://` base for the `url` in the returned `AssetRef`, trailing `/` trimmed; anything else is a start-up error | unset: the request's `Host` header |
+| `TT_ASSET_QUOTA_BYTES` | most bytes the files in `TT_ASSET_DIR` may add up to, counted at start-up and on every new upload (#136); must be a whole number | 2147483648 (2 GiB) |
 
 Routes (both answer any origin with `Access-Control-Allow-Origin: *`, `OPTIONS` with 204, other methods with JSON 405 `method_not_allowed`):
 
 - `POST /campaigns/{campaign_id}/assets`, body = the raw file, `Authorization: Bearer <token>` (the same token as `Hello`, checked by `auth::authenticate` before the body is read). GM only. 200 with a protobuf `AssetRef` (`Content-Type: application/x-protobuf`). The same file twice returns the same `AssetRef`; the file is stored once as `<sha256>.<png|jpg|webp>`, written to a temp file and renamed.
-- `GET /assets/<64 hex>.<png|jpg|webp>`: no auth, `Cache-Control: public, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`.
+- `GET /assets/<64 hex>.<png|jpg|webp>`: no auth, `Cache-Control: public, max-age=31536000, immutable`. Every `/assets` response, errors included, also carries `Content-Security-Policy: sandbox; default-src 'none'`, `Content-Disposition: inline` and `X-Content-Type-Options: nosniff` (#136), and the type is fixed by the extension. The whole file is read into memory (no streaming), so at most 16 (`MAX_ASSET_SENDS`) are read and sent at once; the slot is held until the last byte is written, and a request waits up to 3 s (`ASSET_SEND_WAIT`) for one, then gets 503 `busy`.
 
 Every error is JSON `{"code","message"}`:
 
 | Status | Code | When |
 |---|---|---|
 | 503 | `uploads_off` | `TT_ASSET_DIR` not set |
-| 503 | `busy` | four uploads already in progress |
+| 503 | `busy` | four uploads already in progress; or, for `GET /assets`, 16 files already being sent and none freed within 3 s (#136) |
+| 507 | `quota_exceeded` | the upload would take the asset directory over `TT_ASSET_QUOTA_BYTES` (#136); a file that is already stored is still answered |
 | 401 | `unauthorized` | no or malformed `Authorization`, dev auth off, bad token, unknown member |
 | 403 | `not_permitted` | signed in but not the GM |
 | 404 | `unknown_campaign` | the path campaign is not this server's campaign |

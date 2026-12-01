@@ -24,7 +24,9 @@ use tt_contracts::v1::{
     ServerMessage, Snapshot,
 };
 
-use crate::assets::{scan_dir, AssetConfig, DiskStore, UploadGate, MAX_CONCURRENT_UPLOADS};
+use crate::assets::{
+    scan_dir, AssetConfig, DiskStore, UploadGate, MAX_ASSET_SENDS, MAX_CONCURRENT_UPLOADS,
+};
 use crate::auth::{authenticate, AuthMode};
 use crate::campaign::{Campaign, Rejection};
 use crate::ids::Uuid7Ids;
@@ -216,10 +218,18 @@ async fn start_assets(
     provisional: &mut HashSet<String>,
     local_addr: Option<SocketAddr>,
 ) -> AssetState {
-    let dir = cfg.dir.clone();
-    let found = tokio::task::spawn_blocking(move || scan_dir(&dir))
-        .await
-        .unwrap_or_default();
+    let (dir, quota) = (cfg.dir.clone(), cfg.quota_bytes);
+    let (found, store) = tokio::task::spawn_blocking(move || {
+        let found = scan_dir(&dir);
+        (found, DiskStore::with_quota(dir, quota))
+    })
+    .await
+    .unwrap_or_else(|_| {
+        (
+            Vec::new(),
+            DiskStore::with_quota(cfg.dir.clone(), cfg.quota_bytes),
+        )
+    });
     let base = match &cfg.public_url {
         Some(url) => url.clone(),
         None => upload::listener_base(local_addr),
@@ -232,9 +242,10 @@ async fn start_assets(
         campaign.register_asset(asset);
     }
     AssetState {
-        store: Arc::new(DiskStore::new(cfg.dir)),
+        store: Arc::new(store),
         public_url: cfg.public_url,
         gate: UploadGate::new(MAX_CONCURRENT_UPLOADS),
+        sends: UploadGate::new(MAX_ASSET_SENDS),
     }
 }
 

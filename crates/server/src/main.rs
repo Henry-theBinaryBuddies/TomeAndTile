@@ -13,11 +13,13 @@
 //!   unset turns asset upload OFF (ADR 0014)
 //! * `TT_PUBLIC_URL`: optional `http://` or `https://` base for asset links;
 //!   without it links use the request's Host header
+//! * `TT_ASSET_QUOTA_BYTES`: most bytes the asset directory may hold (default
+//!   2 GiB); a bigger upload is refused with 507 `quota_exceeded`
 
 use std::process::ExitCode;
 
 use tt_contracts::v1::Snapshot;
-use tt_server::assets::AssetConfig;
+use tt_server::assets::{AssetConfig, DEFAULT_ASSET_QUOTA_BYTES};
 use tt_server::auth::{choose_mode, AuthMode};
 use tt_server::media::MediaConfig;
 use tt_server::{serve, Config};
@@ -126,7 +128,21 @@ fn load_assets() -> Result<Option<AssetConfig>, String> {
     if !dir.is_dir() {
         return Err(format!("TT_ASSET_DIR {} is not a directory", dir.display()));
     }
-    Ok(Some(AssetConfig { dir, public_url }))
+    let quota_bytes = match std::env::var("TT_ASSET_QUOTA_BYTES") {
+        Ok(v) if v.is_empty() => DEFAULT_ASSET_QUOTA_BYTES,
+        Ok(v) => v.trim().parse::<u64>().map_err(|_| {
+            format!("TT_ASSET_QUOTA_BYTES must be a whole number of bytes, got {v:?}")
+        })?,
+        Err(std::env::VarError::NotPresent) => DEFAULT_ASSET_QUOTA_BYTES,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err("TT_ASSET_QUOTA_BYTES is not valid text".to_string())
+        }
+    };
+    Ok(Some(AssetConfig {
+        dir,
+        public_url,
+        quota_bytes,
+    }))
 }
 
 #[tokio::main]
