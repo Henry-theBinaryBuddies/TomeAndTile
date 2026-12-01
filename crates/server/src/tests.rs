@@ -6012,3 +6012,79 @@ fn a_resume_older_than_the_bounded_log_gets_a_snapshot_and_history_still_works()
         crate::view::HISTORY_LIMIT
     );
 }
+
+// ------------------------------------------------- cost of an intent (#136)
+
+fn copies() -> usize {
+    crate::campaign::BEFORE_STATE_COPIES.with(|n| n.get())
+}
+
+#[test]
+fn intents_that_never_touch_tokens_or_creatures_do_not_copy_them() {
+    let mut c = campaign();
+    for i in 0..500 {
+        c.creatures.push(creature(&format!("extra-{i}"), ""));
+    }
+    let gm = "gm";
+    let before = copies();
+    run(&mut c, gm, chat("hello")).unwrap();
+    run(
+        &mut c,
+        gm,
+        roll("1d20", RollMode::Normal, RollVisibility::Public, "x"),
+    )
+    .unwrap();
+    // A rejected chat copies nothing either.
+    assert_eq!(code(run(&mut c, gm, chat("  "))), "empty_chat");
+    assert_eq!(copies(), before, "chat, roll and rejected chat: no copy");
+    // They still record a group with no changed ids.
+    let g = c.groups.last().unwrap();
+    assert!(g.changed_token_ids.is_empty() && g.changed_creature_ids.is_empty());
+
+    // An intent that can change tokens still copies, and undo still works.
+    run(&mut c, gm, mv("t-alice", vec![p(200.0, 105.0)])).unwrap();
+    assert_eq!(copies(), before + 1, "a move copies once");
+    let first = c.groups.last().unwrap().first_seq;
+    run(&mut c, gm, undo_seq(first)).unwrap();
+    assert_eq!(token_pos(&c, "t-alice"), Some(p(105.0, 105.0)));
+}
+
+#[test]
+fn creatures_over_the_byte_budget_are_refused_with_campaign_full() {
+    use crate::campaign::MAX_CREATURE_BYTES_TOTAL;
+    use prost::Message as _;
+    use tt_contracts::v1::Provenance;
+    let sheet = |ext: &str, pad: usize| Creature {
+        name: "Big".into(),
+        summary: "x".repeat(pad),
+        hp_current: 1,
+        hp_max: 1,
+        provenance: Some(Provenance {
+            source: "adventurers-anvil".into(),
+            external_id: ext.into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut c = campaign();
+    let mut ids = SequentialIds::new();
+    let used: usize = c.creatures.iter().map(|x| x.encoded_len()).sum();
+    // Fill to just under the budget with one stored sheet.
+    let filler = MAX_CREATURE_BYTES_TOTAL - used - 1000;
+    c.import_creature("gm", sheet("fill", filler), Vec::new(), 1, &mut ids)
+        .unwrap();
+    // A new one that does not fit is refused and changes nothing.
+    let (seq, n, log) = (c.seq, c.creatures.len(), c.log.len());
+    let r = c.import_creature("gm", sheet("two", 5000), Vec::new(), 2, &mut ids);
+    assert_eq!(r.unwrap_err().code, "campaign_full");
+    assert_eq!((c.seq, c.creatures.len(), c.log.len()), (seq, n, log));
+    // A small one still fits.
+    c.import_creature("gm", sheet("three", 100), Vec::new(), 3, &mut ids)
+        .unwrap();
+    // Replacing the big sheet with a smaller one frees room (only the other
+    // creatures count against the new size).
+    c.import_creature("gm", sheet("fill", 10), Vec::new(), 4, &mut ids)
+        .unwrap();
+    c.import_creature("gm", sheet("two", 5000), Vec::new(), 5, &mut ids)
+        .unwrap();
+}

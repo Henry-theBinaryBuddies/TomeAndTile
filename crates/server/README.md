@@ -73,6 +73,7 @@ There are no accounts yet (ADR 0008). For anything reachable from the internet u
 ## Behaviour
 
 - Reconnect (#126): see "Reconnect and chat history" below.
+- An intent copies the tokens and creatures (for undo and change detection) only when it could change them. Chat, dice rolls and `set_level_background` never do, so they skip the copy (#136); every other intent keeps it.
 - Events are broadcast unfiltered inside the process; each connection filters for its own viewer (using current state, under a brief lock) before encoding. Rejections go only to the sender.
 - The event log is in memory only; nothing is persisted. It keeps the newest `MAX_LOG_EVENTS` = 5000 events (`campaign.rs`, #136): older ones are dropped, together with the undo groups whose first event was dropped, so `undo` of such an event answers `unknown_event`. A resume that needs a dropped event gets a Snapshot, and the chat history (the newest 200 chat-log events) works as before. Recent history is all undo needs.
 - Visibility: only a GM's `GM_ONLY` roll is hidden; every other roll is forced `PUBLIC`.
@@ -254,6 +255,7 @@ The event has `actor_user_id` = the GM, an empty `client_intent_id`, the active 
 | 400 | `bad_cauldron_file` | any other importer refusal: bad UTF-8 or JSON, a missing or wrongly typed field, over a nesting, list or string limit, a value out of range, a bad name (message = the importer's text, at most 300 characters) |
 | 500 | `importer_error` | the importer returned a creature whose source is not `creature-cauldron` (a bug) |
 | 409 | `too_many_creatures` | 500 creatures exist and this is not a re-import |
+| 409 | `campaign_full` | the campaign's creatures would take more than 16 MiB in all (`MAX_CREATURE_BYTES_TOTAL`, encoded protobuf length; a re-import counts only its new size) (#136) |
 
 With `TT_DEV_AUTH=1` anyone who can reach the server can claim to be the GM and import: NOT SECURITY. On a reachable server use invite sign-in (`TT_MEMBERS_FILE`); the secret is then the Bearer value, and only the GM's works.
 
@@ -286,6 +288,7 @@ With `TT_DEV_AUTH=1` anyone who can reach the server can claim to be the GM and 
 | `not_undoable` | `undo`: the group is a chat, roll, set controllers, set level background, encounter intent or undo |
 | `already_undone` | `undo`: the group was already undone |
 | `undo_blocked` | `undo`: a later group not undone changed one of the same tokens or creatures; the message names its first `seq` |
+| `campaign_full` | creature import: the creatures would total over 16 MiB (`MAX_CREATURE_BYTES_TOTAL`); HTTP 409 (#136) |
 | `empty_path` | move with no waypoints |
 | `path_too_long` | more than 256 waypoints |
 | `bad_coordinate` | NaN, infinite, or beyond 1,000,000 units (also `create_token` with no position) |

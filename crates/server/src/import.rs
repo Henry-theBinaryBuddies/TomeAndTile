@@ -258,7 +258,7 @@ async fn import_creature(
         Err(r) => {
             let status = match r.code {
                 "bad_creature" => StatusCode::BAD_REQUEST,
-                "too_many_creatures" => StatusCode::CONFLICT,
+                "too_many_creatures" | "campaign_full" => StatusCode::CONFLICT,
                 "not_permitted" => StatusCode::FORBIDDEN,
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
             };
