@@ -258,6 +258,42 @@ impl Campaign {
         self.assets.entry(asset.asset_id.clone()).or_insert(asset);
     }
 
+    /// Give the seed's image references their stored file. A seed names a
+    /// level background, token image or creature portrait by `asset_id`
+    /// alone (with an empty `url`), because the address depends on where the
+    /// server runs; once the asset directory has been read, each such
+    /// reference becomes the registered record (url, size, media type).
+    /// References that already carry a `url` are left as they are. Returns
+    /// the ids still without a stored file, for a start-up note.
+    pub fn resolve_seed_assets(&mut self) -> Vec<String> {
+        let assets = &self.assets;
+        let mut missing = Vec::new();
+        let mut fill = |slot: &mut Option<AssetRef>| {
+            let Some(r) = slot.as_mut() else { return };
+            if !r.url.is_empty() || r.asset_id.is_empty() {
+                return;
+            }
+            match assets.get(&r.asset_id) {
+                Some(stored) => *r = stored.clone(),
+                None => {
+                    if !missing.contains(&r.asset_id) {
+                        missing.push(r.asset_id.clone());
+                    }
+                }
+            }
+        };
+        for level in self.scenes.iter_mut().flat_map(|s| s.levels.iter_mut()) {
+            fill(&mut level.background);
+        }
+        for token in &mut self.tokens {
+            fill(&mut token.image);
+        }
+        for creature in &mut self.creatures {
+            fill(&mut creature.portrait);
+        }
+        missing
+    }
+
     /// Add or replace a creature sheet that came from an import (ADR 0015),
     /// as the GM `actor_user_id`. Not an intent: the HTTP layer calls it
     /// after parsing the file. Order of refusals: `not_permitted`,

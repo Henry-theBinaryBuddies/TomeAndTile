@@ -66,3 +66,5 @@ Decided by the project owner on 2026-11-28 (#155).
 - **Server:** #156 implements this in `crates/server/` (`auth.rs`, startup config) with `tools/mint-invites`. One small change in `web/`, for @Danny-Defeato: read the fragment and keep it in `sessionStorage`.
 - **Deployment:** #157 uses `TT_MEMBERS_FILE` and never `TT_DEV_AUTH`, and keeps the members file with the other server secrets (root-only, backed up, never in git).
 - **Code comments:** the "dev auth is not security" warnings stay, now pointing to this ADR as the deployed alternative.
+
+Note (2026-12-01, #188): a refused sign-in closes the socket with WebSocket close code 4401 and the reason `unauthorized`, so the web app can stop retrying and say the link is not valid.

@@ -76,7 +76,7 @@ Roles and display names stay in the campaign's membership (the seed). The file o
 
 ### How the check works
 
-The secret is the `Hello.session_token` and the `Authorization: Bearer` value for `POST /campaigns/{id}/assets` and `/imports`. The server hashes it with SHA-256 and compares the digest with every stored digest in constant time (no early exit). A match is that member, with the role from the campaign; no match closes the socket (or answers 401), exactly as a bad dev token does. A player or spectator secret on an upload or import is 403. Media tokens are requested over the socket, so they use the same sign-in. Secrets and digests are never logged.
+The secret is the `Hello.session_token` and the `Authorization: Bearer` value for `POST /campaigns/{id}/assets` and `/imports`. The server hashes it with SHA-256 and compares the digest with every stored digest in constant time (no early exit). A match is that member, with the role from the campaign; no match closes the socket (or answers 401), exactly as a bad dev token does. The socket close carries WebSocket close code 4401 with the reason `unauthorized` and nothing else, so the web app can tell a refused sign-in from a lost connection; a malformed or missing Hello, or a timeout, is a plain close. A player or spectator secret on an upload or import is 403. Media tokens are requested over the socket, so they use the same sign-in. Secrets and digests are never logged.
 
 ### Minting links
 
@@ -95,7 +95,7 @@ To revoke or rotate a member, remove or change their line (or re-mint everyone w
 
 ## DEV AUTH IS NOT SECURITY (development only)
 
-There are no accounts yet (ADR 0008). For anything reachable from the internet use invite sign-in above ([ADR 0017](../../docs/adr/0017-invite-link-sign-in.md)). With `TT_DEV_AUTH=1` a `Hello.session_token` of `dev:<user_id>` signs in as that member of the seeded campaign, with that member's role. Anyone who can reach the socket can claim to be any member, including the GM. Never enable it on a reachable server. Any other token, an unknown member, or a `Hello.campaign_id` that differs from the campaign's (when both are set) closes the socket. A missing or unknown token is never treated as a player.
+There are no accounts yet (ADR 0008). For anything reachable from the internet use invite sign-in above ([ADR 0017](../../docs/adr/0017-invite-link-sign-in.md)). With `TT_DEV_AUTH=1` a `Hello.session_token` of `dev:<user_id>` signs in as that member of the seeded campaign, with that member's role. Anyone who can reach the socket can claim to be any member, including the GM. Never enable it on a reachable server. Any other token, an unknown member, or a `Hello.campaign_id` that differs from the campaign's (when both are set) closes the socket with code 4401, reason `unauthorized`. A missing or unknown token is never treated as a player.
 
 ## Behaviour
 
@@ -246,6 +246,8 @@ Every error is JSON `{"code","message"}`:
 | 404 | `unknown_asset` | `GET` of anything that is not a stored `<id>.<ext>` |
 
 At start-up the directory is scanned once: each file named `<64 hex>.<png|jpg|webp>` whose bytes pass the pipeline, whose hash equals its name and whose extension matches its format is registered (up to 1000 files; others are skipped with a note on stderr), so uploads stay usable after a restart. Without `TT_PUBLIC_URL` their link is only a guess from the listener address (a wildcard bind such as `0.0.0.0` becomes `127.0.0.1`); uploading the same file again replaces it with the `Host`-based link. Set `TT_PUBLIC_URL` when clients are not on this machine. An intent can only name an `asset_id` this server registered.
+
+A seed can show images too: give a level `background`, a token `image` or a creature `portrait` just its `asset_id` (leave `url` empty) and put the file, named `<asset_id>.<ext>`, in `TT_ASSET_DIR`. After the scan each such reference gets the stored file's record (url, size, media type). A reference that already has a `url` is kept, and one whose file is missing is logged at start-up and left without a link.
 
 With `TT_DEV_AUTH=1` anyone who can reach the server can claim to be the GM and upload: NOT SECURITY. On a reachable server use invite sign-in (`TT_MEMBERS_FILE`); the secret is then the Bearer value, and only the GM's works.
 

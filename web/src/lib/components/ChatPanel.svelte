@@ -22,7 +22,7 @@
 
 	const client = getGameClient();
 	const animateDice = getAnimateDiceSetting();
-	const { state: panelState, connection, lastRejection } = client;
+	const { state: panelState, connection, lastRejection, signInRefused } = client;
 
 	const isGm = $derived($panelState.role === Role.GM);
 	let rollerOpen = $state(!get(isPhone));
@@ -34,7 +34,9 @@
 		$connection === 'connecting'
 			? 'Connecting…'
 			: $connection === 'closed'
-				? 'Disconnected. Trying again…'
+				? $signInRefused
+					? 'Not signed in.'
+					: 'Disconnected. Trying again…'
 				: !$panelState.joined
 					? 'Joining…'
 					: ''
