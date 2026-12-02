@@ -18,7 +18,7 @@ Status: Milestone 0 (skeleton). Nothing is playable yet.
 
 ## Play test on Windows: double-click play.bat
 
-After the one-time installs in [docs/SETUP-WINDOWS.md](docs/SETUP-WINDOWS.md), double-click `play.bat` in the repository folder. It checks the tools, builds what is out of date, starts the server and the web app in two windows, and opens the GM page and the player page. Close the two windows to stop. Options (from PowerShell): `-NoBrowser`, `-SkipChecks`, `-Seed <path>`, and `-WebPort <n>` if another app already uses port 5173.
+After the one-time installs in [docs/SETUP-WINDOWS.md](docs/SETUP-WINDOWS.md), double-click `play.bat` in the repository folder. It checks the tools, builds what is out of date, starts the server and the web app in two windows, and opens the GM page and the player page. Close the two windows to stop. Options (from PowerShell): `-NoBrowser`, `-SkipChecks`, `-Seed <path>`, `-Demo` (the demo campaign with its map and portraits), and `-WebPort <n>` if another app already uses port 5173.
 
 ## Layout
 
