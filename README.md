@@ -10,6 +10,7 @@ Status: Milestone 0 (skeleton). Nothing is playable yet.
 |---|---|
 | Understand what a VTT is | [docs/ONBOARDING.md](docs/ONBOARDING.md) |
 | Set up your Windows machine | [docs/SETUP-WINDOWS.md](docs/SETUP-WINDOWS.md) |
+| Deploy to the home server | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) |
 | Understand the design | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | See why a decision was made | [docs/adr/](docs/adr/) |
 | Know what you may edit | [CLAUDE.md](CLAUDE.md) and the `CLAUDE.md` in your directory |
