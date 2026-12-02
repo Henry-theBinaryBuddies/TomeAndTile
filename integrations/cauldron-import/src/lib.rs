@@ -1865,7 +1865,7 @@ mod tests {
                 "name": "Blast",
                 "kind": "save",
                 "save": { "ability": "dex", "dc": 12 },
-                "area": { "shape": "cone", "size": -10, "width": f64::NAN },
+                "area": { "shape": "cone", "size": -10, "width": 1e39 },
                 "on_fail": [],
                 "on_success": "none"
             }
