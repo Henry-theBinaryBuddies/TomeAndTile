@@ -17,7 +17,7 @@
     {
       "sceneId": "scene-demo",
       "campaignId": "campaign-demo",
-      "name": "Demo encounter (map pending, see seed README)",
+      "name": "The Hollowvale Hexer's ruined chapel",
       "grid": {
         "kind": "GRID_KIND_SQUARE",
         "cellSize": 70,
@@ -27,7 +27,13 @@
       "levels": [
         {
           "levelId": "level-ground",
-          "name": "Ground level"
+          "name": "Ground level",
+          "background": {
+            "assetId": "c359f97c41e0a84599f56e1990d8c934108fd4ff0d98ac9dc64e7ab9c2e5147e",
+            "mediaType": "image/png",
+            "width": 1680,
+            "height": 1260
+          }
         }
       ]
     }
@@ -39,6 +45,12 @@
       "levelId": "level-ground",
       "creatureId": "creature-aldric",
       "name": "Aldric Thorne",
+      "image": {
+        "assetId": "b00630a87e7f7b167882ec3d2f81af27f3bd761ba4929e13b011884b4f65c699",
+        "mediaType": "image/png",
+        "width": 512,
+        "height": 512
+      },
       "position": { "x": 105, "y": 175 },
       "size": "CREATURE_SIZE_MEDIUM",
       "healthState": "HEALTH_STATE_HEALTHY",
@@ -52,6 +64,12 @@
       "levelId": "level-ground",
       "creatureId": "creature-borin",
       "name": "Borin Stonehelm",
+      "image": {
+        "assetId": "1415f4467604c380e2777886af9ccec386d988093ff32bd0c9d948f2d8ae6403",
+        "mediaType": "image/png",
+        "width": 512,
+        "height": 512
+      },
       "position": { "x": 175, "y": 175 },
       "size": "CREATURE_SIZE_MEDIUM",
       "healthState": "HEALTH_STATE_HEALTHY",
@@ -65,6 +83,12 @@
       "levelId": "level-ground",
       "creatureId": "creature-bronna",
       "name": "Bronna Ironhearth",
+      "image": {
+        "assetId": "df4ebdd3d3b8aa491d077a5a9624fc3a6295be331e91482dc3f06ae694c7a7c9",
+        "mediaType": "image/png",
+        "width": 512,
+        "height": 512
+      },
       "position": { "x": 105, "y": 245 },
       "size": "CREATURE_SIZE_MEDIUM",
       "healthState": "HEALTH_STATE_HEALTHY",
@@ -78,6 +102,12 @@
       "levelId": "level-ground",
       "creatureId": "creature-kael",
       "name": "Kael Wren",
+      "image": {
+        "assetId": "dfd9c67be12eb01c1489b223283bfb0bff2c8243c9355d983a3b09e8f27cfd6e",
+        "mediaType": "image/png",
+        "width": 512,
+        "height": 512
+      },
       "position": { "x": 245, "y": 175 },
       "size": "CREATURE_SIZE_MEDIUM",
       "healthState": "HEALTH_STATE_HEALTHY",
@@ -91,6 +121,12 @@
       "levelId": "level-ground",
       "creatureId": "creature-mordecai",
       "name": "Mordecai Ash",
+      "image": {
+        "assetId": "6f4ddb50b709fad3e52367015442f2a03e0d67bfbbff1bc88deedfd1d211923c",
+        "mediaType": "image/png",
+        "width": 512,
+        "height": 512
+      },
       "position": { "x": 105, "y": 315 },
       "size": "CREATURE_SIZE_MEDIUM",
       "healthState": "HEALTH_STATE_HEALTHY",
