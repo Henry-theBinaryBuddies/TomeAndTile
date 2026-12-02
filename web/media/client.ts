@@ -13,6 +13,7 @@ import type {
 	MediaClientState,
 	MediaDeviceOption,
 	MediaFailure,
+	MediaStorage,
 	ParticipantInfo,
 	SelectedDeviceIds,
 	TrackAvailability,
@@ -25,11 +26,83 @@ export type {
 	MediaClientState,
 	MediaDeviceOption,
 	MediaFailure,
+	MediaStorage,
 	ParticipantInfo,
 	SelectedDeviceIds,
 	TrackAvailability,
 	TrackKind
 };
+
+// A reload must only ever restore the chosen device ids, the mute choice, and whether the user
+// was in a call -- never the join token (kept in memory only, see the module comment above),
+// never the camera choice (a fresh page always joins with the camera off), and nothing that
+// would let this module reconnect or open a device before the user actually presses Join.
+const STORAGE_KEY = 'tomeandtile:media';
+
+interface StoredMedia {
+	selectedDeviceId: SelectedDeviceIds;
+	wasInCall: boolean;
+	/** The mute choice the user last made, restored so that pressing Rejoin after a reload comes
+	 * back the way the user left it rather than silently turning the microphone back on. Missing
+	 * (older storage, or storage written before this field existed) falls back to the ordinary
+	 * first-join default (unmuted). The camera is deliberately NOT here: a fresh page load must
+	 * always join with the camera off, never reopen it just because an earlier session (possibly
+	 * days ago, in another campaign) left it on. */
+	desiredMic: boolean;
+}
+
+function defaultStoredMedia(): StoredMedia {
+	return { selectedDeviceId: noSelectedDevices(), wasInCall: false, desiredMic: true };
+}
+
+function noopStorage(): MediaStorage {
+	return { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+}
+
+function defaultStorage(): MediaStorage {
+	// No-op outside a real browser (SSR, or a test constructing the client directly), the same
+	// spirit as `defaultOnDeviceChange` below -- and no-op too when the browser has one but
+	// blocked it (Chrome's "block all" site-data setting, Safari with cookies off, a sandboxed
+	// iframe): merely evaluating `localStorage` throws a SecurityError in that case, same as
+	// `typeof localStorage` does, since both invoke the throwing global accessor. Either way this
+	// must never stop the module from constructing.
+	try {
+		if (typeof localStorage === 'undefined') return noopStorage();
+		return localStorage;
+	} catch {
+		return noopStorage();
+	}
+}
+
+function readStoredMedia(storage: MediaStorage): StoredMedia | null {
+	try {
+		const raw = storage.getItem(STORAGE_KEY);
+		if (!raw) return null;
+		const parsed = JSON.parse(raw);
+		if (
+			typeof parsed !== 'object' ||
+			parsed === null ||
+			typeof parsed.wasInCall !== 'boolean' ||
+			typeof parsed.selectedDeviceId !== 'object' ||
+			parsed.selectedDeviceId === null
+		) {
+			return null;
+		}
+		const { audioinput = null, videoinput = null } = parsed.selectedDeviceId;
+		return {
+			wasInCall: parsed.wasInCall,
+			selectedDeviceId: {
+				audioinput: typeof audioinput === 'string' ? audioinput : null,
+				videoinput: typeof videoinput === 'string' ? videoinput : null
+			},
+			desiredMic: typeof parsed.desiredMic === 'boolean' ? parsed.desiredMic : true
+		};
+	} catch {
+		// Malformed or inaccessible storage (private browsing, a quota error, hand-edited JSON)
+		// is never fatal: this module just starts as if nothing were stored.
+		return null;
+	}
+}
 
 // A token's expiry only matters for the initial connection: LiveKit's client library refreshes
 // its own token for a network-drop reconnect, so there is no pre-expiry renewal here (see
@@ -57,6 +130,10 @@ export interface MediaClientOptions {
 	 * function. Defaults to `navigator.mediaDevices`'s `devicechange` event; tests fire it by
 	 * hand instead of simulating real hardware. */
 	onDeviceChange?: (callback: () => void) => () => void;
+	/** Where the chosen device ids, the mute choice, and the "was in a call" flag survive a page
+	 * reload. Defaults to `localStorage`; tests supply a fake backed by a plain object. Never
+	 * holds a join token. */
+	storage?: MediaStorage;
 }
 
 export interface MediaClient {
@@ -86,7 +163,7 @@ function noSelectedDevices(): SelectedDeviceIds {
 	return { audioinput: null, videoinput: null };
 }
 
-function initialState(): MediaClientState {
+function initialState(stored: StoredMedia | null): MediaClientState {
 	return {
 		status: 'idle',
 		canPublish: false,
@@ -95,8 +172,11 @@ function initialState(): MediaClientState {
 		participants: [],
 		failure: null,
 		devices: emptyDeviceLists(),
-		selectedDeviceId: noSelectedDevices(),
-		audioPlaybackBlocked: false
+		selectedDeviceId: stored?.selectedDeviceId ?? noSelectedDevices(),
+		audioPlaybackBlocked: false,
+		reconnecting: false,
+		reconnectAttempt: 0,
+		wasInCall: stored?.wasInCall ?? false
 	};
 }
 
@@ -138,14 +218,74 @@ export function createMediaClient(options: MediaClientOptions): MediaClient {
 		requestToken,
 		createRoom = () => wrapLiveKitRoom(),
 		listDevices: fetchDeviceList = listLocalDevices,
-		onDeviceChange = defaultOnDeviceChange
+		onDeviceChange = defaultOnDeviceChange,
+		storage = defaultStorage()
 	} = options;
 
-	let state = initialState();
+	const stored = readStoredMedia(storage);
+	let state = initialState(stored);
 	let room: RoomLike | null = null;
-	// The user's chosen device per kind, remembered across leave/join and reconnects. Applied
-	// to the room right after that kind's track is first enabled (see `applyRememberedDevice`).
-	const selectedDeviceId: SelectedDeviceIds = noSelectedDevices();
+	// The user's chosen device per kind, remembered across leave/join and reconnects (restored
+	// from `storage` at construction, so it survives a page reload too). Applied to the room
+	// right after that kind's track is first enabled, in connect().
+	const selectedDeviceId: SelectedDeviceIds = { ...state.selectedDeviceId };
+	// What the user wants on, independent of whatever is actually live right now: mic defaults
+	// on (matching the existing "join turns the microphone on" behavior), camera defaults off
+	// (matching "camera stays off until enableCamera() is called"). mute()/unmute()/
+	// enableCamera()/disableCamera() update these; connect() reads them for *every* successful
+	// join, first or rejoin alike -- which is exactly what keeps a rejoin's mic/camera state the
+	// same as it was right before the drop, with no special-casing needed.
+	let desiredMic = stored?.desiredMic ?? true;
+	// Never restored from storage (see StoredMedia): a fresh page always joins with the camera
+	// off, no matter what an earlier session left it as.
+	let desiredCamera = false;
+
+	// Each of these three mirrors one field of `StoredMedia` and is the only place that field is
+	// written to storage -- called only at the real transition it belongs to (a mute/unmute, a
+	// device selection, a join succeeding or giving up, a drop, a terminal disconnect, a leave),
+	// never from `setState` in general. Two tabs/clients can share one `storage`, each with its
+	// own in-memory copy of this module's state; writing the whole blob from that copy on every
+	// state change (the previous approach) let an unrelated change in one tab -- even just its
+	// own startup device listing -- blow away a field a different tab had just set (an idle
+	// second tab undoing the first tab's mute, for instance). `writeStoredField` re-reads the
+	// current storage record immediately before writing, so it only ever touches the one field
+	// being set and never stomps a field some other tab wrote in the meantime. Each setter also
+	// skips the write entirely when the value did not actually change.
+	function writeStoredField<K extends keyof StoredMedia>(key: K, value: StoredMedia[K]) {
+		try {
+			const current = readStoredMedia(storage) ?? defaultStoredMedia();
+			storage.setItem(STORAGE_KEY, JSON.stringify({ ...current, [key]: value }));
+		} catch {
+			// Storage can throw (quota, private browsing in some browsers); losing the ability
+			// to resume across a reload/another tab is not worth breaking the call over.
+		}
+	}
+
+	let persistedWasInCall = stored?.wasInCall ?? false;
+	function persistWasInCall(value: boolean) {
+		if (value === persistedWasInCall) return;
+		persistedWasInCall = value;
+		writeStoredField('wasInCall', value);
+	}
+
+	let persistedDesiredMic = desiredMic;
+	function persistDesiredMic(value: boolean) {
+		if (value === persistedDesiredMic) return;
+		persistedDesiredMic = value;
+		writeStoredField('desiredMic', value);
+	}
+
+	let persistedSelectedDeviceId = { ...selectedDeviceId };
+	function persistSelectedDeviceId(next: SelectedDeviceIds) {
+		if (
+			next.audioinput === persistedSelectedDeviceId.audioinput &&
+			next.videoinput === persistedSelectedDeviceId.videoinput
+		) {
+			return;
+		}
+		persistedSelectedDeviceId = { ...next };
+		writeStoredField('selectedDeviceId', next);
+	}
 	// Bumped every time something sets `selectedDeviceId[kind]` (an explicit `selectDevice`, or
 	// `refreshDevices`'s own fallback). A `refreshDevices` call that started before such a change
 	// checks this after its (asynchronous) device listing resolves, and skips touching the
@@ -201,6 +341,17 @@ export function createMediaClient(options: MediaClientOptions): MediaClient {
 			return;
 		}
 
+		if (list.length > 0 && list.every((device) => device.deviceId === '')) {
+			// Before mic/camera permission has ever been granted, `enumerateDevices` returns real
+			// entries but with every deviceId blanked out (Safari, Firefox) -- this is "we don't
+			// know the real ids yet", not "the selected device is gone". Show the list as-is, but
+			// leave a remembered selection alone until a list with real ids arrives; otherwise
+			// this reconciliation below would read the saved device as missing and immediately
+			// overwrite it with null on every startup/reload, before permission is ever asked for.
+			setState({ devices: { ...state.devices, [kind]: list } });
+			return;
+		}
+
 		const hadSelection = selectedDeviceId[kind];
 		if (hadSelection === null || list.some((device) => device.deviceId === hadSelection)) {
 			setState({ devices: { ...state.devices, [kind]: list } });
@@ -215,6 +366,7 @@ export function createMediaClient(options: MediaClientOptions): MediaClient {
 			devices: { ...state.devices, [kind]: list },
 			selectedDeviceId: { ...state.selectedDeviceId, [kind]: nextSelection }
 		});
+		persistSelectedDeviceId(selectedDeviceId);
 
 		if (nextSelection === null) {
 			setState({ failure: { kind: 'no_device', message: `No ${deviceLabel(kind)} is available.` } });
@@ -250,10 +402,16 @@ export function createMediaClient(options: MediaClientOptions): MediaClient {
 		}
 	}
 
-	function scheduleReconnect(myGeneration: number) {
+	// `patch` folds in whatever the caller was about to setState anyway (the failure, the fact
+	// nothing is live), so `reconnecting: true` lands in the very same update as the disconnect
+	// it belongs to, instead of a visible interim tick with `reconnecting: false` while a second,
+	// separate setState call catches up a moment later.
+	function scheduleReconnect(myGeneration: number, patch: Partial<MediaClientState> = {}) {
 		clearReconnectTimer();
 		const delay = Math.min(BASE_RECONNECT_DELAY_MS * 2 ** reconnectAttempt, MAX_RECONNECT_DELAY_MS);
 		reconnectAttempt++;
+		persistWasInCall(true); // still trying to get back in, same as while actually joined
+		setState({ ...patch, reconnecting: true, reconnectAttempt });
 		reconnectTimer = setTimeout(() => {
 			reconnectTimer = null;
 			if (myGeneration === generation) void rejoin(myGeneration);
@@ -280,18 +438,35 @@ export function createMediaClient(options: MediaClientOptions): MediaClient {
 	async function rejoin(myGeneration: number) {
 		await teardown();
 		if (myGeneration !== generation) return; // a newer join/leave took over while we waited
-		await connect(myGeneration);
+		await connect(myGeneration, true);
 	}
 
-	async function connect(myGeneration: number) {
-		setState({ status: 'connecting', failure: null });
+	/**
+	 * `isRejoin` is the only difference between the user's first `join()` and an automatic
+	 * rejoin after a drop: a first join fails at once on any error, same as always, while a
+	 * rejoin keeps retrying with the existing backoff instead of stopping -- a token request
+	 * that fails because the game socket happens to be down right now, or an SFU connect that
+	 * fails for the same kind of transient reason, both get another attempt instead of leaving
+	 * the call dead until the user notices and rejoins by hand.
+	 */
+	async function connect(myGeneration: number, isRejoin: boolean) {
+		// wasInCall is a one-shot "offer a Rejoin button" flag read from storage at construction;
+		// once any connect attempt (manual or automatic) actually starts, its job is done --
+		// `status`/`reconnecting` are the live indicators from here on.
+		setState({ status: 'connecting', failure: null, wasInCall: false });
 
 		let token: MediaToken;
 		try {
 			token = await requestToken();
 		} catch (error) {
 			if (myGeneration !== generation) return;
-			setState({ status: 'idle', failure: { kind: 'token_refused', message: describeError(error) } });
+			const failure: MediaFailure = { kind: 'token_refused', message: describeError(error) };
+			if (isRejoin) {
+				scheduleReconnect(myGeneration, { status: 'idle', failure });
+			} else {
+				setState({ status: 'idle', failure });
+				persistWasInCall(false); // not in a call, and not about to retry either
+			}
 			return;
 		}
 		if (myGeneration !== generation) return;
@@ -301,7 +476,13 @@ export function createMediaClient(options: MediaClientOptions): MediaClient {
 			await nextRoom.connect(token.sfuUrl, token.token);
 		} catch (error) {
 			if (myGeneration !== generation) return;
-			setState({ status: 'idle', failure: toFailure(error) });
+			const failure = toFailure(error);
+			if (isRejoin) {
+				scheduleReconnect(myGeneration, { status: 'idle', failure });
+			} else {
+				setState({ status: 'idle', failure });
+				persistWasInCall(false);
+			}
 			return;
 		}
 		if (myGeneration !== generation) {
@@ -321,24 +502,36 @@ export function createMediaClient(options: MediaClientOptions): MediaClient {
 
 			const terminalFailure = TERMINAL_DISCONNECT_FAILURES[cause];
 			if (terminalFailure) {
+				// The server meant to end this participant's call on purpose, so there is no
+				// automatic rejoin to come back from -- a later Join is a deliberate new session,
+				// same as leave(): the mic/camera wishes reset to their plain defaults instead of
+				// silently reopening whatever was live in the call that just ended, and the
+				// "was in a call" flag clears since there is nothing left to offer a Rejoin into.
+				desiredMic = true;
+				desiredCamera = false;
+				persistDesiredMic(true);
+				persistWasInCall(false);
 				setState({
 					status: 'idle',
 					canPublish: false,
 					micEnabled: false,
 					cameraEnabled: false,
 					participants: [],
-					failure: terminalFailure
+					failure: terminalFailure,
+					reconnecting: false
 				});
 				return; // no scheduleReconnect: the server meant to end this participant's call
 			}
 
-			setState({
+			// micEnabled/cameraEnabled drop to false since nothing is live right now, but
+			// desiredMic/desiredCamera (what the user actually wants) are untouched, so the
+			// rejoin this triggers brings them back exactly as they were.
+			scheduleReconnect(myGeneration, {
 				status: 'idle',
 				micEnabled: false,
 				cameraEnabled: false,
 				failure: { kind: 'connection_lost', message: 'Disconnected from the call.' }
 			});
-			scheduleReconnect(myGeneration);
 		});
 		nextRoom.onParticipantsChanged(() => {
 			if (myGeneration !== generation || room !== nextRoom) return;
@@ -352,27 +545,47 @@ export function createMediaClient(options: MediaClientOptions): MediaClient {
 		clearStabilityTimer();
 		stabilityTimer = setTimeout(() => {
 			stabilityTimer = null;
-			if (myGeneration === generation) reconnectAttempt = 0;
+			if (myGeneration === generation) {
+				reconnectAttempt = 0;
+				setState({ reconnectAttempt: 0 });
+			}
 		}, STABLE_CONNECTION_MS);
+		persistWasInCall(true);
 		setState({
 			status: 'joined',
 			canPublish: token.canPublish,
 			participants: nextRoom.participants(),
-			audioPlaybackBlocked: nextRoom.isAudioPlaybackBlocked()
+			audioPlaybackBlocked: nextRoom.isAudioPlaybackBlocked(),
+			reconnecting: false
 		});
 
 		if (token.canPublish) {
-			try {
-				// The remembered device, if any, is captured from the start (instead of the
-				// system default and then switched), so the wrong microphone never opens even
-				// briefly.
-				await nextRoom.setMicrophoneEnabled(true, selectedDeviceId.audioinput ?? undefined);
-				if (myGeneration !== generation) return;
-				setState({ micEnabled: true });
-				void refreshDevices('audioinput');
-			} catch (error) {
-				if (myGeneration !== generation) return;
-				setState({ failure: toFailure(error) });
+			// The remembered device, if any, is captured from the start (instead of the system
+			// default and then switched), so the wrong device never opens even briefly. Both
+			// are driven by desiredMic/desiredCamera, not a hardcoded "mic on, camera off": that
+			// is what makes a rejoin come back with the same mic/camera state it had before the
+			// drop, while a true first join still gets the ordinary mic-on/camera-off defaults.
+			if (desiredMic) {
+				try {
+					await nextRoom.setMicrophoneEnabled(true, selectedDeviceId.audioinput ?? undefined);
+					if (myGeneration !== generation) return;
+					setState({ micEnabled: true });
+					void refreshDevices('audioinput');
+				} catch (error) {
+					if (myGeneration !== generation) return;
+					setState({ failure: toFailure(error) });
+				}
+			}
+			if (desiredCamera) {
+				try {
+					await nextRoom.setCameraEnabled(true, selectedDeviceId.videoinput ?? undefined);
+					if (myGeneration !== generation) return;
+					setState({ cameraEnabled: true });
+					void refreshDevices('videoinput');
+				} catch (error) {
+					if (myGeneration !== generation) return;
+					setState({ failure: toFailure(error) });
+				}
 			}
 		}
 	}
@@ -387,12 +600,30 @@ export function createMediaClient(options: MediaClientOptions): MediaClient {
 
 		async join() {
 			if (state.status === 'connecting' || state.status === 'joined') return;
+			// Also reachable mid-backoff: status is 'idle' between retries, so a press here would
+			// otherwise go through connect() without ever clearing the pending retry timer or the
+			// reconnecting/reconnectAttempt state, leaving the client stuck showing "reconnecting"
+			// forever once this (generation-bumped, non-rejoin) connect settles. Treated as a
+			// deliberate new join, not a continuation of the backoff: it clears the backoff state
+			// up front and, same as any other first join, will not itself retry on failure.
 			const myGeneration = ++generation;
-			await connect(myGeneration);
+			clearReconnectTimer();
+			clearStabilityTimer();
+			reconnectAttempt = 0;
+			setState({ reconnecting: false, reconnectAttempt: 0 });
+			await connect(myGeneration, false);
 		},
 
 		async leave() {
 			generation++; // invalidate any in-flight connect/rejoin/event handler
+			// An explicit leave is the one place desiredMic/desiredCamera reset to their plain
+			// defaults: the next join() is a deliberate new session, not a rejoin, and should
+			// behave like one (mic on, camera off) rather than carry over whatever was on when
+			// this call ended.
+			desiredMic = true;
+			desiredCamera = false;
+			persistDesiredMic(true);
+			persistWasInCall(false);
 			setState({ status: 'leaving' });
 			await teardown();
 			// Reset everything about the call, but not the device catalog or the user's chosen
@@ -404,11 +635,16 @@ export function createMediaClient(options: MediaClientOptions): MediaClient {
 				micEnabled: false,
 				cameraEnabled: false,
 				participants: [],
-				failure: null
+				failure: null,
+				reconnecting: false,
+				reconnectAttempt: 0,
+				wasInCall: false
 			});
 		},
 
 		mute() {
+			desiredMic = false;
+			persistDesiredMic(false);
 			if (!room || !state.canPublish) return;
 			room
 				.setMicrophoneEnabled(false)
@@ -417,6 +653,8 @@ export function createMediaClient(options: MediaClientOptions): MediaClient {
 		},
 
 		unmute() {
+			desiredMic = true;
+			persistDesiredMic(true);
 			if (!room || !state.canPublish) return;
 			room
 				.setMicrophoneEnabled(true)
@@ -425,10 +663,12 @@ export function createMediaClient(options: MediaClientOptions): MediaClient {
 		},
 
 		async enableCamera() {
+			// Not persisted (see StoredMedia): in-memory for this session/call only.
+			desiredCamera = true;
 			if (!room || !state.canPublish) return;
 			try {
-				// Same reasoning as the microphone in connect(): capture the remembered device
-				// from the start, never switch to it after the wrong one is already live.
+				// Same reasoning as in connect(): capture the remembered device from the start,
+				// never switch to it after the wrong one is already live.
 				await room.setCameraEnabled(true, selectedDeviceId.videoinput ?? undefined);
 				setState({ cameraEnabled: true });
 				void refreshDevices('videoinput');
@@ -438,6 +678,7 @@ export function createMediaClient(options: MediaClientOptions): MediaClient {
 		},
 
 		disableCamera() {
+			desiredCamera = false;
 			if (!room) return;
 			room
 				.setCameraEnabled(false)
@@ -452,6 +693,7 @@ export function createMediaClient(options: MediaClientOptions): MediaClient {
 		async selectDevice(kind, deviceId) {
 			setSelectedDevice(kind, deviceId);
 			setState({ selectedDeviceId: { ...state.selectedDeviceId, [kind]: deviceId } });
+			persistSelectedDeviceId(selectedDeviceId);
 			if (!room || !state.canPublish) return; // remembered for the next enable; nothing live to switch yet
 			try {
 				await room.switchActiveDevice(kind, deviceId);

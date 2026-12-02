@@ -65,6 +65,16 @@ export interface SelectedDeviceIds {
 	videoinput: string | null;
 }
 
+/** The subset of the Web Storage API (`localStorage`/`sessionStorage` both qualify) this module
+ * needs to survive a page reload. Never stores a join token -- only device ids and whether the
+ * user was in a call, both fine to keep in plain storage. A test supplies a fake backed by a
+ * plain object instead of a real browser storage. */
+export interface MediaStorage {
+	getItem(key: string): string | null;
+	setItem(key: string, value: string): void;
+	removeItem(key: string): void;
+}
+
 export interface MediaClientState {
 	status: MediaStatus;
 	/** From the last `MediaToken`. Spectators (`false`) never get a camera or microphone. */
@@ -79,4 +89,20 @@ export interface MediaClientState {
 	/** True when the browser has blocked remote audio playback (a common autoplay policy).
 	 * `startAudioPlayback()` resumes it from a user gesture (a click handler, for example). */
 	audioPlaybackBlocked: boolean;
+	/** True while the module is automatically rejoining on its own, after a dropped connection
+	 * or a failed rejoin attempt (a token request that failed because the game socket was
+	 * down, for example) -- distinct from a plain `idle` after the user left. Never true for
+	 * the terminal disconnect kinds (`joined_elsewhere`/`removed`/`room_closed`): those stop
+	 * trying rather than retry. Becomes `false` the moment a join actually succeeds. */
+	reconnecting: boolean;
+	/** How many automatic rejoin attempts have been made since the last successful join, for a
+	 * panel that wants to show "Reconnecting (attempt 3)...". Reset to 0 once a join stays up
+	 * for a few seconds. */
+	reconnectAttempt: number;
+	/** True when a previous session (this tab or an earlier one, before a reload) was in a
+	 * call and hadn't explicitly left it -- set from storage at construction, before anything
+	 * else runs, so a panel can offer a one-tap "Rejoin call" instead of auto-joining (nothing
+	 * here ever opens a camera or microphone, or asks for permission, on its own). Cleared the
+	 * moment `join()` or `leave()` is actually called. */
+	wasInCall: boolean;
 }

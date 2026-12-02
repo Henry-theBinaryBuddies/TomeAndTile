@@ -2,6 +2,63 @@
 
 Newest entry first. Format in [README.md](README.md).
 
+## 2026-12-02 — #107: Henry's PR #187 review
+
+**Did:** Henry ran probe tests against the reconnect/reload code and found five real bugs: Join
+pressed mid-backoff got stuck forever showing `reconnecting` (status is `idle` between retries,
+so the guard at the top of `join()` let it through without ever clearing the pending timer or
+the reconnect state); `defaultStorage()` could throw outright in a browser with site data
+blocked, since `typeof localStorage` invokes the same throwing accessor as reading it;
+`refreshDevices` read Safari/Firefox's pre-permission all-empty-id device list as "the saved
+device is gone" and nulled it out before permission was ever asked for; `wasInCall` in storage
+was recomputed from `state.status`/`state.reconnecting` on every single `setState` (including
+the startup device listing), so it got silently erased within the first tick after construction
+and again on a second reload; and `desiredMic`/`desiredCamera` only reset in `leave()`, so a
+terminal disconnect (no `leave()` call) reopened the previous call's camera on the next Join, and
+a reload+Rejoin while muted came back with a live microphone. Had Claude fix all five, decided to
+persist the mic/camera preference across reload rather than change the Rejoin button's wording
+(both were fine per Henry's note; persisting fit the existing `storage` option better), and add
+the six tests Henry listed by name. Also folded the "reconnecting:false" flash nit into the same
+`scheduleReconnect` refactor that fixed the `wasInCall` bug, since both came from the same root
+cause (two separate `setState` calls where one was needed). Updated #186 with the real PR link.
+**Directed Claude to:** Read Henry's review comment in full, fix every must/should item with a
+test, and leave only the two items he tagged as optional ("nice to have") as follow-ups, same as
+the #131 review round.
+**Learned:** `typeof x` on a global accessor property still invokes the getter -- it only skips
+evaluation for a bare *unresolvable* identifier, not for an existing property that happens to
+throw. Also: `serde_json`/JS JSON has no way to carry `NaN` or `Infinity`, so a couple of tests
+elsewhere in this repo that tried to construct one directly were quietly testing "missing field"
+instead of "invalid field" without failing -- worth remembering for the next test that wants a
+non-finite number as input.
+**Blocked on / next:** Waiting on Henry's next pass. #159 and #160 still blocked as before.
+
+## 2026-12-02 — #107: reconnect handling and page-reload resume
+
+**Did:** The stretch issue for the video module, now that #105/#106 are through review. Had
+Claude make a rejoin keep retrying through a failed token request or SFU connect (previously it
+gave up at `token_refused` and left the call dead until a game-socket blip passed and the user
+noticed and rejoined by hand), add a `reconnecting`/`reconnectAttempt` pair to state so a panel
+can show that distinctly from plain `idle`, and fix mic/camera to restore to whatever they were
+right before a drop (previously only the microphone reopened automatically on a rejoin; the
+camera never did, which was a real gap once I looked at it next to the issue's acceptance list).
+Also added a page-reload story: an optional `storage` option (defaults to `localStorage`) keeps
+the chosen device ids and a one-shot "was in a call" flag across a reload, with nothing auto-
+joining or opening a device on its own -- the existing `join()` doubles as the "Rejoin call"
+action, so no new method was needed. Filed issue #186 for Danny listing the three new state
+fields, per the module's own rule that an interface change needs a heads-up first, then opened
+PR #187.
+**Directed Claude to:** Read issue #107 in full and build exactly its acceptance list, without
+touching anything outside `web/media/`.
+**Learned:** This sandbox actually has Node/npm available (unlike the Rust side, which still has
+no toolchain) -- ran `npm run check`, `npm test`, and `npm run build` for real instead of pushing
+blind. All 677 tests across `web/` passed on the first real run after one small test-code mistake
+(an un-mocked `requestToken` override that couldn't be asserted on) caught by the SAME run, not
+by CI days later. The only failure in `check`/`build` is a pre-existing WASM-renderer gap
+(`tt_renderer.js` isn't built in this sandbox) that CI's own job builds before running the same
+checks, so it's not a real signal here.
+**Blocked on / next:** Waiting on review. #159 (demo campaign) is still waiting on Henry for a
+map source; #160 (real-device call check) still needs a live deployment.
+
 ## 2026-12-02 — #106: Henry's second review (PR #131)
 
 **Did:** A second pass found gaps the first round's fixes left behind: `unique_id` counted
