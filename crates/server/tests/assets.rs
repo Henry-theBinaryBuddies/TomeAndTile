@@ -124,6 +124,7 @@ async fn start(dir: &TempDir) -> Server {
         Some(AssetConfig {
             dir: dir.0.clone(),
             public_url: None,
+            quota_bytes: tt_server::assets::DEFAULT_ASSET_QUOTA_BYTES,
         }),
     )
     .await
@@ -337,6 +338,7 @@ async fn bad_credentials_are_401() {
         Some(AssetConfig {
             dir: dir2.0.clone(),
             public_url: None,
+            quota_bytes: tt_server::assets::DEFAULT_ASSET_QUOTA_BYTES,
         }),
     )
     .await;
@@ -527,6 +529,7 @@ async fn scheme_is_case_insensitive_and_public_url_is_used() {
         Some(AssetConfig {
             dir: dir.0.clone(),
             public_url: Some("https://cdn.example.org/base".into()),
+            quota_bytes: tt_server::assets::DEFAULT_ASSET_QUOTA_BYTES,
         }),
     )
     .await;
@@ -844,4 +847,107 @@ async fn a_file_whose_extension_does_not_match_its_format_is_not_registered() {
     let (mut gm, _) = Client::connect(server.addr, "dev:gm").await;
     gm.set_background("m", "s1", "l1", &id).await;
     assert_eq!(gm.recv_rejection().await.code, "unknown_asset");
+}
+
+// ------------------------------------------------------------ hardening (#136)
+
+#[tokio::test]
+async fn every_assets_response_is_sandboxed_inline_and_nosniff() {
+    let dir = TempDir::new("csp");
+    let server = start(&dir).await;
+    let got = gm_upload(server.addr, PNG).await;
+    let ok = http(
+        server.addr,
+        "GET",
+        &format!("/assets/{}", hex_ext_name(&got)),
+        &[],
+        &[],
+    )
+    .await;
+    let missing = http(
+        server.addr,
+        "GET",
+        &format!("/assets/{}.png", "0".repeat(64)),
+        &[],
+        &[],
+    )
+    .await;
+    let bad = http(server.addr, "GET", "/assets/nope", &[], &[]).await;
+    assert_eq!(ok.status, 200);
+    assert_eq!(missing.status, 404);
+    assert_eq!(bad.status, 404);
+    for r in [&ok, &missing, &bad] {
+        assert_eq!(
+            r.header("content-security-policy"),
+            Some("sandbox; default-src 'none'")
+        );
+        assert_eq!(r.header("content-disposition"), Some("inline"));
+        assert_eq!(r.header("x-content-type-options"), Some("nosniff"));
+        r.assert_cors();
+    }
+    // The fixed image type is unchanged, and the bytes are intact.
+    assert_eq!(ok.header("content-type"), Some("image/png"));
+    assert_eq!(ok.body, PNG);
+}
+
+#[tokio::test]
+async fn an_upload_past_the_disk_quota_is_507_and_a_known_file_still_works() {
+    let dir = TempDir::new("quota");
+    // Room for the PNG but not for the PNG and the JPEG.
+    let quota = (PNG.len() + JPG.len() - 1) as u64;
+    let server = start_with(
+        true,
+        Some(AssetConfig {
+            dir: dir.0.clone(),
+            public_url: None,
+            quota_bytes: quota,
+        }),
+    )
+    .await;
+    let first = gm_upload(server.addr, PNG).await;
+    let refused = upload(server.addr, Some("dev:gm"), "camp", JPG).await;
+    assert_eq!(refused.status, 507);
+    assert_eq!(refused.json_code(), "quota_exceeded");
+    refused.assert_cors();
+    // Nothing was stored for it.
+    let stored = std::fs::read_dir(&dir.0).unwrap().count();
+    assert_eq!(stored, 1);
+    // The same PNG again costs nothing and is answered.
+    let again = gm_upload(server.addr, PNG).await;
+    assert_eq!(again.asset_id, first.asset_id);
+    // A restart counts what is already on disk.
+    drop(server);
+    let restarted = start_with(
+        true,
+        Some(AssetConfig {
+            dir: dir.0.clone(),
+            public_url: None,
+            quota_bytes: PNG.len() as u64,
+        }),
+    )
+    .await;
+    let full = upload(restarted.addr, Some("dev:gm"), "camp", JPG).await;
+    assert_eq!(full.status, 507);
+}
+
+#[tokio::test]
+async fn many_concurrent_gets_are_all_answered_within_the_send_gate() {
+    // 40 at once is more than MAX_ASSET_SENDS (16): the extra ones wait for a
+    // slot (up to 3 s) rather than being refused, so all succeed.
+    let dir = TempDir::new("gate");
+    let server = start(&dir).await;
+    let got = gm_upload(server.addr, JPG).await;
+    let path = format!("/assets/{}", hex_ext_name(&got));
+    let mut tasks = Vec::new();
+    for _ in 0..40 {
+        let (addr, path) = (server.addr, path.clone());
+        tasks.push(tokio::spawn(async move {
+            http(addr, "GET", &path, &[], &[]).await
+        }));
+    }
+    for t in tasks {
+        let r = t.await.expect("get task");
+        assert_eq!(r.status, 200);
+        assert_eq!(r.body, JPG);
+    }
 }

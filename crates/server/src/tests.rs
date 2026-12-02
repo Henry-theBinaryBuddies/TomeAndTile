@@ -5873,3 +5873,218 @@ fn replay_since_refuses_what_it_cannot_prove() {
     assert_eq!(seeded.replay_since(5, &gm), None);
     assert_eq!(seeded.replay_since(10, &gm), Some(vec![]));
 }
+
+// ------------------------------------------------------------ rate limit (#136)
+
+mod rate {
+    use crate::net::{
+        RateLimiter, RateVerdict, RATE_BURST, RATE_FLOOD_REJECTIONS, RATE_FLOOD_WINDOW,
+        RATE_PER_SEC,
+    };
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    #[test]
+    fn a_burst_is_allowed_then_refused() {
+        let t0 = Instant::now();
+        let mut l = RateLimiter::new(t0);
+        for i in 0..RATE_BURST {
+            assert_eq!(l.check(t0), RateVerdict::Allow, "intent {i}");
+        }
+        assert_eq!(l.check(t0), RateVerdict::Reject);
+    }
+
+    #[test]
+    fn tokens_refill_at_the_set_rate_and_never_beyond_the_burst() {
+        let t0 = Instant::now();
+        let mut l = RateLimiter::new(t0);
+        for _ in 0..RATE_BURST {
+            l.check(t0);
+        }
+        assert_eq!(l.check(t0), RateVerdict::Reject);
+        // One second gives RATE_PER_SEC more, then it is empty again.
+        let t1 = t0 + Duration::from_secs(1);
+        for i in 0..RATE_PER_SEC {
+            assert_eq!(l.check(t1), RateVerdict::Allow, "refilled {i}");
+        }
+        assert_eq!(l.check(t1), RateVerdict::Reject);
+        // A long idle spell refills only up to the burst.
+        let t2 = t1 + Duration::from_secs(3600);
+        for _ in 0..RATE_BURST {
+            assert_eq!(l.check(t2), RateVerdict::Allow);
+        }
+        assert_eq!(l.check(t2), RateVerdict::Reject);
+    }
+
+    #[test]
+    fn a_steady_flood_closes_the_connection_but_a_slow_one_does_not() {
+        let t0 = Instant::now();
+        let mut l = RateLimiter::new(t0);
+        for _ in 0..RATE_BURST {
+            l.check(t0);
+        }
+        let mut closed_at = None;
+        for i in 0..(RATE_FLOOD_REJECTIONS + 5) {
+            if l.check(t0) == RateVerdict::Close {
+                closed_at = Some(i);
+                break;
+            }
+        }
+        assert_eq!(closed_at, Some(RATE_FLOOD_REJECTIONS));
+
+        // Refusals older than the window are forgotten.
+        let mut l = RateLimiter::new(t0);
+        for _ in 0..RATE_BURST {
+            l.check(t0);
+        }
+        for _ in 0..RATE_FLOOD_REJECTIONS {
+            assert_eq!(l.check(t0), RateVerdict::Reject);
+        }
+        let later = t0 + RATE_FLOOD_WINDOW + Duration::from_secs(1);
+        // Drain the refilled bucket, then one more refusal is just a refusal.
+        for _ in 0..RATE_BURST {
+            assert_eq!(l.check(later), RateVerdict::Allow);
+        }
+        assert_eq!(l.check(later), RateVerdict::Reject);
+    }
+}
+
+// ------------------------------------------------------------ log bound (#136)
+
+fn undo_seq(seq: u64) -> Intent {
+    intent_of(intent::Kind::Undo(tt_contracts::v1::UndoIntent {
+        event_seq: seq,
+    }))
+}
+
+#[test]
+fn the_log_and_groups_are_bounded_and_old_undo_groups_are_unknown() {
+    use crate::campaign::MAX_LOG_EVENTS;
+    let mut c = campaign();
+    // seq 1: an undoable move that will fall out of the log.
+    run(&mut c, "gm", mv("t-alice", vec![p(200.0, 105.0)])).unwrap();
+    for n in 0..MAX_LOG_EVENTS {
+        run(&mut c, "gm", chat(&format!("m{n}"))).unwrap();
+    }
+    // The newest move is still undoable.
+    let last_move = run(&mut c, "gm", mv("t-alice", vec![p(300.0, 105.0)])).unwrap()[0].seq;
+
+    assert_eq!(c.log.len(), MAX_LOG_EVENTS, "log is capped");
+    assert_eq!(c.groups.len(), MAX_LOG_EVENTS, "groups follow the log");
+    assert_eq!(c.log.last().unwrap().seq, c.seq);
+    assert_eq!(c.log[0].seq, c.seq - MAX_LOG_EVENTS as u64 + 1);
+    assert!(
+        c.groups.iter().all(|g| g.first_seq >= c.log[0].seq),
+        "no group refers to a dropped event"
+    );
+
+    // Undo of the dropped group: the existing unknown_event.
+    assert_eq!(code(run(&mut c, "gm", undo_seq(1))), "unknown_event");
+    // Undo of a recent group still works (and the undo itself is logged).
+    assert!(!run(&mut c, "gm", undo_seq(last_move)).unwrap().is_empty());
+    assert_eq!(c.log.len(), MAX_LOG_EVENTS);
+    assert_eq!(token_pos(&c, "t-alice").unwrap().x, 200.0);
+}
+
+#[test]
+fn a_resume_older_than_the_bounded_log_gets_a_snapshot_and_history_still_works() {
+    use crate::campaign::MAX_LOG_EVENTS;
+    let mut c = campaign();
+    for n in 0..(MAX_LOG_EVENTS + 50) {
+        run(&mut c, "gm", chat(&format!("m{n}"))).unwrap();
+    }
+    let gm = viewer(&c, "gm");
+    let oldest = c.log[0].seq;
+    // Needs events the log dropped: no resume.
+    assert_eq!(c.replay_since(1, &gm), None);
+    assert_eq!(c.replay_since(oldest - 2, &gm), None);
+    // Needs only what it holds: a resume (the event just before the first
+    // kept one is covered).
+    let ok = c.replay_since(oldest - 1, &gm).unwrap();
+    assert_eq!(ok.len(), MAX_LOG_EVENTS);
+    // History is the newest 200 chat events, oldest first.
+    let h = c.history_for(&gm);
+    assert_eq!(h.len(), crate::view::HISTORY_LIMIT);
+    assert_eq!(h.last().unwrap().seq, c.seq);
+    assert!(h.windows(2).all(|w| w[0].seq < w[1].seq));
+    assert_eq!(
+        c.snapshot_for(&gm).history.len(),
+        crate::view::HISTORY_LIMIT
+    );
+}
+
+// ------------------------------------------------- cost of an intent (#136)
+
+fn copies() -> usize {
+    crate::campaign::BEFORE_STATE_COPIES.with(|n| n.get())
+}
+
+#[test]
+fn intents_that_never_touch_tokens_or_creatures_do_not_copy_them() {
+    let mut c = campaign();
+    for i in 0..500 {
+        c.creatures.push(creature(&format!("extra-{i}"), ""));
+    }
+    let gm = "gm";
+    let before = copies();
+    run(&mut c, gm, chat("hello")).unwrap();
+    run(
+        &mut c,
+        gm,
+        roll("1d20", RollMode::Normal, RollVisibility::Public, "x"),
+    )
+    .unwrap();
+    // A rejected chat copies nothing either.
+    assert_eq!(code(run(&mut c, gm, chat("  "))), "empty_chat");
+    assert_eq!(copies(), before, "chat, roll and rejected chat: no copy");
+    // They still record a group with no changed ids.
+    let g = c.groups.last().unwrap();
+    assert!(g.changed_token_ids.is_empty() && g.changed_creature_ids.is_empty());
+
+    // An intent that can change tokens still copies, and undo still works.
+    run(&mut c, gm, mv("t-alice", vec![p(200.0, 105.0)])).unwrap();
+    assert_eq!(copies(), before + 1, "a move copies once");
+    let first = c.groups.last().unwrap().first_seq;
+    run(&mut c, gm, undo_seq(first)).unwrap();
+    assert_eq!(token_pos(&c, "t-alice"), Some(p(105.0, 105.0)));
+}
+
+#[test]
+fn creatures_over_the_byte_budget_are_refused_with_campaign_full() {
+    use crate::campaign::MAX_CREATURE_BYTES_TOTAL;
+    use prost::Message as _;
+    use tt_contracts::v1::Provenance;
+    let sheet = |ext: &str, pad: usize| Creature {
+        name: "Big".into(),
+        summary: "x".repeat(pad),
+        hp_current: 1,
+        hp_max: 1,
+        provenance: Some(Provenance {
+            source: "adventurers-anvil".into(),
+            external_id: ext.into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut c = campaign();
+    let mut ids = SequentialIds::new();
+    let used: usize = c.creatures.iter().map(|x| x.encoded_len()).sum();
+    // Fill to just under the budget with one stored sheet.
+    let filler = MAX_CREATURE_BYTES_TOTAL - used - 1000;
+    c.import_creature("gm", sheet("fill", filler), Vec::new(), 1, &mut ids)
+        .unwrap();
+    // A new one that does not fit is refused and changes nothing.
+    let (seq, n, log) = (c.seq, c.creatures.len(), c.log.len());
+    let r = c.import_creature("gm", sheet("two", 5000), Vec::new(), 2, &mut ids);
+    assert_eq!(r.unwrap_err().code, "campaign_full");
+    assert_eq!((c.seq, c.creatures.len(), c.log.len()), (seq, n, log));
+    // A small one still fits.
+    c.import_creature("gm", sheet("three", 100), Vec::new(), 3, &mut ids)
+        .unwrap();
+    // Replacing the big sheet with a smaller one frees room (only the other
+    // creatures count against the new size).
+    c.import_creature("gm", sheet("fill", 10), Vec::new(), 4, &mut ids)
+        .unwrap();
+    c.import_creature("gm", sheet("two", 5000), Vec::new(), 5, &mut ids)
+        .unwrap();
+}
