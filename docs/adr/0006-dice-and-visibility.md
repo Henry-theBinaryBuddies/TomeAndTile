@@ -36,3 +36,15 @@ Status: Accepted (2026-11-12)
 ## Result cards follow "never the stat block" (2026-11-27)
 
 The project owner decided that "never the stat block" covers result cards. For a viewer who cannot see a creature's sheet, `ResolutionUpdated` (and public `DiceRolled`) is redacted: rolls made by that creature keep the total, critical and fumble flags and labels but lose dice, modifiers and notation (the total plus the die would give the modifier away); a target's `damage` list (applied against rolled, which reveals resistances) is dropped, while `damage_rolls` stay; and the warnings `too_many_targets`, `out_of_range`, `ability_recharging`, `not_enough_resource` and `condition_immune` are removed when they would describe a sheet the viewer cannot see. Also hidden from non-GM viewers: the source and encounter of condition timers when they are hidden, and `condition_immune` on token updates. The GM's copy is complete. Details: `crates/server/README.md`.
+
+## Dice animation library (2026-12-01)
+
+The open point above is settled: **`@3d-dice/dice-box-threejs` 0.0.12 (MIT)**, not `@3d-dice/dice-box`.
+
+- **Why not `@3d-dice/dice-box` 1.1.4:** it has no way to name a face. Its `roll()` takes only `qty` and `sides`, throws the die with its physics and reads the result from the way the mesh comes to rest. There is no `@` notation and no option for a forced value, so it cannot show the server's number.
+- **Why the sibling:** its notation accepts `2d6@4,2`. After the throw is simulated it swaps the face labels on the die so the chosen number is the one on top. The landing is therefore the server's number by construction, not by luck. It supports d4, d6, d8, d10, d12, d20 and the percentile pair.
+- **Percentile:** a server d100 is thrown as the library's tens die (faces 10 to 90 and 00) and a ones die (1 to 9 and 0). 37 is 30 and 7, 40 is 40 and 0, 5 is 00 and 5, 100 is 00 and 0.
+- **Dropped dice:** the library has no dimming, so the wrapper fades the dropped die's materials after spawning it. Advantage and disadvantage show both d20s, the dropped one see-through.
+- **Limits:** at most 12 dice are thrown at once, kept dice first. A die with a side count the library does not draw (a d3, say) is left out. The roll card is always complete and always the authority.
+- **Assets:** plain coloured dice need no texture, sound, worker or wasm file, so the build copies nothing extra and the content security policy is unchanged. Textures and sounds in the package are not used.
+- **Packaging:** it is imported only in `web/src/lib/dice3d/library.ts` by a dynamic `import()`, so it is a separate chunk. `tools/check-deps.sh` enforces both rules. Its licence is in `LICENSES.md`.
