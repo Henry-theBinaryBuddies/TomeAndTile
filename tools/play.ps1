@@ -5,6 +5,8 @@
 #   -NoBrowser    do everything except open the browser pages
 #   -SkipChecks   skip the tool, wasm target and wasm-bindgen checks (steps 1-2)
 #   -Seed <path>  start the server from this saved state (sets TT_SEED for the server window only)
+#   -Demo         start from the demo campaign (seeds\demo-campaign.json) and copy its map and
+#                 token pictures into the asset folder, so they show
 #   -CheckOnly    run the checks and builds (steps 1-5), then stop without starting anything
 #   -WebPort <n>  serve the web app on this port instead of 5173 (when another app uses 5173)
 #
@@ -13,6 +15,7 @@ param(
     [switch]$NoBrowser,
     [switch]$SkipChecks,
     [string]$Seed = '',
+    [switch]$Demo,
     [switch]$CheckOnly,
     [int]$WebPort = 5173
 )
@@ -26,6 +29,16 @@ $webPort = $WebPort
 $gmUrl = "http://localhost:$webPort/?token=dev:mock-gm"
 $playerUrl = "http://localhost:$webPort/?token=dev:mock-player"
 $total = 7
+$demoSeed = Join-Path $root 'contracts\fixtures\seeds\demo-campaign.json'
+$demoAssets = Join-Path $root 'contracts\fixtures\seeds\demo-assets'
+if ($Demo) {
+    if ($Seed) { Write-Host 'play: use -Demo or -Seed, not both.' -ForegroundColor Red; exit 1 }
+    if (-not (Test-Path -LiteralPath $demoSeed)) {
+        Write-Host 'play: the demo campaign is not in this checkout yet (contracts\fixtures\seeds\demo-campaign.json, issue #159).' -ForegroundColor Red
+        exit 1
+    }
+    $Seed = $demoSeed
+}
 
 function Say-Step($n, $text) { Write-Host ""; Write-Host "[$n/$total] $text" -ForegroundColor Cyan }
 function Fail($text) { Write-Host ""; Write-Host "play: $text" -ForegroundColor Red; exit 1 }
@@ -196,6 +209,21 @@ if (-not (Test-Path -LiteralPath $envFile)) {
     }
 }
 Write-Host '  note: video and voice need the three TT_LIVEKIT_* values in .env, copied over privately (never into chat).'
+
+# The demo campaign names its pictures by id only; the server finds them in the asset folder.
+if ($Demo) {
+    if (-not $hasAssets) {
+        Write-Host '  note: TT_ASSET_DIR is empty, so the demo map and token pictures will not show.' -ForegroundColor Yellow
+    } elseif (Test-Path -LiteralPath $demoAssets) {
+        if (-not $assetValue) { $assetValue = $assetDir }
+        $target = $assetValue
+        if (-not [IO.Path]::IsPathRooted($target)) { $target = Join-Path $root $target }
+        New-Item -ItemType Directory -Force -Path $target | Out-Null
+        $pictures = @(Get-ChildItem -LiteralPath $demoAssets -Filter '*.png' -File)
+        foreach ($picture in $pictures) { Copy-Item -LiteralPath $picture.FullName -Destination $target -Force }
+        Write-Host "  demo campaign: copied $($pictures.Count) pictures into the asset folder"
+    }
+}
 
 # --------------------------------------------------------------- 4. renderer
 Say-Step 4 'Checking the renderer build...'

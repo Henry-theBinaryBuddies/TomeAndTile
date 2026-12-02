@@ -118,6 +118,29 @@ sudo ls -l /etc/tome-and-tile/server.env
 
 The line must start with `-rw-------` and show `root root`.
 
+### Use the demo campaign (for the class demo)
+
+The demo campaign (`contracts/fixtures/seeds/demo-campaign.json`) has the chapel map, the party and their portraits. The seed names its pictures by id only, so the pictures go in the asset folder, and the server links them up when it starts. Run these from the repository folder on the server.
+
+**Server**
+```
+sudo install -m 0640 -o tometile -g tometile contracts/fixtures/seeds/demo-campaign.json /var/lib/tome-and-tile/seed.json
+```
+
+**Server**
+```
+sudo install -m 0640 -o tometile -g tometile contracts/fixtures/seeds/demo-assets/*.png /var/lib/tome-and-tile/assets/
+```
+
+Then turn on the seed line in the settings file: remove the `#` in front of `TT_SEED=/var/lib/tome-and-tile/seed.json`.
+
+**Server**
+```
+sudo nano /etc/tome-and-tile/server.env
+```
+
+Mint the invites in the next step with `--seed /var/lib/tome-and-tile/seed.json`. If the server prints `the seed names asset ... but it is not in the asset dir` at start-up, a picture was not copied. To rehearse the same campaign on the laptop, run `play.bat -Demo`.
+
 ## 4. Mint the invite links
 
 Run `mint-invites` as the service user so the members file belongs to it. It writes only hashes to the file and prints each member's link once. If you set `TT_SEED`, add `--seed <that file>`: the members must come from the same seed the server uses.
@@ -125,6 +148,13 @@ Run `mint-invites` as the service user so the members file belongs to it. It wri
 **Server**
 ```
 sudo -u tometile /opt/tome-and-tile/bin/mint-invites --out /var/lib/tome-and-tile/members.json --base-url https://tt.example.com
+```
+
+With the demo campaign:
+
+**Server**
+```
+sudo -u tometile /opt/tome-and-tile/bin/mint-invites --out /var/lib/tome-and-tile/members.json --base-url https://tt.example.com --seed /var/lib/tome-and-tile/seed.json
 ```
 
 Send each link to its person privately (not in a public channel). The secrets cannot be recovered; to rotate one, re-run with `--force` (this changes everyone's link) and restart the server.
