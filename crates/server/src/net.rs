@@ -289,6 +289,18 @@ async fn close(mut socket: WebSocket) {
     let _ = socket.send(Message::Close(None)).await;
 }
 
+/// Close code for a Hello that did not authenticate (ADR 0017). The reason is
+/// fixed text: it never says which member or why.
+pub const CLOSE_UNAUTHORIZED: u16 = 4401;
+
+async fn close_unauthorized(mut socket: WebSocket) {
+    let frame = axum::extract::ws::CloseFrame {
+        code: CLOSE_UNAUTHORIZED,
+        reason: "unauthorized".into(),
+    };
+    let _ = socket.send(Message::Close(Some(frame))).await;
+}
+
 /// Wait for the first binary frame and require it to be a Hello.
 async fn read_hello(socket: &mut WebSocket) -> Option<Hello> {
     loop {
@@ -314,7 +326,8 @@ async fn connection(mut socket: WebSocket, shared: Arc<Shared>) {
         _ => return close(socket).await,
     };
     let Some((viewer, joined, floor, mut rx)) = join(&shared, &hello) else {
-        return close(socket).await;
+        // `join` fails only when the Hello does not authenticate.
+        return close_unauthorized(socket).await;
     };
     match joined {
         Joined::Snapshot(snapshot) => {

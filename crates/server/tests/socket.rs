@@ -269,6 +269,23 @@ impl Client {
         self.expect_closed_within(WAIT).await;
     }
 
+    /// Wait for the Close frame and return its code and reason.
+    async fn expect_close_frame(&mut self) -> Option<(u16, String)> {
+        loop {
+            let next = tokio::time::timeout(WAIT, self.ws.next())
+                .await
+                .expect("connection closed in time");
+            match next {
+                Some(Ok(Message::Binary(b))) => panic!("unexpected data: {b:?}"),
+                Some(Ok(Message::Close(frame))) => {
+                    return frame.map(|f| (u16::from(f.code), f.reason.to_string()))
+                }
+                Some(Ok(_)) => continue,
+                Some(Err(_)) | None => return None,
+            }
+        }
+    }
+
     async fn expect_closed_within(&mut self, limit: Duration) {
         loop {
             let next = tokio::time::timeout(limit, self.ws.next())
@@ -361,6 +378,37 @@ async fn bad_hellos_are_closed_without_snapshot() {
         let mut c = Client::connect(server.addr).await;
         c.send_raw(bytes).await;
         c.expect_closed().await;
+    }
+}
+
+#[tokio::test]
+async fn a_bad_credential_is_closed_with_code_4401() {
+    let server = start(true).await;
+    for bytes in [
+        hello("dev:mallory", ""),
+        hello("", ""),
+        hello("dev:gm", "other-camp"),
+    ] {
+        let mut c = Client::connect(server.addr).await;
+        c.send_raw(bytes).await;
+        assert_eq!(
+            c.expect_close_frame().await,
+            Some((4401, "unauthorized".to_string()))
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_malformed_first_frame_is_not_a_4401() {
+    let server = start(true).await;
+    for bytes in [vec![0xFF; 16], intent_bytes("x", chat_kind("hi"))] {
+        let mut c = Client::connect(server.addr).await;
+        c.send_raw(bytes).await;
+        let frame = c.expect_close_frame().await;
+        assert!(
+            !matches!(frame, Some((4401, _))),
+            "a malformed Hello is not an auth refusal: {frame:?}"
+        );
     }
 }
 
