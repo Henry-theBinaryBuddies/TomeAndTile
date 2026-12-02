@@ -1,12 +1,14 @@
 use tt_contracts::v1::{
-    client_message, event, intent, server_message, AssetRef, ClientMessage, Creature, CreatureSize,
-    CreatureUpserted, Event, Grid, GridKind, IntentRejected, Level, Role, Scene, SceneUpserted,
-    ServerMessage, Snapshot, Token, TokenMoved, TokenRemoved, TokenUpserted, Vec2,
+    client_message, effect_step, event, intent, server_message, Ability, AssetRef, AttackStep,
+    ClientMessage, Creature, CreatureSize, CreatureUpserted, DamageApplied, DamagePart, DamageType,
+    EffectStep, Event, EventUndone, Grid, GridKind, HitOutcome, IntentRejected, Level, Resolution,
+    ResolutionState, ResolutionUpdated, Role, RollResult, Scene, SceneUpserted, ServerMessage,
+    Snapshot, TargetOutcome, Token, TokenMoved, TokenRemoved, TokenUpserted, Vec2,
 };
 
 use super::*;
 use crate::camera::{Camera, MAX_ZOOM, MIN_ZOOM};
-use crate::draw::{color_for_id, DrawItem, DrawList};
+use crate::draw::{color_for_id, DrawItem, DrawList, GlowShape};
 use crate::wire::encode_hello;
 
 // ------------------------------------------------------------------ builders
@@ -2244,4 +2246,273 @@ fn rename_still_updates_the_label_at_the_current_width() {
     let r = load_labels(&mut m);
     assert_eq!((r[0].text.as_str(), r[0].max_width), ("Brannoch Vale", 80));
     assert_eq!(label_items(&m.draw_list()).len(), 1);
+}
+
+// ---------------------------------------------------------- spell effects
+
+const T0: f64 = 1_000_000.0;
+
+fn hit_on(target: &str, damage: Option<DamageType>) -> TargetOutcome {
+    TargetOutcome {
+        token_id: target.into(),
+        outcome: HitOutcome::Hit as i32,
+        damage: damage
+            .map(|t| DamageApplied {
+                r#type: t as i32,
+                rolled: 5,
+                applied: 5,
+            })
+            .into_iter()
+            .collect(),
+        damage_rolls: vec![RollResult::default()],
+        ..Default::default()
+    }
+}
+
+fn resolved(seq: u64, id: &str, source: &str, outcomes: Vec<TargetOutcome>) -> Event {
+    Event {
+        seq,
+        at_ms: T0 as i64,
+        kind: Some(event::Kind::ResolutionUpdated(ResolutionUpdated {
+            resolution: Some(Resolution {
+                resolution_id: id.into(),
+                source_token_id: source.into(),
+                ability_id: "bolt".into(),
+                ability_name: "Bolt".into(),
+                state: ResolutionState::Done as i32,
+                outcomes,
+                warnings: vec![],
+            }),
+        })),
+        ..Default::default()
+    }
+}
+
+/// GM view: "a" at (105, 105), "b" five cells east, labelled so the order of
+/// effects and labels can be checked.
+fn effects_model() -> Model {
+    let mut m = model_with_creatures(
+        vec![],
+        vec![
+            named("a", "", "Aria", 105.0, 105.0),
+            named("b", "", "Bandit", 455.0, 105.0),
+        ],
+    );
+    m.set_time(T0);
+    load_labels(&mut m);
+    m
+}
+
+fn glows(list: &DrawList) -> Vec<(usize, &DrawItem)> {
+    list.items
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| matches!(i, DrawItem::Glow { .. }))
+        .collect()
+}
+
+fn glow_centres(list: &DrawList) -> Vec<(f32, f32)> {
+    glows(list)
+        .into_iter()
+        .map(|(_, g)| match g {
+            DrawItem::Glow { cx, cy, .. } => (*cx, *cy),
+            _ => unreachable!(),
+        })
+        .collect()
+}
+
+#[test]
+fn a_live_resolution_plays_above_tokens_and_below_labels_then_stops() {
+    let mut m = effects_model();
+    assert!(!m.is_animating());
+    assert!(glows(&m.draw_list()).is_empty());
+    let bytes = server_bytes(server_message::Kind::Event(resolved(
+        7,
+        "r1",
+        "a",
+        vec![hit_on("b", Some(DamageType::Fire))],
+    )));
+    assert_eq!(m.apply_server_message(&bytes).unwrap(), Applied::Event);
+    assert!(m.is_animating());
+    m.set_time(T0 + 30.0);
+    let list = m.draw_list();
+    let g = glows(&list);
+    assert!(!g.is_empty());
+    let last_token = list
+        .items
+        .iter()
+        .rposition(|i| matches!(i, DrawItem::Disc { .. } | DrawItem::Ring { .. }))
+        .unwrap();
+    let first_label = label_items(&list)[0].0;
+    assert!(g.iter().all(|(i, _)| *i > last_token && *i < first_label));
+    // A bolt leaves "a" eastward, coloured fire.
+    assert!(g.iter().any(|(_, d)| matches!(
+        d,
+        DrawItem::Glow {
+            shape: GlowShape::Streak,
+            additive: true,
+            color,
+            ..
+        } if color[0] == 1.0 && color[1] < 0.6
+    )));
+    // Frames are needed only while it plays.
+    m.set_time(T0 + 1300.0);
+    assert!(!m.is_animating());
+    assert!(glows(&m.draw_list()).is_empty());
+}
+
+#[test]
+fn effects_follow_the_camera() {
+    let mut m = effects_model();
+    m.apply_event(resolved(7, "r", "a", vec![hit_on("b", None)]));
+    m.set_time(T0 + 600.0); // the impact, at "b"
+    assert!(glow_centres(&m.draw_list()).contains(&(455.0, 105.0)));
+    m.camera.zoom = 2.0;
+    m.camera.origin = Pt::new(100.0, 0.0);
+    assert!(glow_centres(&m.draw_list()).contains(&(710.0, 210.0)));
+}
+
+#[test]
+fn snapshot_history_is_never_animated() {
+    let mut m = effects_model();
+    let mut s = snapshot("u", Role::Gm, vec![named("a", "", "Aria", 105.0, 105.0)]);
+    s.tokens.push(named("b", "", "Bandit", 455.0, 105.0));
+    s.history = vec![resolved(4, "old", "a", vec![hit_on("b", None)])];
+    m.apply_server_message(&server_bytes(server_message::Kind::Snapshot(s)))
+        .unwrap();
+    assert!(!m.is_animating());
+}
+
+#[test]
+fn a_snapshot_stops_effects_and_a_repeat_does_not_replay() {
+    let mut m = effects_model();
+    let e = resolved(7, "r", "a", vec![hit_on("b", None)]);
+    m.apply_event(e.clone());
+    assert!(m.is_animating());
+    let mut s = snapshot("u", Role::Gm, vec![named("a", "", "Aria", 105.0, 105.0)]);
+    s.tokens.push(named("b", "", "Bandit", 455.0, 105.0));
+    m.apply_snapshot(s);
+    assert!(!m.is_animating());
+    m.apply_event(e);
+    assert!(
+        !m.is_animating(),
+        "the same resolution id never plays twice"
+    );
+}
+
+#[test]
+fn a_resumed_replay_of_old_events_does_not_play() {
+    let mut m = effects_model();
+    m.apply_event(resolved(7, "live", "a", vec![hit_on("b", None)]));
+    m.set_time(T0 + 120_000.0);
+    // Two minutes on, a resume replays an event from back then.
+    m.apply_event(resolved(8, "old", "a", vec![hit_on("b", None)]));
+    assert!(!m.is_animating());
+}
+
+#[test]
+fn a_hidden_source_is_never_revealed_to_a_player() {
+    // The player's renderer never received the hidden token "lurker".
+    let mut m = model_as(
+        "p1",
+        Role::Player,
+        vec![token("b", 455.0, 105.0, CreatureSize::Medium, &[])],
+    );
+    m.set_time(T0);
+    m.apply_event(resolved(7, "r", "lurker", vec![hit_on("b", None)]));
+    assert!(m.is_animating(), "the target still shows it was hit");
+    let mut t = T0;
+    while t < T0 + 1200.0 {
+        m.set_time(t);
+        for (_, g) in glows(&m.draw_list()) {
+            let DrawItem::Glow { shape, cx, cy, .. } = g else {
+                unreachable!()
+            };
+            assert_ne!(*shape, GlowShape::Streak, "no bolt from a hidden token");
+            assert!((cx - 455.0).abs() < 105.0 && (cy - 105.0).abs() < 105.0);
+        }
+        t += 20.0;
+    }
+}
+
+#[test]
+fn targets_not_on_the_current_view_are_skipped() {
+    let mut m = effects_model();
+    let mut elsewhere = named("c", "", "Cat", 300.0, 300.0);
+    elsewhere.scene_id = "other".into();
+    m.apply_event(event_of(event::Kind::TokenUpserted(TokenUpserted {
+        token: Some(elsewhere),
+    })));
+    m.apply_event(resolved(7, "r", "a", vec![hit_on("c", None)]));
+    assert!(!m.is_animating());
+}
+
+#[test]
+fn the_source_sheet_colours_a_withheld_damage_type() {
+    let ability = Ability {
+        ability_id: "bolt".into(),
+        steps: vec![EffectStep {
+            step: Some(effect_step::Step::Attack(AttackStep {
+                to_hit_bonus: 5,
+                damage: vec![DamagePart {
+                    dice: "1d10".into(),
+                    r#type: DamageType::Cold as i32,
+                }],
+            })),
+        }],
+        ..Default::default()
+    };
+    let mut wizard = creature("w", "Wizard");
+    wizard.abilities = vec![ability];
+    let mut m = model_with_creatures(
+        vec![wizard],
+        vec![
+            named("a", "w", "Aria", 105.0, 105.0),
+            named("b", "", "Bandit", 455.0, 105.0),
+        ],
+    );
+    m.set_time(T0);
+    m.apply_event(resolved(7, "r", "a", vec![hit_on("b", None)]));
+    let cold = crate::effects::damage_color(DamageType::Cold as i32);
+    assert_eq!(m.effects().instances()[0].color, cold);
+}
+
+#[test]
+fn effects_can_be_turned_off_for_reduced_motion() {
+    let mut m = effects_model();
+    assert!(m.effects_enabled());
+    m.apply_event(resolved(7, "a1", "a", vec![hit_on("b", None)]));
+    m.set_effects_enabled(false);
+    assert!(!m.is_animating());
+    m.apply_event(resolved(8, "a2", "a", vec![hit_on("b", None)]));
+    assert!(!m.is_animating());
+    assert!(glows(&m.draw_list()).is_empty());
+    // Back on, and the next live one plays.
+    m.set_effects_enabled(true);
+    m.apply_event(resolved(9, "a3", "a", vec![hit_on("b", None)]));
+    assert!(m.is_animating());
+}
+
+#[test]
+fn an_undo_drops_effects_that_have_not_started() {
+    let mut m = effects_model();
+    let mut o = hit_on("b", None);
+    o.dropped_to_zero = true;
+    m.apply_event(resolved(7, "r", "a", vec![o]));
+    assert_eq!(m.effects().instances().len(), 2);
+    m.apply_event(event_of(event::Kind::EventUndone(EventUndone {
+        undone_seq: 7,
+    })));
+    // The bolt in flight finishes; the pulse that had not begun is gone.
+    assert_eq!(m.effects().instances().len(), 1);
+}
+
+#[test]
+fn the_clock_never_runs_backwards() {
+    let mut m = effects_model();
+    m.apply_event(resolved(7, "r", "a", vec![hit_on("b", None)]));
+    m.set_time(T0 + 2000.0);
+    m.set_time(T0);
+    m.set_time(f64::NAN);
+    assert!(!m.is_animating());
 }

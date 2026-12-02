@@ -108,6 +108,8 @@ impl Renderer {
                 .inner
                 .try_borrow_mut()
                 .map_err(|_| js_err("renderer is busy (re-entrant call)"))?;
+            // Effects start when their event arrives.
+            inner.model.set_time(now_ms());
             inner
                 .model
                 .apply_server_message(bytes)
@@ -183,6 +185,31 @@ impl Renderer {
         Ok(())
     }
 
+    /// Turn spell and attack effects on or off (on by default). Pass `false`
+    /// when the user prefers reduced motion; off also stops effects playing.
+    #[wasm_bindgen(js_name = setEffectsEnabled)]
+    pub fn set_effects_enabled(&self, enabled: bool) -> Result<(), JsError> {
+        let mut inner = self
+            .shared
+            .inner
+            .try_borrow_mut()
+            .map_err(|_| js_err("renderer is busy (re-entrant call)"))?;
+        inner.model.set_effects_enabled(enabled);
+        Ok(())
+    }
+
+    /// True while a spell or attack effect is playing or about to start. A
+    /// host that draws only on change must keep calling `render` every
+    /// animation frame while this is true.
+    #[wasm_bindgen(js_name = isAnimating)]
+    pub fn is_animating(&self) -> bool {
+        self.shared
+            .inner
+            .try_borrow()
+            .map(|inner| inner.model.is_animating())
+            .unwrap_or(true)
+    }
+
     /// Set the canvas size in CSS pixels and the device pixel ratio. The
     /// backing store becomes `css * dpr` device pixels. The host owns CSS
     /// layout; call this whenever the canvas's CSS size changes.
@@ -233,7 +260,9 @@ impl Renderer {
                     }
                 }
             }
-            inner.model.expire_pending(now_ms());
+            let now = now_ms();
+            inner.model.expire_pending(now);
+            inner.model.set_time(now);
             // Name labels are drawn by the browser into small bitmaps, right here:
             // there is no network wait, so they appear in the same frame.
             for req in inner.model.take_label_requests() {
