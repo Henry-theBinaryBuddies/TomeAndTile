@@ -2,6 +2,30 @@
 
 Newest entry first. Format in [README.md](README.md).
 
+## 2026-12-02 — #106: Henry's review of the actions-to-abilities importer
+
+**Did:** Henry fed `import_monster` crafted JSON and ran the result through the server's own
+`validate_import`, finding real gaps CI's green checks never could: unvalidated dice strings and
+bonuses that could crash or get the whole creature rejected server-side, no cap on total
+abilities/resources, `ability_id`s that could collide or come back empty, and several silent
+defaults (a bad `on_success`, a zero-or-negative multiattack count, an out-of-range
+`recharge.min`, a missing legendary cost, a save with no area) that were quietly guessed at
+instead of reported. Had Claude fix all of it -- dice are now validated against the real die
+sizes the rules engine accepts, bonuses capped at ±100,000, abilities/resources capped at the
+server's own 200/50 limits, `ability_id` minted only after an entry passes its checks so a
+skipped entry can't claim a name a later one needed -- plus ~25 new unit tests and a real
+structural comparison against `contracts/fixtures/characters/` the PR description had promised
+but never actually had. Also merged a stale `main` back in (a contracts field-reservation change
+had landed since I last synced) and fixed two rounds of `cargo fmt` CI caught after pushing.
+**Directed Claude to:** Read Henry's PR #131 review in full and fix every required/should-fix/
+minor item, adding tests for each one rather than just the behavior change.
+**Learned:** Same lesson as #130's review, a second time: a clean compile and passing tests only
+prove the five real samples and whatever edge cases I thought to write are covered. Henry's
+crafted-input approach keeps finding real crashes in minutes that normal sample-based testing
+structurally cannot, because the samples are all well-formed by construction.
+**Blocked on / next:** None -- all four CI checks green, summary comment posted on PR #131 for
+re-review.
+
 ## 2026-11-27 — PR #130/#131 CI, then Henry's review
 
 **Did:** No Rust toolchain exists in this environment, so #105 and #106 went up without a local
