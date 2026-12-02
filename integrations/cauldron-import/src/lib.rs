@@ -1186,7 +1186,11 @@ mod tests {
         ]);
         let bytes = envelope(monster);
         let import = import_monster(&bytes).unwrap();
-        assert_eq!(import.creature.abilities.len(), 1, "only the unknown entry was skipped");
+        assert_eq!(
+            import.creature.abilities.len(),
+            1,
+            "only the unknown entry was skipped"
+        );
         assert_eq!(import.creature.abilities[0].name, "Bite");
         assert!(import
             .report
@@ -1295,10 +1299,7 @@ mod tests {
         assert!(import.creature.abilities[0]
             .description
             .contains("frightens"));
-        assert!(import
-            .report
-            .iter()
-            .any(|r| r.field == "Rend.effects_text"));
+        assert!(import.report.iter().any(|r| r.field == "Rend.effects_text"));
     }
 
     #[test]
@@ -1481,7 +1482,11 @@ mod tests {
             .iter()
             .filter(|r| r.key == "spell_slot_1")
             .collect();
-        assert_eq!(slot1.len(), 1, "the duplicate level-1 slots entry is dropped");
+        assert_eq!(
+            slot1.len(),
+            1,
+            "the duplicate level-1 slots entry is dropped"
+        );
         assert_eq!(slot1[0].max, 2, "the first entry wins");
         assert!(import
             .report
@@ -1500,11 +1505,7 @@ mod tests {
         let bytes = envelope(monster);
         let import = import_monster(&bytes).unwrap();
         assert!(import.creature.resources.is_empty());
-        assert!(import
-            .creature
-            .abilities
-            .iter()
-            .all(|a| a.name != "wish"));
+        assert!(import.creature.abilities.iter().all(|a| a.name != "wish"));
         assert!(import
             .report
             .iter()
@@ -1601,10 +1602,7 @@ mod tests {
         ]);
         let bytes = envelope(monster);
         let import = import_monster(&bytes).unwrap();
-        assert!(import
-            .report
-            .iter()
-            .any(|r| r.field == "Multiattack.text"));
+        assert!(import.report.iter().any(|r| r.field == "Multiattack.text"));
     }
 
     #[test]
@@ -1724,14 +1722,22 @@ mod tests {
             .iter()
             .find(|a| a.name == "Stormbreath")
             .unwrap();
-        assert_eq!(stormbreath.steps.len(), 1, "one step, same as Burning Hands");
+        assert_eq!(
+            stormbreath.steps.len(),
+            1,
+            "one step, same as Burning Hands"
+        );
         let step = match stormbreath.steps[0].step.as_ref() {
             Some(effect_step::Step::Save(s)) => s,
             other => panic!("expected a save step, got {other:?}"),
         };
         assert!(!step.damage.is_empty());
         let targeting = stormbreath.targeting.as_ref().expect("targeting");
-        assert_ne!(targeting.shape, TargetShape::Creatures as i32, "an area shape");
+        assert_ne!(
+            targeting.shape,
+            TargetShape::Creatures as i32,
+            "an area shape"
+        );
         assert!(targeting.size_feet > 0.0, "a size, same as Burning Hands");
     }
 }

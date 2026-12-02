@@ -249,7 +249,11 @@ fn hollowvale_hexer_spell_slot_resources() {
             .count(),
         6
     );
-    for field in ["spellcasting.ability", "spellcasting.dc", "spellcasting.attack_bonus"] {
+    for field in [
+        "spellcasting.ability",
+        "spellcasting.dc",
+        "spellcasting.attack_bonus",
+    ] {
         assert!(
             import.report.iter().any(|r| r.field == field),
             "expected a report for {field}: {:?}",
@@ -450,7 +454,11 @@ fn voidbloom_seer_legendary_actions_spellcasting_hover() {
             .count(),
         3
     );
-    for field in ["spellcasting.ability", "spellcasting.dc", "spellcasting.attack_bonus"] {
+    for field in [
+        "spellcasting.ability",
+        "spellcasting.dc",
+        "spellcasting.attack_bonus",
+    ] {
         assert!(
             import.report.iter().any(|r| r.field == field),
             "expected a report for {field}: {:?}",
