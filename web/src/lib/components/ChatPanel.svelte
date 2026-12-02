@@ -18,8 +18,10 @@
 	import GmTargetActions from './GmTargetActions.svelte';
 	import { showOverrides } from '../chat';
 	import RollCard from './RollCard.svelte';
+	import { getAnimateDiceSetting } from '../dice3d';
 
 	const client = getGameClient();
+	const animateDice = getAnimateDiceSetting();
 	const { state: panelState, connection, lastRejection } = client;
 
 	const isGm = $derived($panelState.role === Role.GM);
@@ -237,6 +239,16 @@
 					<span>Hide from players</span>
 				</label>
 			{/if}
+			{#if !$isPhone}
+				<label class="check animate">
+					<input
+						type="checkbox"
+						checked={$animateDice}
+						onchange={(e) => animateDice.set(e.currentTarget.checked)}
+					/>
+					<span>Animate dice</span>
+				</label>
+			{/if}
 			<button type="submit">Roll</button>
 		</form>
 	</details>
@@ -319,7 +331,8 @@
 		grid-template-areas:
 			'dice dice go'
 			'mode label label'
-			'hide hide hide';
+			'hide hide hide'
+			'anim anim anim';
 		gap: 0.6rem;
 		align-items: end;
 	}
@@ -345,6 +358,9 @@
 		flex-direction: row;
 		align-items: center;
 		min-height: var(--control);
+	}
+	.roll-form label.animate {
+		grid-area: anim;
 	}
 	.roll-form button {
 		grid-area: go;

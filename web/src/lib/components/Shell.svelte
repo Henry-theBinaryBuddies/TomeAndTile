@@ -6,6 +6,7 @@
 	import { isPhone, viewportSize } from '../layout/viewport';
 	import ConditionAnnouncer from './ConditionAnnouncer.svelte';
 	import ConnectionBanner from './ConnectionBanner.svelte';
+	import DiceOverlay from './DiceOverlay.svelte';
 	import DockRegion from './DockRegion.svelte';
 	import LayoutMenu from './LayoutMenu.svelte';
 	import MapPlaceholder from './MapPlaceholder.svelte';
@@ -32,6 +33,7 @@
 <VideoAudio />
 <ConditionAnnouncer />
 <ConnectionBanner />
+<DiceOverlay />
 
 {#if $isPhone}
 	<PhoneTabs />
