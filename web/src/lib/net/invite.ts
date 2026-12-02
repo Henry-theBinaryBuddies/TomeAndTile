@@ -135,3 +135,23 @@ export function resolveSessionToken(
 	const devToken = location ? tokenFromSearch(location.search, dev) : '';
 	return devToken || readInvite() || '';
 }
+
+export interface InviteWindowLike {
+	location: LocationLike & { reload(): void };
+	history: HistoryLike;
+	addEventListener(type: 'hashchange', listener: () => void): void;
+}
+
+/**
+ * Pasting an invite link into a tab that already has the page open only changes the fragment,
+ * so the page does not load again and the client keeps its old (missing) token. Watch for that:
+ * capture the new secret and reload, so the page signs in with it.
+ */
+export function watchInviteLinks(win: InviteWindowLike): void {
+	win.addEventListener('hashchange', () => {
+		const { secret, hadInvite } = parseInviteFragment(win.location.hash);
+		if (!hadInvite) return;
+		captureInvite(win.location, win.history);
+		if (secret !== null) win.location.reload();
+	});
+}

@@ -8,7 +8,8 @@ import {
 	readInvite,
 	resetInviteMemory,
 	resolveSessionToken,
-	storeInvite
+	storeInvite,
+	watchInviteLinks
 } from './invite';
 
 // Obviously fake values, valid in shape.
@@ -223,5 +224,46 @@ describe('resolveSessionToken', () => {
 		storeInvite(SECRET);
 		clearInvite();
 		expect(resolveSessionToken(loc(''), history(), false)).toBe('');
+	});
+});
+
+describe('watchInviteLinks', () => {
+	function fakeWindow(hash: string) {
+		let listener: (() => void) | null = null;
+		const win = {
+			location: { hash, pathname: '/', search: '', reload: vi.fn() },
+			history: history(),
+			addEventListener: (_type: 'hashchange', l: () => void) => {
+				listener = l;
+			}
+		};
+		watchInviteLinks(win);
+		return { win, fire: () => listener?.() };
+	}
+
+	it('stores a pasted invite, clears the fragment and reloads', () => {
+		const { win, fire } = fakeWindow('');
+		win.location.hash = `#invite=${SECRET}`;
+		fire();
+		expect(readInvite()).toBe(SECRET);
+		expect(win.history.replaceState).toHaveBeenCalledWith({ keep: 1 }, '', '/');
+		expect(win.location.reload).toHaveBeenCalledOnce();
+	});
+
+	it('ignores fragment changes without an invite', () => {
+		const { win, fire } = fakeWindow('');
+		win.location.hash = '#x=1';
+		fire();
+		expect(win.history.replaceState).not.toHaveBeenCalled();
+		expect(win.location.reload).not.toHaveBeenCalled();
+	});
+
+	it('removes a garbage invite from the address without reloading', () => {
+		const { win, fire } = fakeWindow('');
+		win.location.hash = '#invite=nope';
+		fire();
+		expect(readInvite()).toBeNull();
+		expect(win.history.replaceState).toHaveBeenCalled();
+		expect(win.location.reload).not.toHaveBeenCalled();
 	});
 });
