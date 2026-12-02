@@ -931,6 +931,125 @@ describe('page reload (issue #107)', () => {
 	});
 });
 
+describe('second review round (PR #187)', () => {
+	it('a manual join pressed during the backoff clears reconnecting instead of leaving it stuck', async () => {
+		const { client, rooms, requestToken } = setup();
+		await client.join();
+
+		rooms[0].fireDisconnected();
+		expect(get(client.state).reconnecting).toBe(true);
+
+		// Pressed before the pending retry fires: status is 'idle' between retries, so join()
+		// must not bail out, and must leave no stale "reconnecting" behind once it settles.
+		await client.join();
+
+		expect(get(client.state).reconnecting).toBe(false);
+		expect(get(client.state).status).toBe('joined');
+
+		// The old pending retry must really be gone, not just masked until it fires later.
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(requestToken).toHaveBeenCalledTimes(2); // the manual join only, no leftover retry
+	});
+
+	it('falls back to a no-op store when merely accessing localStorage throws', () => {
+		const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+		Object.defineProperty(globalThis, 'localStorage', {
+			configurable: true,
+			get() {
+				throw new DOMException('blocked', 'SecurityError');
+			}
+		});
+		try {
+			expect(() => createMediaClient({ requestToken: vi.fn(async () => fakeToken()) })).not.toThrow();
+		} finally {
+			if (original) {
+				Object.defineProperty(globalThis, 'localStorage', original);
+			} else {
+				Reflect.deleteProperty(globalThis, 'localStorage');
+			}
+		}
+	});
+
+	it('does not wipe a saved device selection when the browser lists devices with no real ids yet', async () => {
+		const storage = new FakeStorage();
+		storage.setItem(
+			'tomeandtile:media',
+			JSON.stringify({ selectedDeviceId: { audioinput: 'mic-2', videoinput: null }, wasInCall: false })
+		);
+		const devices = new FakeDevices();
+		devices.audioinput = [
+			{ deviceId: '', label: '' },
+			{ deviceId: '', label: '' }
+		];
+		const { client } = setup({ storage }, devices);
+		await vi.advanceTimersByTimeAsync(0);
+
+		// An all-empty-id list (the pre-permission enumerateDevices shape in Safari/Firefox) must
+		// not be read as "mic-2 is gone".
+		expect(get(client.state).selectedDeviceId.audioinput).toBe('mic-2');
+
+		devices.audioinput = [
+			{ deviceId: 'mic-2', label: 'Mic 2' },
+			{ deviceId: 'mic-3', label: 'Mic 3' }
+		];
+		devices.fireChange();
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(get(client.state).selectedDeviceId.audioinput).toBe('mic-2'); // confirmed real now
+	});
+
+	it('wasInCall survives a second reload, not just the first', async () => {
+		const storage = new FakeStorage();
+		const read = () => JSON.parse(storage.getItem('tomeandtile:media') ?? 'null');
+
+		const { client } = setup({ storage });
+		await client.join();
+		expect(read().wasInCall).toBe(true);
+
+		// Simulate a reload: a fresh client against the same storage, as a real reload would
+		// construct. Its own startup device listing (and any other early setState) must not
+		// clobber the flag it just read in -- the bug this guards against erased it within the
+		// first tick after construction, before the user ever got to press Rejoin.
+		const { client: secondClient } = setup({ storage });
+		await vi.advanceTimersByTimeAsync(0); // let the second client's own startup settle
+
+		expect(get(secondClient.state).wasInCall).toBe(true);
+		expect(read().wasInCall).toBe(true); // still true in storage
+	});
+
+	it('a join after a terminal disconnect starts clean: mic/camera wishes reset, no stale reconnecting', async () => {
+		const { client, rooms, requestToken } = setup();
+		await client.join();
+		await client.enableCamera();
+		client.mute();
+		await vi.advanceTimersByTimeAsync(0);
+
+		rooms[0].fireDisconnected('removed');
+		expect(get(client.state).status).toBe('idle');
+		expect(get(client.state).failure?.kind).toBe('removed');
+
+		await client.join();
+
+		expect(rooms[1].micEnabled).toBe(true); // ordinary first-join default, not still muted
+		expect(rooms[1].cameraEnabled).toBe(false); // does not reopen from the ended call
+		expect(get(client.state).status).toBe('joined');
+		expect(requestToken).toHaveBeenCalledTimes(2); // the terminal disconnect never auto-retried
+	});
+
+	it('a spectator (can_publish false) rejoin never tries to open the mic or camera', async () => {
+		const { client, rooms } = setup({ requestToken: vi.fn(async () => fakeToken({ canPublish: false })) });
+		await client.join();
+
+		rooms[0].fireDisconnected();
+		await vi.advanceTimersByTimeAsync(1_000);
+
+		expect(get(client.state).status).toBe('joined');
+		expect(rooms[1].micEnabled).toBe(false);
+		expect(rooms[1].cameraEnabled).toBe(false);
+		expect(get(client.state).canPublish).toBe(false);
+	});
+});
+
 describe('the token never leaks', () => {
 	it('never appears in state, console output, or an attach/detach call', async () => {
 		const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
