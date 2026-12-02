@@ -107,7 +107,7 @@ Set at least:
 - `TT_LIVEKIT_URL`, `TT_LIVEKIT_API_KEY`, `TT_LIVEKIT_API_SECRET` from your LiveKit Cloud project settings (all three, or leave all three empty for no video).
 - Leave `TT_BIND=127.0.0.1`, `TT_PORT=8788`, `TT_MEMBERS_FILE` and `TT_ASSET_DIR` as they are. Do not add `TT_DEV_AUTH`.
 
-Every variable is in [`deploy/server.env.example`](../deploy/server.env.example) with a comment. With PR #185 (the #136 hardening) the server also reads `TT_ASSET_QUOTA_BYTES` (default 2 GiB), refuses dev auth when `TT_PUBLIC_URL` is `https`, and requires `TT_PUBLIC_URL` when `TT_BIND` is not a loopback address. This deployment satisfies all of that: it binds `127.0.0.1` and never sets dev auth.
+Every variable is in [`deploy/server.env.example`](../deploy/server.env.example) with a comment. Since the #136 hardening (PR #185) the server also reads `TT_ASSET_QUOTA_BYTES` (default 2 GiB), refuses dev auth when `TT_PUBLIC_URL` is `https`, and requires `TT_PUBLIC_URL` when `TT_BIND` is not a loopback address. This deployment satisfies all of that: it binds `127.0.0.1` and never sets dev auth.
 
 Check the permissions.
 
@@ -331,7 +331,7 @@ sudo systemctl start tome-and-tile-backup.service
 sudo ls -l /var/backups/tome-and-tile
 ```
 
-To restore, stop the server, unpack the archive over the data directory as the service user, and start again. Replace the file name with the archive you want.
+To restore, stop the server, unpack the archive over the data directory, give the files back to the service user, and start again. The archive is readable by root only, so unpack it as root. Replace the file name with the archive you want.
 
 **Server**
 ```
@@ -340,7 +340,12 @@ sudo systemctl stop tome-and-tile
 
 **Server**
 ```
-sudo -u tometile tar -xzf /var/backups/tome-and-tile/tome-and-tile-YYYYMMDD-HHMMSS.tar.gz -C /var/lib/tome-and-tile
+sudo tar -xzf /var/backups/tome-and-tile/tome-and-tile-YYYYMMDD-HHMMSS.tar.gz -C /var/lib/tome-and-tile
+```
+
+**Server**
+```
+sudo chown -R tometile:tometile /var/lib/tome-and-tile
 ```
 
 **Server**
