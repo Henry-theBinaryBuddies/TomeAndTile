@@ -699,6 +699,238 @@ describe('track management', () => {
 	});
 });
 
+describe('reconnecting state (issue #107)', () => {
+	it('sets reconnecting, with a growing attempt number, while backing off; clears it on success', async () => {
+		const { client, rooms } = setup();
+		await client.join();
+		expect(get(client.state).reconnecting).toBe(false);
+		expect(get(client.state).reconnectAttempt).toBe(0);
+
+		rooms[0].fireDisconnected();
+		expect(get(client.state).reconnecting).toBe(true);
+		expect(get(client.state).reconnectAttempt).toBe(1);
+
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(get(client.state).status).toBe('joined');
+		expect(get(client.state).reconnecting).toBe(false);
+	});
+
+	it('never shows reconnecting for a terminal disconnect', async () => {
+		const { client, rooms } = setup();
+		await client.join();
+
+		rooms[0].fireDisconnected('removed');
+		expect(get(client.state).reconnecting).toBe(false);
+	});
+
+	it('clears reconnecting and stops the attempt counter when left mid-backoff', async () => {
+		const { client, rooms, requestToken } = setup();
+		await client.join();
+
+		rooms[0].fireDisconnected();
+		expect(get(client.state).reconnecting).toBe(true);
+		await client.leave();
+
+		expect(get(client.state).reconnecting).toBe(false);
+		expect(get(client.state).reconnectAttempt).toBe(0);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(requestToken).toHaveBeenCalledTimes(1); // the pending reconnect never fired
+	});
+});
+
+describe('a rejoin keeps retrying through failures (issue #107)', () => {
+	it('a token request that fails twice then succeeds still ends up joined, not stuck at token_refused', async () => {
+		// Call 1 (the manual join) succeeds; calls 2 and 3 (the first two automatic rejoin
+		// attempts) fail; call 4 (the third rejoin attempt) succeeds.
+		let calls = 0;
+		const requestToken = vi.fn(async () => {
+			calls++;
+			if (calls === 2 || calls === 3) throw new Error('game socket is down');
+			return fakeToken();
+		});
+		const { client, rooms } = setup({ requestToken });
+		await client.join();
+
+		rooms[0].fireDisconnected();
+		await vi.advanceTimersByTimeAsync(1_000); // rejoin attempt 1 (call 2): fails
+		expect(get(client.state).status).toBe('idle');
+		expect(get(client.state).failure?.kind).toBe('token_refused');
+		expect(get(client.state).reconnecting).toBe(true); // still trying, not given up
+
+		await vi.advanceTimersByTimeAsync(2_000); // rejoin attempt 2 (call 3): fails again
+		expect(get(client.state).status).toBe('idle');
+		expect(get(client.state).reconnecting).toBe(true);
+
+		await vi.advanceTimersByTimeAsync(4_000); // rejoin attempt 3 (call 4): succeeds
+		expect(get(client.state).status).toBe('joined');
+		expect(get(client.state).reconnecting).toBe(false);
+		expect(requestToken).toHaveBeenCalledTimes(4);
+	});
+
+	it('an SFU connect failure during a rejoin also keeps retrying, not just a token failure', async () => {
+		const rooms: FakeRoom[] = [];
+		let attempt = 0;
+		const requestToken = vi.fn(async () => fakeToken());
+		const client = createMediaClient({
+			requestToken,
+			createRoom: () => {
+				attempt++;
+				const room = new FakeRoom();
+				// The very first rejoin attempt (the second room created overall) fails to connect.
+				if (attempt === 2) room.connectError = new Error('sfu unreachable');
+				rooms.push(room);
+				return room;
+			}
+		});
+		await client.join();
+
+		rooms[0].fireDisconnected();
+		await vi.advanceTimersByTimeAsync(1_000); // rejoin attempt 1: SFU connect fails
+		expect(get(client.state).status).toBe('idle');
+		expect(get(client.state).reconnecting).toBe(true);
+
+		await vi.advanceTimersByTimeAsync(2_000); // rejoin attempt 2: succeeds
+		expect(get(client.state).status).toBe('joined');
+	});
+
+	it('the first manual join still fails at once on a refused token, same as before', async () => {
+		const { client, requestToken } = setup({
+			requestToken: vi.fn(async () => {
+				throw new Error('nope');
+			})
+		});
+		await client.join();
+
+		expect(get(client.state).status).toBe('idle');
+		expect(get(client.state).reconnecting).toBe(false);
+		expect(requestToken).toHaveBeenCalledTimes(1); // no automatic retry for a first join
+	});
+});
+
+describe('device and mute/camera choices survive a rejoin (issue #107)', () => {
+	it('a muted microphone stays muted after an automatic rejoin', async () => {
+		const { client, rooms } = setup();
+		await client.join();
+		client.mute();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(get(client.state).micEnabled).toBe(false);
+
+		rooms[0].fireDisconnected();
+		await vi.advanceTimersByTimeAsync(1_000);
+
+		expect(rooms[1].micEnabled).toBe(false);
+		expect(get(client.state).micEnabled).toBe(false);
+	});
+
+	it('an enabled camera reopens after an automatic rejoin, unlike a first join', async () => {
+		const { client, rooms } = setup();
+		await client.join();
+		expect(rooms[0].cameraEnabled).toBe(false); // first join never opens the camera on its own
+		await client.enableCamera();
+
+		rooms[0].fireDisconnected();
+		await vi.advanceTimersByTimeAsync(1_000);
+
+		expect(rooms[1].cameraEnabled).toBe(true);
+		expect(get(client.state).cameraEnabled).toBe(true);
+	});
+
+	it('a fresh join after leave() does not carry over a camera left on from the previous call', async () => {
+		const { client, rooms } = setup();
+		await client.join();
+		await client.enableCamera();
+		await client.leave();
+
+		await client.join();
+
+		expect(rooms[1].cameraEnabled).toBe(false); // back to the ordinary first-join default
+	});
+});
+
+/** A `MediaStorage` backed by a plain object, per the issue's acceptance test -- no real
+ * `localStorage` involved. */
+class FakeStorage {
+	private data = new Map<string, string>();
+	getItem(key: string) {
+		return this.data.get(key) ?? null;
+	}
+	setItem(key: string, value: string) {
+		this.data.set(key, value);
+	}
+	removeItem(key: string) {
+		this.data.delete(key);
+	}
+}
+
+describe('page reload (issue #107)', () => {
+	it('restores the selected device ids and a "was in call" flag from storage, with no auto-join', async () => {
+		const storage = new FakeStorage();
+		storage.setItem(
+			'tomeandtile:media',
+			JSON.stringify({ selectedDeviceId: { audioinput: 'mic-2', videoinput: null }, wasInCall: true })
+		);
+		const { client, rooms, requestToken } = setup({ storage });
+		await vi.advanceTimersByTimeAsync(0);
+
+		const state = get(client.state);
+		expect(state.selectedDeviceId.audioinput).toBe('mic-2');
+		expect(state.wasInCall).toBe(true);
+		expect(state.status).toBe('idle');
+		expect(requestToken).not.toHaveBeenCalled(); // never auto-joins
+		expect(rooms).toHaveLength(0); // never opens a device or a room on its own
+	});
+
+	it('clears the "was in call" flag the moment the user presses Join (the Rejoin button)', async () => {
+		const storage = new FakeStorage();
+		storage.setItem('tomeandtile:media', JSON.stringify({ selectedDeviceId: {}, wasInCall: true }));
+		const { client } = setup({ storage });
+
+		await client.join();
+
+		expect(get(client.state).wasInCall).toBe(false);
+	});
+
+	it('a stored device that no longer exists falls back to the default, same as #65', async () => {
+		const storage = new FakeStorage();
+		storage.setItem(
+			'tomeandtile:media',
+			JSON.stringify({ selectedDeviceId: { audioinput: 'mic-gone', videoinput: null }, wasInCall: false })
+		);
+		const { client } = setup({ storage });
+		await vi.advanceTimersByTimeAsync(0); // the startup device listing resolves and reconciles
+
+		// mic-gone isn't in FakeDevices' default catalog (mic-1/mic-2) -- falls back to the first.
+		expect(get(client.state).selectedDeviceId.audioinput).toBe('mic-1');
+	});
+
+	it('persists the selected device id and "was in call" across join, drop, and leave', async () => {
+		const storage = new FakeStorage();
+		const read = () => JSON.parse(storage.getItem('tomeandtile:media') ?? 'null');
+
+		const { client, rooms } = setup({ storage });
+		await client.selectDevice('audioinput', 'mic-2');
+		expect(read().selectedDeviceId.audioinput).toBe('mic-2');
+
+		await client.join();
+		expect(read().wasInCall).toBe(true);
+
+		rooms[0].fireDisconnected();
+		expect(read().wasInCall).toBe(true); // still trying to get back in
+
+		await vi.advanceTimersByTimeAsync(1_000);
+		await client.leave();
+		expect(read().wasInCall).toBe(false);
+	});
+
+	it('never stores the join token', async () => {
+		const storage = new FakeStorage();
+		const { client } = setup({ storage });
+		await client.join();
+
+		expect(storage.getItem('tomeandtile:media')).not.toContain(SECRET_TOKEN);
+	});
+});
+
 describe('the token never leaks', () => {
 	it('never appears in state, console output, or an attach/detach call', async () => {
 		const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
