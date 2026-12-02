@@ -10,7 +10,7 @@ use tt_contracts::v1::{
 use tt_contracts::v1::{ChatIntent, MoveTokenIntent};
 use tt_rules::dice::Rng;
 
-use crate::auth::{authenticate, parse_dev_token, AuthError};
+use crate::auth::{authenticate, parse_dev_token, AuthError, AuthMode};
 use crate::campaign::{Campaign, Rejection, MAX_CHAT_CHARS, MAX_PATH_POINTS};
 use crate::ids::{IdSource as _, SequentialIds};
 use crate::net::{encode, rejection_message};
@@ -830,6 +830,7 @@ fn hello(token: &str, campaign_id: &str) -> Hello {
         campaign_id: campaign_id.into(),
         session_token: token.into(),
         last_seq: 0,
+        server_instance: String::new(),
     }
 }
 
@@ -847,18 +848,18 @@ fn dev_token_parsing() {
 #[test]
 fn dev_auth_signs_in_members_with_their_role() {
     let c = campaign();
-    let v = authenticate(&c, true, &hello("dev:gm", "")).unwrap();
+    let v = authenticate(&c, &AuthMode::Dev, &hello("dev:gm", "")).unwrap();
     assert_eq!((v.user_id.as_str(), v.role), ("gm", Role::Gm));
-    let v = authenticate(&c, true, &hello("dev:alice", "camp")).unwrap();
+    let v = authenticate(&c, &AuthMode::Dev, &hello("dev:alice", "camp")).unwrap();
     assert_eq!(v.role, Role::Player);
-    let v = authenticate(&c, true, &hello("dev:spec", "")).unwrap();
+    let v = authenticate(&c, &AuthMode::Dev, &hello("dev:spec", "")).unwrap();
     assert_eq!(v.role, Role::Spectator);
 }
 
 #[test]
 fn dev_auth_refuses_everyone_else() {
     let c = campaign();
-    let err = |t: &str, id: &str| authenticate(&c, true, &hello(t, id)).unwrap_err();
+    let err = |t: &str, id: &str| authenticate(&c, &AuthMode::Dev, &hello(t, id)).unwrap_err();
     assert_eq!(err("dev:mallory", ""), AuthError::UnknownMember);
     assert_eq!(err("", ""), AuthError::BadToken);
     assert_eq!(err("dev:", ""), AuthError::BadToken);
@@ -871,7 +872,7 @@ fn dev_auth_refuses_everyone_else() {
         ..Default::default()
     });
     assert_eq!(
-        authenticate(&odd, true, &hello("dev:odd", "")).unwrap_err(),
+        authenticate(&odd, &AuthMode::Dev, &hello("dev:odd", "")).unwrap_err(),
         AuthError::UnknownMember
     );
 }
@@ -881,10 +882,168 @@ fn disabled_dev_auth_refuses_every_hello() {
     let c = campaign();
     for token in ["dev:gm", "dev:alice", "dev:mallory", "", "gm"] {
         assert_eq!(
-            authenticate(&c, false, &hello(token, "")).unwrap_err(),
+            authenticate(&c, &AuthMode::Disabled, &hello(token, "")).unwrap_err(),
             AuthError::Disabled
         );
     }
+}
+
+// ------------------------------------------------------------- invite auth
+
+use crate::auth::{choose_mode, digest_to_hex, hash_secret, new_secret, Members};
+
+/// Members for gm, alice and spec with fresh secrets: (members, secrets).
+fn invite_members(c: &Campaign) -> (Members, Vec<(String, String)>) {
+    let secrets: Vec<(String, String)> = ["gm", "alice", "spec"]
+        .iter()
+        .map(|id| (id.to_string(), new_secret().unwrap()))
+        .collect();
+    let entries = secrets
+        .iter()
+        .map(|(id, s)| (id.clone(), hash_secret(s)))
+        .collect();
+    (Members::from_entries(entries, &c.members).unwrap(), secrets)
+}
+
+#[test]
+fn invite_secret_signs_in_with_the_campaign_role() {
+    let c = campaign();
+    let (members, secrets) = invite_members(&c);
+    let mode = AuthMode::Invite(members);
+    let roles = [Role::Gm, Role::Player, Role::Spectator];
+    for ((id, secret), role) in secrets.iter().zip(roles) {
+        let v = authenticate(&c, &mode, &hello(secret, "camp")).unwrap();
+        assert_eq!((v.user_id.as_str(), v.role), (id.as_str(), role));
+    }
+}
+
+#[test]
+fn invite_refuses_wrong_short_long_and_empty_tokens() {
+    let c = campaign();
+    let (members, secrets) = invite_members(&c);
+    let mode = AuthMode::Invite(members);
+    let good = &secrets[0].1;
+    let almost = format!("{}x", &good[..good.len() - 1]);
+    let longer = format!("{good}A");
+    let shorter = good[..good.len() - 1].to_string();
+    for token in [
+        "",
+        "x",
+        almost.as_str(),
+        longer.as_str(),
+        shorter.as_str(),
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    ] {
+        assert_eq!(
+            authenticate(&c, &mode, &hello(token, "")).unwrap_err(),
+            AuthError::BadToken,
+            "{token:?}"
+        );
+    }
+    // The digest itself is not a secret that signs in.
+    let digest_hex = digest_to_hex(&hash_secret(good));
+    assert_eq!(
+        authenticate(&c, &mode, &hello(&digest_hex, "")).unwrap_err(),
+        AuthError::BadToken
+    );
+}
+
+#[test]
+fn invite_mode_refuses_dev_tokens_and_wrong_campaign() {
+    let c = campaign();
+    let (members, secrets) = invite_members(&c);
+    let mode = AuthMode::Invite(members);
+    for token in ["dev:gm", "dev:alice", "gm"] {
+        assert_eq!(
+            authenticate(&c, &mode, &hello(token, "")).unwrap_err(),
+            AuthError::BadToken
+        );
+    }
+    assert_eq!(
+        authenticate(&c, &mode, &hello(&secrets[0].1, "other-campaign")).unwrap_err(),
+        AuthError::WrongCampaign
+    );
+}
+
+#[test]
+fn members_file_parses_and_matches() {
+    let c = campaign();
+    let secret = new_secret().unwrap();
+    assert_eq!(secret.len(), 43);
+    let json = format!(
+        r#"{{ "members": [ {{ "user_id": "alice", "secret_sha256": "{}" }} ] }}"#,
+        digest_to_hex(&hash_secret(&secret))
+    );
+    let members = Members::parse(&json, &c.members).unwrap();
+    assert_eq!(members.lookup(&secret), Some("alice"));
+    assert_eq!(members.lookup("nope"), None);
+    assert!(!format!("{members:?}").contains(&digest_to_hex(&hash_secret(&secret))));
+}
+
+#[test]
+fn members_file_refuses_bad_shapes() {
+    let c = campaign();
+    let d1 = digest_to_hex(&hash_secret("one"));
+    let d2 = digest_to_hex(&hash_secret("two"));
+    let entry = |id: &str, d: &str| format!(r#"{{"user_id":"{id}","secret_sha256":"{d}"}}"#);
+    let file = |entries: &[String]| format!(r#"{{"members":[{}]}}"#, entries.join(","));
+    let upper = d1.to_uppercase();
+    let cases: Vec<(String, &str)> = vec![
+        ("not json".into(), "not valid JSON"),
+        ("[]".into(), "\"members\" array"),
+        (r#"{"members":[]}"#.into(), "no members"),
+        (file(&[entry("mallory", &d1)]), "not a member"),
+        (
+            file(&[entry("alice", &d1), entry("alice", &d2)]),
+            "appears twice",
+        ),
+        (
+            file(&[entry("alice", &d1), entry("gm", &d1)]),
+            "same secret_sha256",
+        ),
+        (file(&[entry("alice", "abc")]), "64 lowercase hex"),
+        (file(&[entry("alice", &upper)]), "64 lowercase hex"),
+        (
+            file(&[entry("alice", &format!("{d1}00"))]),
+            "64 lowercase hex",
+        ),
+        (file(&[entry("", &d1)]), "non-empty"),
+        (
+            r#"{"members":[{"user_id":"alice"}]}"#.into(),
+            "64 lowercase hex",
+        ),
+    ];
+    for (json, expect) in cases {
+        let err = Members::parse(&json, &c.members).unwrap_err();
+        assert!(err.contains(expect), "{err:?} should mention {expect:?}");
+        assert!(
+            !err.contains(&d1) && !err.contains(&d2),
+            "error leaks a digest"
+        );
+    }
+}
+
+#[test]
+fn both_auth_modes_at_once_are_refused() {
+    let c = campaign();
+    let json = format!(
+        r#"{{"members":[{{"user_id":"gm","secret_sha256":"{}"}}]}}"#,
+        digest_to_hex(&hash_secret("s"))
+    );
+    let err = choose_mode(true, Some(&json), &c.members).unwrap_err();
+    assert!(err.contains("TT_DEV_AUTH") && err.contains("TT_MEMBERS_FILE"));
+    assert!(matches!(
+        choose_mode(true, None, &c.members),
+        Ok(AuthMode::Dev)
+    ));
+    assert!(matches!(
+        choose_mode(false, Some(&json), &c.members),
+        Ok(AuthMode::Invite(_))
+    ));
+    assert!(matches!(
+        choose_mode(false, None, &c.members),
+        Ok(AuthMode::Disabled)
+    ));
 }
 
 // --------------------------------------------------------------------- wire
@@ -1011,6 +1170,41 @@ fn registering_an_asset_twice_keeps_the_first_record() {
     c.register_asset(other);
     assert_eq!(c.assets.get("a1"), Some(&asset("a1")));
     assert_eq!(c.assets.len(), 1);
+}
+
+fn seed_ref(id: &str) -> Option<tt_contracts::v1::AssetRef> {
+    Some(tt_contracts::v1::AssetRef {
+        asset_id: id.into(),
+        ..Default::default()
+    })
+}
+
+#[test]
+fn seed_image_references_get_the_stored_file() {
+    let mut c = campaign();
+    c.scenes[0].levels[0].background = seed_ref("a1");
+    c.tokens[0].image = seed_ref("a2");
+    c.creatures[0].portrait = seed_ref("a2");
+    c.register_asset(asset("a1"));
+    c.register_asset(asset("a2"));
+    assert!(c.resolve_seed_assets().is_empty());
+    assert_eq!(c.scenes[0].levels[0].background, Some(asset("a1")));
+    assert_eq!(c.tokens[0].image, Some(asset("a2")));
+    assert_eq!(c.creatures[0].portrait, Some(asset("a2")));
+}
+
+#[test]
+fn seed_references_with_a_url_or_no_stored_file_are_kept() {
+    let mut c = campaign();
+    let mut explicit = asset("a1");
+    explicit.url = "https://cdn.example/a1.png".into();
+    c.scenes[0].levels[0].background = Some(explicit.clone());
+    c.tokens[0].image = seed_ref("gone");
+    c.tokens[1].image = seed_ref("gone");
+    c.register_asset(asset("a1"));
+    assert_eq!(c.resolve_seed_assets(), vec!["gone".to_string()]);
+    assert_eq!(c.scenes[0].levels[0].background, Some(explicit));
+    assert_eq!(c.tokens[0].image, seed_ref("gone"));
 }
 
 // -------------------------------------------------------------- use_ability
@@ -5639,4 +5833,293 @@ mod per_token_state {
         assert!(tok(&c, "t-prop").resources.is_empty());
         assert_eq!(tok(&c, "t-prop").hp_max, props.hp_max);
     }
+}
+
+// ------------------------------------------------- history and replay (#126)
+
+/// seq 1 chat, 2 public roll, 3 GM_ONLY roll, 4 chat.
+fn campaign_with_chat_log() -> Campaign {
+    let mut c = campaign();
+    run(&mut c, "gm", chat("one")).unwrap();
+    run(
+        &mut c,
+        "gm",
+        roll("1d20", RollMode::Normal, RollVisibility::Public, "a"),
+    )
+    .unwrap();
+    run(
+        &mut c,
+        "gm",
+        roll("1d20", RollMode::Normal, RollVisibility::GmOnly, "b"),
+    )
+    .unwrap();
+    run(&mut c, "gm", chat("two")).unwrap();
+    c
+}
+
+fn seqs(events: &[Event]) -> Vec<u64> {
+    events.iter().map(|e| e.seq).collect()
+}
+
+#[test]
+fn history_is_filtered_like_live_events_and_capped() {
+    let c = campaign_with_chat_log();
+    assert_eq!(seqs(&c.history_for(&viewer(&c, "gm"))), [1, 2, 3, 4]);
+    assert_eq!(seqs(&c.history_for(&viewer(&c, "alice"))), [1, 2, 4]);
+    assert_eq!(c.snapshot_for(&viewer(&c, "spec")).history.len(), 3);
+
+    let mut big = campaign();
+    for n in 0..(crate::view::HISTORY_LIMIT + 25) {
+        run(&mut big, "gm", chat(&format!("m{n}"))).unwrap();
+    }
+    let h = big.history_for(&viewer(&big, "alice"));
+    assert_eq!(h.len(), crate::view::HISTORY_LIMIT);
+    assert_eq!(h[0].seq, 26);
+    assert_eq!(h.last().unwrap().seq, big.seq);
+}
+
+#[test]
+fn replay_since_gives_the_missed_events_for_that_viewer() {
+    let c = campaign_with_chat_log();
+    let gm = viewer(&c, "gm");
+    let alice = viewer(&c, "alice");
+    assert_eq!(seqs(&c.replay_since(1, &gm).unwrap()), [2, 3, 4]);
+    assert_eq!(seqs(&c.replay_since(1, &alice).unwrap()), [2, 4]);
+    // Caught up: nothing to send, and a resume is still right.
+    assert_eq!(c.replay_since(4, &alice), Some(vec![]));
+}
+
+#[test]
+fn replay_since_refuses_what_it_cannot_prove() {
+    let c = campaign_with_chat_log();
+    let gm = viewer(&c, "gm");
+    assert_eq!(c.replay_since(0, &gm), None, "a fresh join");
+    assert_eq!(c.replay_since(5, &gm), None, "ahead of the server");
+
+    // A log that no longer holds the start (a future bounded log).
+    let mut trimmed = c.clone();
+    trimmed.log.drain(..2);
+    assert_eq!(trimmed.replay_since(1, &gm), None);
+    assert_eq!(seqs(&trimmed.replay_since(2, &gm).unwrap()), [3, 4]);
+
+    // A seeded campaign starts above 0 with an empty log.
+    let mut seeded = campaign();
+    seeded.seq = 10;
+    assert_eq!(seeded.replay_since(5, &gm), None);
+    assert_eq!(seeded.replay_since(10, &gm), Some(vec![]));
+}
+
+// ------------------------------------------------------------ rate limit (#136)
+
+mod rate {
+    use crate::net::{
+        RateLimiter, RateVerdict, RATE_BURST, RATE_FLOOD_REJECTIONS, RATE_FLOOD_WINDOW,
+        RATE_PER_SEC,
+    };
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    #[test]
+    fn a_burst_is_allowed_then_refused() {
+        let t0 = Instant::now();
+        let mut l = RateLimiter::new(t0);
+        for i in 0..RATE_BURST {
+            assert_eq!(l.check(t0), RateVerdict::Allow, "intent {i}");
+        }
+        assert_eq!(l.check(t0), RateVerdict::Reject);
+    }
+
+    #[test]
+    fn tokens_refill_at_the_set_rate_and_never_beyond_the_burst() {
+        let t0 = Instant::now();
+        let mut l = RateLimiter::new(t0);
+        for _ in 0..RATE_BURST {
+            l.check(t0);
+        }
+        assert_eq!(l.check(t0), RateVerdict::Reject);
+        // One second gives RATE_PER_SEC more, then it is empty again.
+        let t1 = t0 + Duration::from_secs(1);
+        for i in 0..RATE_PER_SEC {
+            assert_eq!(l.check(t1), RateVerdict::Allow, "refilled {i}");
+        }
+        assert_eq!(l.check(t1), RateVerdict::Reject);
+        // A long idle spell refills only up to the burst.
+        let t2 = t1 + Duration::from_secs(3600);
+        for _ in 0..RATE_BURST {
+            assert_eq!(l.check(t2), RateVerdict::Allow);
+        }
+        assert_eq!(l.check(t2), RateVerdict::Reject);
+    }
+
+    #[test]
+    fn a_steady_flood_closes_the_connection_but_a_slow_one_does_not() {
+        let t0 = Instant::now();
+        let mut l = RateLimiter::new(t0);
+        for _ in 0..RATE_BURST {
+            l.check(t0);
+        }
+        let mut closed_at = None;
+        for i in 0..(RATE_FLOOD_REJECTIONS + 5) {
+            if l.check(t0) == RateVerdict::Close {
+                closed_at = Some(i);
+                break;
+            }
+        }
+        assert_eq!(closed_at, Some(RATE_FLOOD_REJECTIONS));
+
+        // Refusals older than the window are forgotten.
+        let mut l = RateLimiter::new(t0);
+        for _ in 0..RATE_BURST {
+            l.check(t0);
+        }
+        for _ in 0..RATE_FLOOD_REJECTIONS {
+            assert_eq!(l.check(t0), RateVerdict::Reject);
+        }
+        let later = t0 + RATE_FLOOD_WINDOW + Duration::from_secs(1);
+        // Drain the refilled bucket, then one more refusal is just a refusal.
+        for _ in 0..RATE_BURST {
+            assert_eq!(l.check(later), RateVerdict::Allow);
+        }
+        assert_eq!(l.check(later), RateVerdict::Reject);
+    }
+}
+
+// ------------------------------------------------------------ log bound (#136)
+
+fn undo_seq(seq: u64) -> Intent {
+    intent_of(intent::Kind::Undo(tt_contracts::v1::UndoIntent {
+        event_seq: seq,
+    }))
+}
+
+#[test]
+fn the_log_and_groups_are_bounded_and_old_undo_groups_are_unknown() {
+    use crate::campaign::MAX_LOG_EVENTS;
+    let mut c = campaign();
+    // seq 1: an undoable move that will fall out of the log.
+    run(&mut c, "gm", mv("t-alice", vec![p(200.0, 105.0)])).unwrap();
+    for n in 0..MAX_LOG_EVENTS {
+        run(&mut c, "gm", chat(&format!("m{n}"))).unwrap();
+    }
+    // The newest move is still undoable.
+    let last_move = run(&mut c, "gm", mv("t-alice", vec![p(300.0, 105.0)])).unwrap()[0].seq;
+
+    assert_eq!(c.log.len(), MAX_LOG_EVENTS, "log is capped");
+    assert_eq!(c.groups.len(), MAX_LOG_EVENTS, "groups follow the log");
+    assert_eq!(c.log.last().unwrap().seq, c.seq);
+    assert_eq!(c.log[0].seq, c.seq - MAX_LOG_EVENTS as u64 + 1);
+    assert!(
+        c.groups.iter().all(|g| g.first_seq >= c.log[0].seq),
+        "no group refers to a dropped event"
+    );
+
+    // Undo of the dropped group: the existing unknown_event.
+    assert_eq!(code(run(&mut c, "gm", undo_seq(1))), "unknown_event");
+    // Undo of a recent group still works (and the undo itself is logged).
+    assert!(!run(&mut c, "gm", undo_seq(last_move)).unwrap().is_empty());
+    assert_eq!(c.log.len(), MAX_LOG_EVENTS);
+    assert_eq!(token_pos(&c, "t-alice").unwrap().x, 200.0);
+}
+
+#[test]
+fn a_resume_older_than_the_bounded_log_gets_a_snapshot_and_history_still_works() {
+    use crate::campaign::MAX_LOG_EVENTS;
+    let mut c = campaign();
+    for n in 0..(MAX_LOG_EVENTS + 50) {
+        run(&mut c, "gm", chat(&format!("m{n}"))).unwrap();
+    }
+    let gm = viewer(&c, "gm");
+    let oldest = c.log[0].seq;
+    // Needs events the log dropped: no resume.
+    assert_eq!(c.replay_since(1, &gm), None);
+    assert_eq!(c.replay_since(oldest - 2, &gm), None);
+    // Needs only what it holds: a resume (the event just before the first
+    // kept one is covered).
+    let ok = c.replay_since(oldest - 1, &gm).unwrap();
+    assert_eq!(ok.len(), MAX_LOG_EVENTS);
+    // History is the newest 200 chat events, oldest first.
+    let h = c.history_for(&gm);
+    assert_eq!(h.len(), crate::view::HISTORY_LIMIT);
+    assert_eq!(h.last().unwrap().seq, c.seq);
+    assert!(h.windows(2).all(|w| w[0].seq < w[1].seq));
+    assert_eq!(
+        c.snapshot_for(&gm).history.len(),
+        crate::view::HISTORY_LIMIT
+    );
+}
+
+// ------------------------------------------------- cost of an intent (#136)
+
+fn copies() -> usize {
+    crate::campaign::BEFORE_STATE_COPIES.with(|n| n.get())
+}
+
+#[test]
+fn intents_that_never_touch_tokens_or_creatures_do_not_copy_them() {
+    let mut c = campaign();
+    for i in 0..500 {
+        c.creatures.push(creature(&format!("extra-{i}"), ""));
+    }
+    let gm = "gm";
+    let before = copies();
+    run(&mut c, gm, chat("hello")).unwrap();
+    run(
+        &mut c,
+        gm,
+        roll("1d20", RollMode::Normal, RollVisibility::Public, "x"),
+    )
+    .unwrap();
+    // A rejected chat copies nothing either.
+    assert_eq!(code(run(&mut c, gm, chat("  "))), "empty_chat");
+    assert_eq!(copies(), before, "chat, roll and rejected chat: no copy");
+    // They still record a group with no changed ids.
+    let g = c.groups.last().unwrap();
+    assert!(g.changed_token_ids.is_empty() && g.changed_creature_ids.is_empty());
+
+    // An intent that can change tokens still copies, and undo still works.
+    run(&mut c, gm, mv("t-alice", vec![p(200.0, 105.0)])).unwrap();
+    assert_eq!(copies(), before + 1, "a move copies once");
+    let first = c.groups.last().unwrap().first_seq;
+    run(&mut c, gm, undo_seq(first)).unwrap();
+    assert_eq!(token_pos(&c, "t-alice"), Some(p(105.0, 105.0)));
+}
+
+#[test]
+fn creatures_over_the_byte_budget_are_refused_with_campaign_full() {
+    use crate::campaign::MAX_CREATURE_BYTES_TOTAL;
+    use prost::Message as _;
+    use tt_contracts::v1::Provenance;
+    let sheet = |ext: &str, pad: usize| Creature {
+        name: "Big".into(),
+        summary: "x".repeat(pad),
+        hp_current: 1,
+        hp_max: 1,
+        provenance: Some(Provenance {
+            source: "adventurers-anvil".into(),
+            external_id: ext.into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut c = campaign();
+    let mut ids = SequentialIds::new();
+    let used: usize = c.creatures.iter().map(|x| x.encoded_len()).sum();
+    // Fill to just under the budget with one stored sheet.
+    let filler = MAX_CREATURE_BYTES_TOTAL - used - 1000;
+    c.import_creature("gm", sheet("fill", filler), Vec::new(), 1, &mut ids)
+        .unwrap();
+    // A new one that does not fit is refused and changes nothing.
+    let (seq, n, log) = (c.seq, c.creatures.len(), c.log.len());
+    let r = c.import_creature("gm", sheet("two", 5000), Vec::new(), 2, &mut ids);
+    assert_eq!(r.unwrap_err().code, "campaign_full");
+    assert_eq!((c.seq, c.creatures.len(), c.log.len()), (seq, n, log));
+    // A small one still fits.
+    c.import_creature("gm", sheet("three", 100), Vec::new(), 3, &mut ids)
+        .unwrap();
+    // Replacing the big sheet with a smaller one frees room (only the other
+    // creatures count against the new size).
+    c.import_creature("gm", sheet("fill", 10), Vec::new(), 4, &mut ids)
+        .unwrap();
+    c.import_creature("gm", sheet("two", 5000), Vec::new(), 5, &mut ids)
+        .unwrap();
 }

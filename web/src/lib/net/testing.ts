@@ -70,9 +70,9 @@ export class FakeSocket implements SocketLike {
 		this.onmessage?.({ data });
 	}
 	/** Test side: the connection drops. */
-	drop(): void {
+	drop(code?: number): void {
 		this.readyState = 3;
-		this.onclose?.({});
+		this.onclose?.(code === undefined ? {} : { code });
 	}
 	sentMessages(): ClientMessage[] {
 		return this.sent.map((bytes) => fromBinary(ClientMessageSchema, bytes));

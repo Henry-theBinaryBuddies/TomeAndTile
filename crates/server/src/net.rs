@@ -18,13 +18,16 @@ use axum::Router;
 use prost::Message as _;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
+use tokio::time::Instant;
 use tt_contracts::v1::{
     client_message, server_message, ClientMessage, Event, Hello, Intent, IntentRejected,
     ServerMessage, Snapshot,
 };
 
-use crate::assets::{scan_dir, AssetConfig, DiskStore, UploadGate, MAX_CONCURRENT_UPLOADS};
-use crate::auth::authenticate;
+use crate::assets::{
+    scan_dir, AssetConfig, DiskStore, UploadGate, MAX_ASSET_SENDS, MAX_CONCURRENT_UPLOADS,
+};
+use crate::auth::{authenticate, AuthMode};
 use crate::campaign::{Campaign, Rejection};
 use crate::ids::Uuid7Ids;
 use crate::import::{self, MAX_CONCURRENT_IMPORTS};
@@ -40,12 +43,74 @@ const BROADCAST_CAPACITY: usize = 256;
 /// How long a new socket may take to send its Hello.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Intents a connection may send in one burst (token bucket capacity, #136).
+pub const RATE_BURST: u32 = 40;
+/// Intents per second a connection may sustain (bucket refill rate).
+pub const RATE_PER_SEC: u32 = 20;
+/// A socket is closed after more than this many `rate_limited` rejections...
+pub const RATE_FLOOD_REJECTIONS: usize = 200;
+/// ...within this window.
+pub const RATE_FLOOD_WINDOW: Duration = Duration::from_secs(10);
+/// Code of the IntentRejected for an intent over the rate limit.
+pub const RATE_LIMITED: &str = "rate_limited";
+
+/// Token bucket per connection (#136): `RATE_BURST` tokens, refilled at
+/// `RATE_PER_SEC`. Also counts recent refusals so a flood closes the socket.
+pub(crate) struct RateLimiter {
+    tokens: f64,
+    last: Instant,
+    refusals: std::collections::VecDeque<Instant>,
+}
+
+/// What the limiter decided for one client message.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RateVerdict {
+    Allow,
+    Reject,
+    /// Rejected, and the connection has flooded: close it.
+    Close,
+}
+
+impl RateLimiter {
+    pub(crate) fn new(now: Instant) -> Self {
+        Self {
+            tokens: f64::from(RATE_BURST),
+            last: now,
+            refusals: std::collections::VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn check(&mut self, now: Instant) -> RateVerdict {
+        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
+        self.last = now;
+        self.tokens = (self.tokens + elapsed * f64::from(RATE_PER_SEC)).min(f64::from(RATE_BURST));
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            return RateVerdict::Allow;
+        }
+        self.refusals.push_back(now);
+        while let Some(&oldest) = self.refusals.front() {
+            if now.saturating_duration_since(oldest) > RATE_FLOOD_WINDOW {
+                self.refusals.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.refusals.len() > RATE_FLOOD_REJECTIONS {
+            RateVerdict::Close
+        } else {
+            RateVerdict::Reject
+        }
+    }
+}
+
 /// What the server needs to start.
 pub struct Config {
     /// Full, unfiltered starting state of the one campaign.
     pub seed: Snapshot,
-    /// DEV ONLY, not security: accept `dev:<user_id>` tokens. See `auth`.
-    pub dev_auth: bool,
+    /// How Hellos are authenticated (`auth`): invite secrets, DEV ONLY
+    /// `dev:<user_id>` tokens, or off.
+    pub auth: AuthMode,
     /// LiveKit settings (ADR 0007); None turns video and voice off.
     pub media: Option<MediaConfig>,
     /// Asset upload (ADR 0014); None turns uploads off.
@@ -68,12 +133,33 @@ pub(crate) struct State {
 pub(crate) struct Shared {
     // A std mutex is enough: it is never held across an await.
     state: Mutex<State>,
-    pub(crate) dev_auth: bool,
+    pub(crate) auth: AuthMode,
     media: Option<MediaConfig>,
     pub(crate) assets: Option<AssetState>,
     /// Caps concurrent imports (own gate, separate from uploads).
     pub(crate) import_gate: UploadGate,
     pub(crate) local_addr: Option<SocketAddr>,
+    /// Random id of this run (`Snapshot.server_instance`); the log and `seq`
+    /// restart with the process, so a resume is only valid within it.
+    instance: String,
+}
+
+/// 16 random bytes as hex. If the OS gives no entropy, falls back to the
+/// start time (an id, not a secret: it only has to differ between runs).
+fn new_instance_id() -> String {
+    let mut bytes = [0_u8; 16];
+    if getrandom::fill(&mut bytes).is_err() {
+        bytes[8..].copy_from_slice(&now_ms().to_be_bytes());
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What `join` decided to send first.
+enum Joined {
+    /// A full Snapshot (fresh join, or a resume that is not possible).
+    Snapshot(Bytes),
+    /// A resume (#126): the missed events, already filtered and encoded.
+    Resume(Vec<Bytes>),
 }
 
 impl Shared {
@@ -104,11 +190,12 @@ pub async fn serve(listener: TcpListener, config: Config) -> std::io::Result<()>
             tx,
             provisional_assets,
         }),
-        dev_auth: config.dev_auth,
+        auth: config.auth,
         media: config.media,
         assets,
         import_gate: UploadGate::new(MAX_CONCURRENT_IMPORTS),
         local_addr,
+        instance: new_instance_id(),
     });
     let app = Router::new()
         .route(
@@ -131,10 +218,18 @@ async fn start_assets(
     provisional: &mut HashSet<String>,
     local_addr: Option<SocketAddr>,
 ) -> AssetState {
-    let dir = cfg.dir.clone();
-    let found = tokio::task::spawn_blocking(move || scan_dir(&dir))
-        .await
-        .unwrap_or_default();
+    let (dir, quota) = (cfg.dir.clone(), cfg.quota_bytes);
+    let (found, store) = tokio::task::spawn_blocking(move || {
+        let found = scan_dir(&dir);
+        (found, DiskStore::with_quota(dir, quota))
+    })
+    .await
+    .unwrap_or_else(|_| {
+        (
+            Vec::new(),
+            DiskStore::with_quota(cfg.dir.clone(), cfg.quota_bytes),
+        )
+    });
     let base = match &cfg.public_url {
         Some(url) => url.clone(),
         None => upload::listener_base(local_addr),
@@ -146,10 +241,14 @@ async fn start_assets(
         }
         campaign.register_asset(asset);
     }
+    for id in campaign.resolve_seed_assets() {
+        eprintln!("tt-server: the seed names asset {id} but it is not in the asset dir");
+    }
     AssetState {
-        store: Arc::new(DiskStore::new(cfg.dir)),
+        store: Arc::new(store),
         public_url: cfg.public_url,
         gate: UploadGate::new(MAX_CONCURRENT_UPLOADS),
+        sends: UploadGate::new(MAX_ASSET_SENDS),
     }
 }
 
@@ -193,6 +292,18 @@ async fn close(mut socket: WebSocket) {
     let _ = socket.send(Message::Close(None)).await;
 }
 
+/// Close code for a Hello that did not authenticate (ADR 0017). The reason is
+/// fixed text: it never says which member or why.
+pub const CLOSE_UNAUTHORIZED: u16 = 4401;
+
+async fn close_unauthorized(mut socket: WebSocket) {
+    let frame = axum::extract::ws::CloseFrame {
+        code: CLOSE_UNAUTHORIZED,
+        reason: "unauthorized".into(),
+    };
+    let _ = socket.send(Message::Close(Some(frame))).await;
+}
+
 /// Wait for the first binary frame and require it to be a Hello.
 async fn read_hello(socket: &mut WebSocket) -> Option<Hello> {
     loop {
@@ -217,14 +328,27 @@ async fn connection(mut socket: WebSocket, shared: Arc<Shared>) {
         Ok(Some(hello)) => hello,
         _ => return close(socket).await,
     };
-    let Some((viewer, snapshot, mut rx)) = join(&shared, &hello) else {
-        return close(socket).await;
+    let Some((viewer, joined, floor, mut rx)) = join(&shared, &hello) else {
+        // `join` fails only when the Hello does not authenticate.
+        return close_unauthorized(socket).await;
     };
-    if socket.send(Message::Binary(snapshot)).await.is_err() {
-        return;
+    match joined {
+        Joined::Snapshot(snapshot) => {
+            if socket.send(Message::Binary(snapshot)).await.is_err() {
+                return;
+            }
+        }
+        Joined::Resume(events) => {
+            for bytes in events {
+                if socket.send(Message::Binary(bytes)).await.is_err() {
+                    return;
+                }
+            }
+        }
     }
 
     // Phase 2: intents up, filtered events down.
+    let mut limiter = RateLimiter::new(Instant::now());
     loop {
         tokio::select! {
             incoming = socket.recv() => {
@@ -236,13 +360,21 @@ async fn connection(mut socket: WebSocket, shared: Arc<Shared>) {
                 let Some(message) = decode_client(&bytes) else {
                     return close(socket).await;
                 };
-                // A second Hello is ignored.
+                // A second Hello is ignored (and costs no token).
                 let reply = match message.kind {
                     Some(client_message::Kind::Intent(intent)) => {
-                        handle_intent(&shared, &viewer, intent)
+                        match limiter.check(Instant::now()) {
+                            RateVerdict::Allow => handle_intent(&shared, &viewer, intent),
+                            RateVerdict::Reject => Some(rate_limited(&intent.client_intent_id)),
+                            RateVerdict::Close => return close(socket).await,
+                        }
                     }
                     Some(client_message::Kind::MediaTokenRequest(_)) => {
-                        Some(handle_media_request(&shared, &viewer))
+                        match limiter.check(Instant::now()) {
+                            RateVerdict::Allow => Some(handle_media_request(&shared, &viewer)),
+                            RateVerdict::Reject => Some(rate_limited("")),
+                            RateVerdict::Close => return close(socket).await,
+                        }
                     }
                     _ => None,
                 };
@@ -254,6 +386,11 @@ async fn connection(mut socket: WebSocket, shared: Arc<Shared>) {
             }
             outgoing = rx.recv() => match outgoing {
                 Ok(event) => {
+                    // Already covered by the Snapshot or the replay (cannot
+                    // happen while join holds the lock; kept as a guard).
+                    if event.seq <= floor {
+                        continue;
+                    }
                     // NOTE(#133): this filters against the campaign state NOW, not the state
                     // when the event was applied. Harmless while `hidden` never changes; a
                     // reveal/hide feature must filter at apply time (see the issue).
@@ -273,17 +410,43 @@ async fn connection(mut socket: WebSocket, shared: Arc<Shared>) {
     }
 }
 
-/// Authenticate, then build this viewer's Snapshot and subscribe to events
+/// Authenticate, then decide the first reply and subscribe to events, all
 /// under one lock so the client sees neither a gap nor a duplicate.
+///
+/// Resume rule (#126): `hello.last_seq > 0`, `hello.server_instance` is this
+/// run's id, and the campaign can replay everything after `last_seq`
+/// ([`Campaign::replay_since`]) gives the missed events for this viewer and
+/// NO Snapshot. Anything else gives a Snapshot (with the instance id and the
+/// chat history). Every broadcast happens under this same lock, so an event
+/// is either already in the log (replayed or in the Snapshot) or is sent
+/// after we subscribed (arrives on `rx`); none is lost, none twice. The
+/// returned floor is the newest seq the first reply covers; live events at
+/// or below it are dropped as a guard.
 fn join(
     shared: &Shared,
     hello: &Hello,
-) -> Option<(Viewer, Bytes, broadcast::Receiver<Arc<Event>>)> {
+) -> Option<(Viewer, Joined, u64, broadcast::Receiver<Arc<Event>>)> {
     let state = shared.lock();
-    let viewer = authenticate(&state.campaign, shared.dev_auth, hello).ok()?;
+    let viewer = authenticate(&state.campaign, &shared.auth, hello).ok()?;
     let rx = state.tx.subscribe();
-    let snapshot = state.campaign.snapshot_for(&viewer);
-    Some((viewer, encode(server_message::Kind::Snapshot(snapshot)), rx))
+    let floor = state.campaign.seq;
+    let resumed = (hello.server_instance == shared.instance)
+        .then(|| state.campaign.replay_since(hello.last_seq, &viewer))
+        .flatten();
+    let joined = match resumed {
+        Some(events) => Joined::Resume(
+            events
+                .into_iter()
+                .map(|e| encode(server_message::Kind::Event(e)))
+                .collect(),
+        ),
+        None => {
+            let mut snapshot = state.campaign.snapshot_for(&viewer);
+            snapshot.server_instance = shared.instance.clone();
+            Joined::Snapshot(encode(server_message::Kind::Snapshot(snapshot)))
+        }
+    };
+    Some((viewer, joined, floor, rx))
 }
 
 /// Answer a MediaTokenRequest for the requester alone. No seq, no
@@ -312,6 +475,14 @@ fn handle_media_request(shared: &Shared, viewer: &Viewer) -> Bytes {
         Ok(token) => encode(server_message::Kind::MediaToken(token)),
         Err(denied) => media_rejection(denied),
     }
+}
+
+fn rate_limited(client_intent_id: &str) -> Bytes {
+    encode(server_message::Kind::IntentRejected(IntentRejected {
+        client_intent_id: client_intent_id.to_string(),
+        code: RATE_LIMITED.to_string(),
+        message: "too many requests; slow down".to_string(),
+    }))
 }
 
 fn media_rejection(denied: MediaDenied) -> Bytes {

@@ -160,7 +160,12 @@ struct Shared {
     tx: broadcast::Sender<Arc<Event>>,
     /// Listener address, the fallback for building asset URLs.
     local_addr: Option<SocketAddr>,
+    /// `Snapshot.server_instance`: differs per run, as in `tt-server`.
+    instance: String,
 }
+
+/// Most events in `Snapshot.history`, as in `tt-server`.
+const HISTORY_LIMIT: usize = 200;
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Game> {
@@ -187,6 +192,12 @@ pub async fn serve_with_rng(
         game: Mutex::new(Game::new(template, rng)),
         tx,
         local_addr,
+        instance: format!(
+            "mock-{:x}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ),
     });
     let app = Router::new()
         .route(
@@ -586,6 +597,7 @@ fn join(shared: &Shared, hello: &Hello) -> (Viewer, Bytes, broadcast::Receiver<A
     snapshot.user_id = user_id.to_string();
     snapshot.role = role as i32;
     game.fill_snapshot(&mut snapshot, viewer);
+    snapshot.server_instance = shared.instance.clone();
     let bytes = server_bytes(server_message::Kind::Snapshot(snapshot));
     (viewer, bytes, rx)
 }
@@ -859,6 +871,41 @@ impl Game {
             .filter(|c| self.creature_visible(c, viewer.user_id, viewer.role))
             .cloned()
             .collect();
+        snapshot.history = self.history_for(viewer);
+    }
+
+    /// The chat log as this viewer would have received it live: the last
+    /// `HISTORY_LIMIT` chat, dice, result and undo-of-those events, oldest
+    /// first, each through `event_for` (the shape of `history_for` in
+    /// `tt-server`).
+    fn history_for(&self, viewer: Viewer) -> Vec<Event> {
+        let chat_kind = |k: &Option<event::Kind>| {
+            matches!(
+                k,
+                Some(
+                    event::Kind::ChatPosted(_)
+                        | event::Kind::DiceRolled(_)
+                        | event::Kind::ResolutionUpdated(_)
+                )
+            )
+        };
+        let mut out: Vec<Event> = self
+            .log
+            .iter()
+            .rev()
+            .filter(|e| match &e.kind {
+                Some(event::Kind::EventUndone(u)) => self
+                    .log
+                    .iter()
+                    .find(|o| o.seq == u.undone_seq)
+                    .is_some_and(|o| chat_kind(&o.kind)),
+                k => chat_kind(k),
+            })
+            .filter_map(|e| self.event_for(e, viewer))
+            .take(HISTORY_LIMIT)
+            .collect();
+        out.reverse();
+        out
     }
 
     /// The version of `event` this viewer may receive, or `None`. The shape

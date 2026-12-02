@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
 	import { Role, RollMode } from '@tomeandtile/contracts';
+	import { get } from 'svelte/store';
 	import { getGameClient } from '../net';
+	import { isPhone } from '../layout/viewport';
 	import {
 		buildChatKind,
 		buildRollKind,
@@ -12,17 +14,27 @@
 		textAfterRejection
 	} from '../chat';
 	import ResultCard from './ResultCard.svelte';
+	import GmResultActions from './GmResultActions.svelte';
+	import GmTargetActions from './GmTargetActions.svelte';
+	import { showOverrides } from '../chat';
 	import RollCard from './RollCard.svelte';
 
 	const client = getGameClient();
-	const { state: panelState, connection, lastRejection } = client;
+	const { state: panelState, connection, lastRejection, signInRefused } = client;
 
 	const isGm = $derived($panelState.role === Role.GM);
+	let rollerOpen = $state(!get(isPhone));
+	// Widening the window shows the roller for good: its heading is hidden there.
+	$effect(() => {
+		if (!$isPhone) rollerOpen = true;
+	});
 	const status = $derived(
 		$connection === 'connecting'
 			? 'Connecting…'
 			: $connection === 'closed'
-				? 'Disconnected. Trying again…'
+				? $signInRefused
+					? 'Not signed in.'
+					: 'Disconnected. Trying again…'
 				: !$panelState.joined
 					? 'Joining…'
 					: ''
@@ -43,6 +55,28 @@
 		void tick().then(() => {
 			if (logEl) logEl.scrollTop = logEl.scrollHeight;
 		});
+	});
+
+	// On a phone this panel is hidden, not removed, while another tab is open. A hidden log has no
+	// height, so new lines cannot be scrolled to; when the tab opens again the log shows its
+	// newest entry (and anyone who scrolled up is back at the bottom, as after a tab change).
+	// The same covers a panel that was collapsed or floated and is shown again.
+	$effect(() => {
+		const el = logEl;
+		if (!el || typeof ResizeObserver === 'undefined') return;
+		let hidden = el.clientHeight === 0;
+		const watch = new ResizeObserver(() => {
+			const nowHidden = el.clientHeight === 0;
+			if (hidden && !nowHidden) {
+				stickToBottom = true;
+				el.scrollTop = el.scrollHeight;
+			} else if (!nowHidden && stickToBottom) {
+				el.scrollTop = el.scrollHeight;
+			}
+			hidden = nowHidden;
+		});
+		watch.observe(el);
+		return () => watch.disconnect();
 	});
 
 	// ---- chat form ----
@@ -137,10 +171,20 @@
 			{:else if entry.kind === 'result'}
 				{@const resolution = $panelState.resolutions[entry.resolutionId]}
 				{#if resolution}
-					<ResultCard
-						view={resultCardView(resolution, $panelState.tokens, $panelState.creatures, entry.warnings)}
-						undone={entry.undone}
-					/>
+					{@const cardView = resultCardView(resolution, $panelState.tokens, $panelState.creatures, entry.warnings)}
+					<ResultCard view={cardView} undone={entry.undone}>
+						{#snippet targetActions(target)}
+							{#if showOverrides($panelState.role, entry.undone)}
+								<GmTargetActions {target} />
+							{/if}
+						{/snippet}
+						<GmResultActions
+							view={cardView}
+							seqs={entry.seqs}
+							clientIntentId={entry.clientIntentId}
+							undone={entry.undone}
+						/>
+					</ResultCard>
 				{/if}
 			{:else}
 				<RollCard
@@ -169,31 +213,35 @@
 		<p class="error" role="alert">{chatNote || chatRejection}</p>
 	{/if}
 
-	<form class="roll-form" onsubmit={submitRoll}>
-		<label class="dice">
-			<span>Dice</span>
-			<input type="text" autocomplete="off" placeholder="d20+5" bind:value={notation} />
-		</label>
-		<label class="mode">
-			<span>Mode</span>
-			<select bind:value={mode}>
-				<option value={RollMode.NORMAL}>Normal</option>
-				<option value={RollMode.ADVANTAGE}>Advantage</option>
-				<option value={RollMode.DISADVANTAGE}>Disadvantage</option>
-			</select>
-		</label>
-		<label class="label">
-			<span>Label</span>
-			<input type="text" autocomplete="off" placeholder="Optional" bind:value={label} />
-		</label>
-		{#if isGm}
-			<label class="check">
-				<input type="checkbox" bind:checked={hidden} />
-				<span>Hide from players</span>
+	<!-- On a phone the dice roller starts folded, so the log keeps most of the sheet (#113). -->
+	<details class="roller" open={rollerOpen} ontoggle={(e) => (rollerOpen = e.currentTarget.open)}>
+		<summary>Roll dice</summary>
+		<form class="roll-form" onsubmit={submitRoll}>
+			<label class="dice">
+				<span>Dice</span>
+				<input type="text" autocomplete="off" placeholder="d20+5" bind:value={notation} />
 			</label>
-		{/if}
-		<button type="submit">Roll</button>
-	</form>
+			<label class="mode">
+				<span>Mode</span>
+				<select bind:value={mode}>
+					<option value={RollMode.NORMAL}>Normal</option>
+					<option value={RollMode.ADVANTAGE}>Advantage</option>
+					<option value={RollMode.DISADVANTAGE}>Disadvantage</option>
+				</select>
+			</label>
+			<label class="label">
+				<span>Label</span>
+				<input type="text" autocomplete="off" placeholder="Optional" bind:value={label} />
+			</label>
+			{#if isGm}
+				<label class="check">
+					<input type="checkbox" bind:checked={hidden} />
+					<span>Hide from players</span>
+				</label>
+			{/if}
+			<button type="submit">Roll</button>
+		</form>
+	</details>
 	{#if rollNote || rollRejection}
 		<p class="error" role="alert">{rollNote || rollRejection}</p>
 	{/if}
@@ -203,7 +251,7 @@
 	.chat {
 		display: flex;
 		flex-direction: column;
-		gap: 0.5rem;
+		gap: 0.6rem;
 		height: 100%;
 		min-height: 0;
 	}
@@ -243,7 +291,7 @@
 	}
 	.chat-form {
 		display: flex;
-		gap: 0.4rem;
+		gap: 0.6rem;
 	}
 	.chat-form input {
 		flex: 1;
@@ -251,6 +299,22 @@
 	}
 	/* Dice and the Roll button share the first row; the button is last in the page order
 	   so keyboard users reach it after every field. */
+	.roller summary {
+		display: flex;
+		align-items: center;
+		min-height: 2rem;
+		cursor: pointer;
+		color: var(--muted);
+	}
+	.roller[open] summary {
+		margin-bottom: 0.3rem;
+	}
+	/* On a wide screen the roller is always open, so its heading is not a control. */
+	@media (min-width: 641px) {
+		.roller summary {
+			display: none;
+		}
+	}
 	.roll-form {
 		display: grid;
 		grid-template-columns: 1fr 1fr auto;
@@ -258,7 +322,7 @@
 			'dice dice go'
 			'mode label label'
 			'hide hide hide';
-		gap: 0.4rem;
+		gap: 0.6rem;
 		align-items: end;
 	}
 	.roll-form label {

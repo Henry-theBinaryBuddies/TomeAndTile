@@ -4,7 +4,10 @@
 	import { layout } from '../layout/store';
 	import { floatingPanels } from '../layout/model';
 	import { isPhone, viewportSize } from '../layout/viewport';
+	import ConditionAnnouncer from './ConditionAnnouncer.svelte';
+	import ConnectionBanner from './ConnectionBanner.svelte';
 	import DockRegion from './DockRegion.svelte';
+	import LayoutMenu from './LayoutMenu.svelte';
 	import MapPlaceholder from './MapPlaceholder.svelte';
 	import Panel from './Panel.svelte';
 	import PhoneTabs from './PhoneTabs.svelte';
@@ -27,6 +30,8 @@
 
 <MapPlaceholder />
 <VideoAudio />
+<ConditionAnnouncer />
+<ConnectionBanner />
 
 {#if $isPhone}
 	<PhoneTabs />
@@ -36,6 +41,7 @@
 		<DockRegion edge="left" />
 		<DockRegion edge="right" />
 		<DockRegion edge="bottom" />
+		<LayoutMenu />
 	</div>
 	{#each floating as id (id)}
 		<Panel {id} mode="floating" />

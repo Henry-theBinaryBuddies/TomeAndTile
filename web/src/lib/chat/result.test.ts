@@ -98,6 +98,23 @@ describe('resultCardView', () => {
 		expect(v.targets[0].rollNote).toBe('Roll: unknown');
 	});
 
+	it('says no roll was needed for a failed save with no roll', () => {
+		const v = view(resolution({ outcomes: [outcome('gob', HitOutcome.SAVE_FAILED)] }));
+		expect(v.targets[0].roll).toBeNull();
+		expect(v.targets[0].rollNote).toBe('No roll needed');
+		expect(v.targets[0].outcome.text).toBe('Failed the save');
+	});
+
+	it('shows the roll, not the note, for a failed save that has a roll', () => {
+		const v = view(resolution({ outcomes: [outcome('gob', HitOutcome.SAVE_FAILED, { roll: roll(4) })] }));
+		expect(v.targets[0].rollNote).toBe('');
+	});
+
+	it('still says unknown for a passed save or a miss with no roll', () => {
+		const v = view(resolution({ outcomes: [outcome('a', HitOutcome.SAVE_SUCCEEDED), outcome('b', HitOutcome.MISS)] }));
+		expect(v.targets.map((t) => t.rollNote)).toEqual(['Roll: unknown', 'Roll: unknown']);
+	});
+
 	it('does not call a missing roll unknown when none was needed', () => {
 		const v = view(resolution({ outcomes: [outcome('gob', HitOutcome.AUTOMATIC)] }));
 		expect(v.targets[0].rollNote).toBe('');
@@ -197,6 +214,13 @@ describe('warnings', () => {
 		const texts = ['out_of_range', 'too_many_targets', 'not_enough_resource', 'extra_targets_ignored'].map(warningText);
 		expect(new Set(texts).size).toBe(4);
 		for (const t of texts) expect(t).not.toMatch(/_/);
+	});
+
+	it('have plain words for the two codes a token update can bring', () => {
+		for (const code of ['duration_not_tracked', 'no_hit_points']) {
+			expect(warningText(code)).not.toMatch(/_|server added a note/);
+		}
+		expect(warningText('duration_not_tracked')).not.toBe(warningText('no_hit_points'));
 	});
 
 	it('have a fallback for an unknown code that never shows the server message', () => {
@@ -316,6 +340,83 @@ describe('applied damage, healing and dropping to 0', () => {
 		expect(one(outcome('t1', HitOutcome.AUTOMATIC, { healing: 0 })).healing).toBeNull();
 	});
 
+	describe('healing rolls', () => {
+		const heal = (total: number, over: Parameters<typeof create<typeof RollResultSchema>>[1] = {}) =>
+			create(RollResultSchema, {
+				notation: '2d8+3',
+				label: 'Healing',
+				purpose: RollPurpose.HEALING,
+				total,
+				dice: [create(DieSchema, { sides: 8, value: 4 }), create(DieSchema, { sides: 8, value: 4 })],
+				...over
+			});
+
+		it('shows the dice and total of a heal with a roll, beside "Healed N"', () => {
+			const t = one(outcome('t1', HitOutcome.AUTOMATIC, { healing: 8, healingRolls: [heal(11)] }));
+			expect(t.healingRolls).toHaveLength(1);
+			expect(t.healingRolls[0].total).toBe(11);
+			expect(t.healingRolls[0].title).toBe('Healing');
+			expect(t.healingRolls[0].dice.map((d) => d.text)).toEqual(['d8: 4', 'd8: 4']);
+			expect(t.healing).toBe('Healed 8');
+		});
+
+		it('has no healing line for a flat step with no healing dice', () => {
+			const t = one(outcome('t1', HitOutcome.AUTOMATIC, { healing: 5 }));
+			expect(t.healingRolls).toEqual([]);
+			expect(t.healing).toBe('Healed 5');
+		});
+
+		it('keeps a healing roll out of the damage rolls', () => {
+			const t = one(
+				outcome('t1', HitOutcome.AUTOMATIC, { healing: 8, healingRolls: [heal(11)], damageRolls: [] })
+			);
+			expect(t.damageRolls).toEqual([]);
+		});
+
+		it('shows a redacted monster roll as a name and a total, with nothing invented', () => {
+			const hidden = create(RollResultSchema, { label: '', notation: '', total: 9, purpose: RollPurpose.HEALING });
+			const t = one(outcome('gob', HitOutcome.AUTOMATIC, { healing: 9, healingRolls: [hidden] }));
+			expect(t.healingRolls[0]).toMatchObject({ title: 'Healing', total: 9, dice: [], modifiers: [], notation: '' });
+		});
+
+		it('keeps the server label of a redacted roll when it has one', () => {
+			const hidden = create(RollResultSchema, { label: 'Second Wind', notation: '', total: 9 });
+			expect(one(outcome('t1', HitOutcome.AUTOMATIC, { healingRolls: [hidden] })).healingRolls[0].title).toBe('Second Wind');
+		});
+
+		it('puts the roll in the screen reader announcement', () => {
+			const v = view(
+				resolution({
+					outcomes: [outcome('t1', HitOutcome.AUTOMATIC, { healing: 8, healingRolls: [heal(11)] })]
+				})
+			);
+			expect(v.announcement).toBe('Brannoch used Longsword. Brannoch: Automatic, healed 8 (rolled 11).');
+		});
+
+		it('says the roll even when nothing was healed', () => {
+			const v = view(
+				resolution({ outcomes: [outcome('t1', HitOutcome.AUTOMATIC, { healing: 0, healingRolls: [heal(11)] })] })
+			);
+			expect(v.announcement).toBe('Brannoch used Longsword. Brannoch: Automatic, healing roll 11.');
+		});
+
+		it('says the heal, then the conditions applied, in one sentence', () => {
+			const v = view(
+				resolution({
+					outcomes: [
+						outcome('t1', HitOutcome.AUTOMATIC, { healing: 8, healingRolls: [heal(11)], effectsApplied: ['bless'] })
+					]
+				})
+			);
+			expect(v.announcement).toBe('Brannoch used Longsword. Brannoch: Automatic, healed 8 (rolled 11), bless.');
+		});
+
+		it('keeps the old sentence for a flat heal', () => {
+			const v = view(resolution({ outcomes: [outcome('t1', HitOutcome.AUTOMATIC, { healing: 8 })] }));
+			expect(v.announcement).toBe('Brannoch used Longsword. Brannoch: Automatic, healed 8.');
+		});
+	});
+
 	it('flags a drop to 0 and says nothing about death saves', () => {
 		const t = one(
 			outcome('gob', HitOutcome.HIT, {
@@ -343,6 +444,32 @@ describe('applied damage, healing and dropping to 0', () => {
 		expect(v.announcement).toBe(
 			'Brannoch used Longsword. Goblin: Hit, 7 fire (rolled 14), dropped to 0; Brannoch: Automatic, healed 8.'
 		);
+	});
+
+	it('shows applied conditions by name and an unknown id as sent', () => {
+		const t = one(outcome('gob', HitOutcome.SAVE_FAILED, { effectsApplied: ['poisoned', 'bless'] }));
+		expect(t.effects).toEqual(['Poisoned', 'bless']);
+		expect(one(outcome('gob', HitOutcome.HIT)).effects).toEqual([]);
+	});
+
+	it('says the condition in the announcement and has words for the immune warning', () => {
+		const v = view(
+			resolution({ outcomes: [outcome('gob', HitOutcome.SAVE_FAILED, { effectsApplied: ['poisoned'] })] })
+		);
+		expect(v.announcement).toContain('Goblin: Failed the save, Poisoned');
+		expect(warningText('condition_immune')).not.toMatch(/server added a note/);
+	});
+
+	it('gives the GM buttons the token id and the total applied damage of the row', () => {
+		const t = one(
+			outcome('gob', HitOutcome.HIT, {
+				damage: [dmg(DamageType.SLASHING, 6, 6), dmg(DamageType.FIRE, 7, 3)]
+			})
+		);
+		expect(t.tokenId).toBe('gob');
+		expect(t.appliedTotal).toBe(9);
+		const none = one(outcome('gob', HitOutcome.MISS));
+		expect(none.appliedTotal).toBeNull();
 	});
 
 	it('keeps untrusted names as plain text', () => {

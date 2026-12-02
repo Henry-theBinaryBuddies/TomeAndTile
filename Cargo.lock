@@ -1462,6 +1462,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tt-asset-pipeline",
+ "tt-cauldron-import",
  "tt-contracts",
  "tt-mock-server",
  "tt-rules",

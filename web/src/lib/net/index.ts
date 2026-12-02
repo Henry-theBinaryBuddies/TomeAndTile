@@ -3,6 +3,7 @@ export {
 	createGameClient,
 	backoffDelay,
 	tokenFromSearch,
+	CLOSE_UNAUTHORIZED,
 	MediaRequestError,
 	type GameClient,
 	type GameClientOptions,

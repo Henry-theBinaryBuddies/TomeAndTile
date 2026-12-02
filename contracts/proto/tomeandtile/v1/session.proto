@@ -422,6 +422,15 @@ message Hello {
   string session_token = 2;
   // Last event the client has applied; 0 for a fresh join.
   uint64 last_seq = 3;
+  // The `Snapshot.server_instance` the client's `last_seq` belongs to; empty
+  // on a fresh join. Resume rule (#126): if `last_seq` > 0, this equals the
+  // server's current instance, `last_seq` <= the campaign's current seq and
+  // the server still holds every event after it, the server skips the
+  // Snapshot and sends just the events after `last_seq` this viewer may
+  // receive (filtered like live events), in order, then continues live.
+  // Otherwise (a restart, a bad `last_seq`, a trimmed log) it sends a normal
+  // Snapshot, so the client must be ready for either as the first reply.
+  string server_instance = 4;
 }
 
 message Member {
@@ -443,10 +452,32 @@ message Snapshot {
   repeated Encounter encounters = 8;
   // The scene this viewer is currently on.
   string active_scene_id = 9;
+  // Random id the server picks at start-up. It changes on every restart,
+  // because the in-memory log and `seq` restart then. A client sends it back
+  // in `Hello.server_instance` with its `last_seq` to ask for a resume.
+  string server_instance = 10;
+  // The most recent chat-log events this viewer may see, oldest first, at
+  // most 200. Each is exactly what the server would have delivered live to
+  // this viewer (same filtering and redaction: no GM_ONLY rolls or hidden
+  // resolutions for a player, blank dice on a monster's roll). Their `seq`
+  // may be at or below `seq` above; they are for the chat log only and
+  // never change map state. Kinds: ChatPosted, DiceRolled (the chat log's
+  // roll lines), ResolutionUpdated (result cards) and EventUndone for one of
+  // those (so undone cards show as undone). A client replaces its chat log
+  // with these.
+  repeated Event history = 11;
 }
 
 // The server refused an intent outright (not permitted, malformed). Rule
 // violations are warnings on events, not rejections.
+//
+// Any client message after Hello (an intent or a MediaTokenRequest) can also
+// be refused with code "rate_limited" (#136): each connection has a token
+// bucket of 40 messages that refills at 20 per second. The refused message
+// is not applied; client_intent_id is echoed (empty for a MediaTokenRequest).
+// A connection that keeps flooding (more than 200 refusals in 10 seconds) is
+// closed; reconnecting gives a fresh bucket. Clients should slow down and may
+// resend after a moment.
 message IntentRejected {
   string client_intent_id = 1;
   // Stable machine code, e.g. "not_permitted".

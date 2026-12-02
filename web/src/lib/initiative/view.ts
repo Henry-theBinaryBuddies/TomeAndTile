@@ -70,3 +70,18 @@ export function turnAnnouncement(view: InitiativeView): string {
 		? `Round ${view.round}`
 		: `Round ${view.round}. It is ${view.currentName}'s turn.`;
 }
+
+/**
+ * One unique key per row that stays with the combatant when the order changes: the token id,
+ * with "#2", "#3" for a token that appears again (a creature that acts twice). Rows and typed
+ * but unsent initiative values are kept by this key, so a move never hands one combatant's
+ * controls or draft to another.
+ */
+export function rowKeys(rows: readonly Pick<InitiativeRow, 'tokenId'>[]): string[] {
+	const seen = new Map<string, number>();
+	return rows.map((r) => {
+		const n = (seen.get(r.tokenId) ?? 0) + 1;
+		seen.set(r.tokenId, n);
+		return n === 1 ? r.tokenId : `${r.tokenId}#${n}`;
+	});
+}

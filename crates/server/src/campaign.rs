@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use prost::Message as _;
 use tt_contracts::v1::{
     effect_step, event, intent, AssetRef, ChatPosted, Combatant, CreateTokenIntent, Creature,
     CreatureSize, CreatureUpserted, DiceRolled, Encounter, EncounterEnded, EncounterUpdated,
@@ -24,6 +25,10 @@ use tt_rules::dice::{self, Expr};
 use crate::ids::IdSource;
 use crate::rng::RollSource;
 
+/// Most events `Campaign::log` keeps (#136); the oldest are dropped. Undo
+/// groups whose first event is dropped go with them (`unknown_event`), and a
+/// resume older than the log gets a Snapshot.
+pub const MAX_LOG_EVENTS: usize = 5000;
 /// Longest chat text, in characters.
 pub const MAX_CHAT_CHARS: usize = 2000;
 /// Longest dice label, in characters.
@@ -45,6 +50,10 @@ pub const MAX_TEMP_HP: i32 = 999;
 
 /// Most creatures one campaign may hold.
 pub const MAX_CREATURES: usize = 500;
+/// Most bytes all creatures of a campaign may take together, counted as
+/// encoded protobuf length (#136). An import that would pass it is refused
+/// with `campaign_full`.
+pub const MAX_CREATURE_BYTES_TOTAL: usize = 16 * 1024 * 1024;
 /// Longest imported creature name, in characters.
 pub const MAX_CREATURE_NAME_CHARS: usize = 120;
 /// Most abilities on one imported creature.
@@ -134,6 +143,20 @@ pub struct AppliedGroup {
     pub undone: bool,
 }
 
+/// Copy of the tokens and creatures for undo and change detection. Counts its
+/// calls in tests so a test can see which intents skip it.
+fn before_state(tokens: &[Token], creatures: &[Creature]) -> (Vec<Token>, Vec<Creature>) {
+    #[cfg(test)]
+    BEFORE_STATE_COPIES.with(|n| n.set(n.get() + 1));
+    (tokens.to_vec(), creatures.to_vec())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times `before_state` ran on this thread (tests only).
+    pub(crate) static BEFORE_STATE_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// All state of one campaign, held in memory.
 #[derive(Debug, Clone, Default)]
 pub struct Campaign {
@@ -149,7 +172,8 @@ pub struct Campaign {
     pub assets: HashMap<String, AssetRef>,
     /// Sequence number of the last event; 0 before any.
     pub seq: u64,
-    /// Append-only event log, unfiltered (server-side only).
+    /// Event log, unfiltered (server-side only). Append-only, except that the
+    /// oldest events are dropped beyond [`MAX_LOG_EVENTS`].
     pub log: Vec<Event>,
     /// One entry per applied intent, in `seq` order; see [`AppliedGroup`].
     pub groups: Vec<AppliedGroup>,
@@ -234,6 +258,42 @@ impl Campaign {
         self.assets.entry(asset.asset_id.clone()).or_insert(asset);
     }
 
+    /// Give the seed's image references their stored file. A seed names a
+    /// level background, token image or creature portrait by `asset_id`
+    /// alone (with an empty `url`), because the address depends on where the
+    /// server runs; once the asset directory has been read, each such
+    /// reference becomes the registered record (url, size, media type).
+    /// References that already carry a `url` are left as they are. Returns
+    /// the ids still without a stored file, for a start-up note.
+    pub fn resolve_seed_assets(&mut self) -> Vec<String> {
+        let assets = &self.assets;
+        let mut missing = Vec::new();
+        let mut fill = |slot: &mut Option<AssetRef>| {
+            let Some(r) = slot.as_mut() else { return };
+            if !r.url.is_empty() || r.asset_id.is_empty() {
+                return;
+            }
+            match assets.get(&r.asset_id) {
+                Some(stored) => *r = stored.clone(),
+                None => {
+                    if !missing.contains(&r.asset_id) {
+                        missing.push(r.asset_id.clone());
+                    }
+                }
+            }
+        };
+        for level in self.scenes.iter_mut().flat_map(|s| s.levels.iter_mut()) {
+            fill(&mut level.background);
+        }
+        for token in &mut self.tokens {
+            fill(&mut token.image);
+        }
+        for creature in &mut self.creatures {
+            fill(&mut creature.portrait);
+        }
+        missing
+    }
+
     /// Add or replace a creature sheet that came from an import (ADR 0015),
     /// as the GM `actor_user_id`. Not an intent: the HTTP layer calls it
     /// after parsing the file. Order of refusals: `not_permitted`,
@@ -285,6 +345,23 @@ impl Campaign {
             return Err(Rejection::new(
                 "too_many_creatures",
                 format!("the campaign already has {MAX_CREATURES} creatures"),
+            ));
+        }
+        let new_len = creature.encoded_len();
+        let others: usize = self
+            .creatures
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| Some(*i) != existing)
+            .map(|(_, c)| c.encoded_len())
+            .sum();
+        if others + new_len > MAX_CREATURE_BYTES_TOTAL {
+            return Err(Rejection::new(
+                "campaign_full",
+                format!(
+                    "the campaign's creatures would take more than {} MiB in all",
+                    MAX_CREATURE_BYTES_TOTAL / (1024 * 1024)
+                ),
             ));
         }
 
@@ -354,6 +431,7 @@ impl Campaign {
             before_creatures: Vec::new(),
             undone: false,
         });
+        self.trim_log();
         Ok(ImportOutcome {
             event,
             token_events,
@@ -392,8 +470,17 @@ impl Campaign {
         let Some(kind) = intent.kind else {
             return Err(Rejection::new("malformed_intent", "the intent has no kind"));
         };
-        let tokens_before = self.tokens.clone();
-        let creatures_before = self.creatures.clone();
+        // Intents that never touch tokens, creatures or encounters skip the
+        // before-state copy (#136); anything not listed keeps it.
+        let touches_stock = !matches!(
+            kind,
+            intent::Kind::Chat(_) | intent::Kind::RollDice(_) | intent::Kind::SetLevelBackground(_)
+        );
+        let (tokens_before, creatures_before) = if touches_stock {
+            before_state(&self.tokens, &self.creatures)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let group_kind = match &kind {
             intent::Kind::MoveToken(_) => GroupKind::Move,
             intent::Kind::UseAbility(_)
@@ -446,9 +533,14 @@ impl Campaign {
             self.log.push(event.clone());
             events.push(event);
         }
-        let changed_token_ids = changed_ids(&tokens_before, &self.tokens, |t| &t.token_id);
-        let changed_creature_ids =
-            changed_ids(&creatures_before, &self.creatures, |c| &c.creature_id);
+        let (changed_token_ids, changed_creature_ids) = if touches_stock {
+            (
+                changed_ids(&tokens_before, &self.tokens, |t| &t.token_id),
+                changed_ids(&creatures_before, &self.creatures, |c| &c.creature_id),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let undoable = matches!(group_kind, GroupKind::Move | GroupKind::Edit);
         let (before_tokens, before_creatures) = if undoable {
             (
@@ -478,7 +570,22 @@ impl Campaign {
             before_creatures,
             undone: false,
         });
+        self.trim_log();
         Ok(events)
+    }
+
+    /// Keep at most [`MAX_LOG_EVENTS`] events (the newest) and drop the undo
+    /// groups whose first event is no longer in the log, so `groups` stays
+    /// bounded too. Undo of a dropped group answers `unknown_event`.
+    fn trim_log(&mut self) {
+        let excess = self.log.len().saturating_sub(MAX_LOG_EVENTS);
+        if excess == 0 {
+            return;
+        }
+        self.log.drain(..excess);
+        let oldest = self.log.first().map_or(u64::MAX, |e| e.seq);
+        let dropped = self.groups.partition_point(|g| g.first_seq < oldest);
+        self.groups.drain(..dropped);
     }
 
     /// `UseAbilityIntent`: resolve an attack ability with the rules engine.

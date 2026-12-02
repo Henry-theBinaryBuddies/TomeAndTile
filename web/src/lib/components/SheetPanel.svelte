@@ -1,8 +1,12 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
-	import { RollMode } from '@tomeandtile/contracts';
+	import { Role, RollMode } from '@tomeandtile/contracts';
+	import { canEditConditions, conditionList, immunityList, roundOf } from '../conditions';
+	import { noSheetText } from '../status';
+	import ConditionChips from './ConditionChips.svelte';
+	import ConditionEditor from './ConditionEditor.svelte';
 	import { getGameClient } from '../net';
-	import { rejectionText } from '../chat';
+	import { rejectionText, rememberUse } from '../chat';
 	import {
 		abilityGroups,
 		actingTokenId,
@@ -12,6 +16,7 @@
 		endTargeting,
 		keepTargeting,
 		limitWarning,
+		liveState,
 		pickCount,
 		pickToken,
 		picksTargets,
@@ -50,8 +55,38 @@
 		const id = current ? actingTokenId(current, chosenTokenId) : null;
 		return id ? $panelState.tokens[id] : undefined;
 	});
-	const block = $derived(creature ? statBlockView(creature, actingToken) : null);
-	const groups = $derived(creature ? abilityGroups(creature) : []);
+	// The token's own pools and recharge marks, when this viewer may see them (see liveState). Two
+	// tokens of one creature keep their own, so this follows the token that acts.
+	const live = $derived(
+		creature
+			? liveState(actingToken, creature, {
+					userId: $panelState.userId,
+					isGm: $panelState.role === Role.GM
+				})
+			: undefined
+	);
+	const block = $derived(creature ? statBlockView(creature, actingToken, live) : null);
+	const conditions = $derived(conditionList(
+			actingToken,
+			creature,
+			$panelState.tokens,
+			actingToken ? roundOf($panelState.encounters, actingToken.tokenId) : undefined
+		));
+	const immunities = $derived(immunityList(creature));
+	const isGm = $derived(canEditConditions($panelState.role));
+	let editing = $state(false);
+	let editButton = $state<HTMLButtonElement>();
+	async function closeEditor() {
+		editing = false;
+		await tick();
+		editButton?.focus();
+	}
+	// Another character or token: the editor was for the one before.
+	$effect(() => {
+		actingId;
+		untrack(() => (editing = false));
+	});
+	const groups = $derived(creature ? abilityGroups(creature, live) : []);
 	const canAct = $derived(actingId !== null);
 
 	// ---- targeting ----
@@ -115,6 +150,13 @@
 		sendNote = '';
 		sentId = id;
 		sentName = targeting.abilityName;
+		// So the GM's Re-roll on the result can send the same use again.
+		rememberUse(id, {
+			sourceTokenId: actingId,
+			abilityId: targeting.abilityId,
+			targetTokenIds: picksTargets(targeting) ? [...targeting.picks] : [],
+			mode: targeting.mode
+		});
 		stop();
 	}
 
@@ -140,7 +182,7 @@
 {#if !$panelState.joined}
 	<p class="empty">Connecting…</p>
 {:else if !current || !creature || !block}
-	<p class="empty">No character sheet to show yet.</p>
+	<p class="empty">{noSheetText({ role: $panelState.role })}</p>
 {:else}
 	<div class="sheet">
 		<header class="who">
@@ -277,12 +319,34 @@
 		{:else}
 			<p class="note">Ability scores: unknown.</p>
 		{/if}
+		<section class="conditions" aria-label="Conditions">
+			<p class="line"><strong>Conditions:</strong></p>
+			<ConditionChips list={conditions} />
+			{#if immunities.length > 0}
+				<p class="line">
+					<strong>Condition immunities:</strong>
+					{immunities.map((i) => i.name).join(', ')}
+				</p>
+			{/if}
+			{#if isGm && actingId}
+				{#if editing}
+					<!-- Keyed: a different acting token starts a new editor, not the old boxes. -->
+					{#key actingId}
+						<ConditionEditor tokenId={actingId} onclose={closeEditor} />
+					{/key}
+				{:else}
+					<button type="button" bind:this={editButton} onclick={() => (editing = true)}>
+						Edit conditions
+					</button>
+				{/if}
+			{/if}
+		</section>
 		{#each block.lists as list (list.label)}
 			<p class="line"><strong>{list.label}:</strong> {list.value}</p>
 		{/each}
 		{#if block.resources.length > 0}
 			<p class="line">
-				<strong>Resources:</strong>
+				<strong>{block.resourcesLive ? 'Resources' : 'Resources (stat block maximums)'}:</strong>
 				{block.resources.map((r) => `${r.label} ${r.value}`).join(', ')}
 			</p>
 		{/if}
@@ -370,8 +434,12 @@
 		color: var(--muted);
 	}
 	.picker select {
-		min-height: 44px;
 		max-width: 100%;
+	}
+	@media (max-width: 640px) {
+		.picker select {
+			min-height: 44px;
+		}
 	}
 	.stats {
 		display: flex;
@@ -442,9 +510,13 @@
 		overflow-wrap: anywhere;
 	}
 	.use {
-		min-height: 44px;
 		padding: 0 0.8rem;
 		font-weight: 600;
+	}
+	@media (max-width: 640px) {
+		.use {
+			min-height: 44px;
+		}
 	}
 	.plain {
 		font-weight: 600;
@@ -492,13 +564,17 @@
 		padding: 0;
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.4rem;
+		gap: 0.6rem;
 	}
 	.tokens button {
-		min-height: 44px;
 		padding: 0 0.8rem;
 		max-width: 100%;
 		overflow-wrap: anywhere;
+	}
+	@media (max-width: 640px) {
+		.tokens button {
+			min-height: 44px;
+		}
 	}
 	.tokens button.picked {
 		border-color: var(--accent);
@@ -520,7 +596,7 @@
 	.mode {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.3rem 0.9rem;
+		gap: 0.6rem 0.9rem;
 		border: 1px solid var(--border);
 		border-radius: 8px;
 		margin: 0;
@@ -535,15 +611,32 @@
 		display: flex;
 		gap: 0.3rem;
 		align-items: center;
-		min-height: 44px;
+	}
+	@media (max-width: 640px) {
+		.mode label {
+			min-height: 44px;
+		}
+	}
+	/* Confirm and Cancel stay on screen however long the target list is (#113). */
+	.targeting .actions {
+		position: sticky;
+		bottom: -0.8rem; /* the panel body pads 0.8rem; stick to its edge */
+		z-index: 1;
+		padding: 0.5rem 0;
+		background: var(--panel-head);
+		box-shadow: 0 -6px 8px -4px rgb(0 0 0 / 0.4);
 	}
 	.actions {
 		display: flex;
-		gap: 0.5rem;
+		gap: 0.6rem;
 	}
 	.actions button {
-		min-height: 44px;
 		padding: 0 1rem;
+	}
+	@media (max-width: 640px) {
+		.actions button {
+			min-height: 44px;
+		}
 	}
 	.small-print {
 		font-size: 0.75rem;

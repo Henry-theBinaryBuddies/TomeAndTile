@@ -13,6 +13,10 @@
 	import ChatPanel from './ChatPanel.svelte';
 	import InitiativePanel from './InitiativePanel.svelte';
 	import MapImageControl from './MapImageControl.svelte';
+	import CreatureImport from './CreatureImport.svelte';
+	import PlaceCreature from './PlaceCreature.svelte';
+	import RemoveToken from './RemoveToken.svelte';
+	import { canUseGmTools } from '../gmtools';
 	import VideoPanel from './VideoPanel.svelte';
 	import SheetPanel from './SheetPanel.svelte';
 
@@ -22,6 +26,7 @@
 
 	const { state: gameState } = getGameClient();
 	const isGm = $derived($gameState.role === Role.GM);
+	const gmTools = $derived(canUseGmTools($gameState.role));
 
 	const HINTS: Record<Exclude<PanelId, 'chat' | 'initiative' | 'video' | 'sheet'>, string> = {
 		tools: 'GM tools will appear here.'
@@ -36,6 +41,11 @@
 			? `left:${panel.rect.x}px;top:${panel.rect.y}px;width:${panel.rect.w}px;` +
 					(collapsed ? '' : `height:${panel.rect.h}px;`)
 			: undefined
+	);
+
+	// A docked panel's room in its dock. Dragging a divider changes the shares.
+	const dockStyle = $derived(
+		mode === 'docked' && !collapsed ? `flex-grow:${panel.share}` : undefined
 	);
 
 	function onPlacement(e: Event) {
@@ -77,7 +87,8 @@
 <section
 	class="panel {mode}"
 	class:collapsed
-	style={floatStyle}
+	id="panel-{id}"
+	style={floatStyle ?? dockStyle}
 	data-panel={id}
 	aria-labelledby="panel-{id}-title"
 >
@@ -101,11 +112,14 @@
 				>✕</button
 			>
 		{:else}
-			<select aria-label="{title} position" value={panel.placement} onchange={onPlacement}>
-				{#each PLACEMENTS as placement (placement)}
-					<option value={placement}>{PLACEMENT_LABELS[placement]}</option>
-				{/each}
-			</select>
+			<!-- A collapsed panel is only a small labelled tab: its title and the button to open it. -->
+			{#if !collapsed}
+				<select aria-label="{title} position" value={panel.placement} onchange={onPlacement}>
+					{#each PLACEMENTS as placement (placement)}
+						<option value={placement}>{PLACEMENT_LABELS[placement]}</option>
+					{/each}
+				</select>
+			{/if}
 			<button
 				type="button"
 				class="icon"
@@ -124,6 +138,13 @@
 				<InitiativePanel />
 			{:else if id === 'tools' && isGm}
 				<MapImageControl />
+				{#if gmTools}
+					<div class="gm-tools">
+						<CreatureImport />
+						<PlaceCreature />
+						<RemoveToken />
+					</div>
+				{/if}
 			{:else if id === 'video'}
 				<VideoPanel />
 			{:else if id === 'sheet'}

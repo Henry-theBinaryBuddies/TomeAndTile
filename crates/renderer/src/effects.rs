@@ -1,0 +1,673 @@
+//! Short spell and attack animations, played when an ability resolution
+//! arrives live. Pure: a `Resolution` plus token placements and the time
+//! become effect instances (`plan`), and an instance plus a time become glow
+//! quads in world space (`Instance::quads_at`). The model owns an `Effects`
+//! and turns the quads into draw items. No browser, no GPU; tested natively.
+//!
+//! Privacy: an effect is placed only at tokens the caller can place. A token
+//! the renderer never received (a hidden token, for a player) has no
+//! placement, so it is skipped: a target it does not have gets nothing, and a
+//! source it does not have gets no projectile (the effect plays on the target
+//! alone, which gives nothing away).
+
+use std::collections::{HashSet, VecDeque};
+use std::f64::consts::{PI, TAU};
+
+use tt_contracts::v1::{DamageType, HitOutcome, Resolution, ResolutionState, TargetOutcome};
+
+use crate::camera::Pt;
+use crate::draw::{Color, GlowShape};
+
+/// At most this many instances play at once; more are dropped, so a flood of
+/// resolutions cannot hurt the frame rate.
+pub const MAX_INSTANCES: usize = 32;
+/// Resolution ids remembered so a repeated `ResolutionUpdated` never plays
+/// twice.
+const SEEN_CAP: usize = 512;
+/// Delay between the targets of one resolution, so an area spell reads as one
+/// rippling burst; the total spread is capped.
+pub const STAGGER_MS: f64 = 70.0;
+const MAX_STAGGER_MS: f64 = 420.0;
+/// An event this much older (by the server clock, after allowing for skew and
+/// latency) than the freshest one seen is history being replayed, not news.
+pub const STALE_MS: f64 = 4000.0;
+/// Source and target edges closer than this many cells: melee (a slash on the
+/// target) instead of a projectile.
+const MELEE_GAP_CELLS: f64 = 0.5;
+
+const TRAVEL_MIN_MS: f64 = 220.0;
+const TRAVEL_MAX_MS: f64 = 520.0;
+const TRAVEL_MS_PER_CELL: f64 = 28.0;
+const IMPACT_MS: f64 = 450.0;
+const CRIT_IMPACT_MS: f64 = 620.0;
+const SLASH_MS: f64 = 260.0;
+const AURA_MS: f64 = 900.0;
+const HEAL_MS: f64 = 1000.0;
+const DROP_MS: f64 = 700.0;
+
+const HEAL_GREEN: Color = [0.45, 1.0, 0.55, 1.0];
+const HEAL_GOLD: Color = [1.0, 0.85, 0.35, 1.0];
+const DROP_DARK: Color = [0.05, 0.0, 0.08, 1.0];
+/// A damage type the renderer could not learn: soft white.
+pub const UNKNOWN_COLOR: Color = [0.92, 0.92, 1.0, 1.0];
+
+/// Glow colour for a damage type (`DamageType` as i32; unknown values give
+/// soft white).
+pub fn damage_color(damage_type: i32) -> Color {
+    match DamageType::try_from(damage_type) {
+        Ok(DamageType::Fire) => [1.0, 0.52, 0.12, 1.0],
+        Ok(DamageType::Cold) => [0.62, 0.86, 1.0, 1.0],
+        Ok(DamageType::Lightning) => [0.86, 0.8, 1.0, 1.0],
+        Ok(DamageType::Acid) => [0.45, 1.0, 0.22, 1.0],
+        Ok(DamageType::Poison) => [0.62, 0.8, 0.18, 1.0],
+        Ok(DamageType::Necrotic) => [0.6, 0.22, 0.85, 1.0],
+        Ok(DamageType::Radiant) => [1.0, 0.93, 0.62, 1.0],
+        Ok(DamageType::Thunder) => [0.35, 0.55, 1.0, 1.0],
+        Ok(DamageType::Force) => [1.0, 0.3, 0.85, 1.0],
+        Ok(DamageType::Psychic) => [1.0, 0.5, 0.75, 1.0],
+        Ok(DamageType::Bludgeoning | DamageType::Piercing | DamageType::Slashing) => {
+            [0.86, 0.86, 0.82, 1.0]
+        }
+        _ => UNKNOWN_COLOR,
+    }
+}
+
+/// Where a token is, as the viewer sees it: centre and radius, world units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    pub center: Pt,
+    pub radius: f64,
+}
+
+/// What a target's outcome looked like, for the impact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Impact {
+    Hit,
+    Critical,
+    Miss,
+    /// Saved: a smaller, dimmer burst.
+    Resisted,
+}
+
+impl Impact {
+    fn of(outcome: i32) -> Impact {
+        match HitOutcome::try_from(outcome) {
+            Ok(HitOutcome::CriticalHit) => Impact::Critical,
+            Ok(HitOutcome::Miss) => Impact::Miss,
+            Ok(HitOutcome::SaveSucceeded) => Impact::Resisted,
+            _ => Impact::Hit,
+        }
+    }
+}
+
+/// The kind of one playing effect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    /// A bolt from `from` to `to`, then the impact (none on a miss: the bolt
+    /// flies past `to` and fades).
+    Projectile { from: Pt, to: Pt, impact: Impact },
+    /// A slash arc across the target, then the impact. `angle` is the
+    /// direction from source to target (radians, y down).
+    Melee { at: Pt, angle: f64, impact: Impact },
+    /// A rising ring and sparkles: a self-buff or an effect with no distinct
+    /// source.
+    Aura { at: Pt },
+    /// Green and gold sparkles rising.
+    Heal { at: Pt },
+    /// A short dark pulse: the target dropped to 0 HP.
+    Drop { at: Pt },
+}
+
+/// One effect on one target.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Instance {
+    pub kind: Kind,
+    /// Milliseconds on the host clock when it starts (may be in the future,
+    /// for staggered and follow-up effects).
+    pub start_ms: f64,
+    pub duration_ms: f64,
+    /// World radius of the target token (sizes scale with it).
+    pub radius: f64,
+    /// World size of one grid cell.
+    pub cell: f64,
+    pub color: Color,
+    /// `seq` of the event that started it, so an undo can cancel it before
+    /// it begins.
+    pub seq: u64,
+}
+
+/// One glow quad, in world space. `half_len` runs along `angle`; for round
+/// shapes it equals `half_width`. `color` alpha is the quad's opacity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Quad {
+    pub shape: GlowShape,
+    pub center: Pt,
+    pub half_len: f64,
+    pub half_width: f64,
+    pub angle: f64,
+    pub color: Color,
+    pub param: f32,
+    /// Added to what is beneath (light), or drawn over it (the dark pulse).
+    pub additive: bool,
+}
+
+/// The inputs `plan` needs from the scene.
+pub struct PlanInput<'a> {
+    /// Placement of a token the viewer may see on the current view, or None.
+    pub place: &'a dyn Fn(&str) -> Option<Placement>,
+    /// Damage type of the source's ability step `step_index` from its sheet,
+    /// when the viewer has the sheet; None otherwise.
+    pub sheet_type: &'a dyn Fn(u32) -> Option<i32>,
+    pub cell: f64,
+    pub now_ms: f64,
+    pub seq: u64,
+}
+
+/// The effects for one finished resolution. Targets the input cannot place
+/// are skipped; an unplaceable source means no projectile.
+pub fn plan(res: &Resolution, input: &PlanInput) -> Vec<Instance> {
+    let cell = if input.cell.is_finite() && input.cell > 0.0 {
+        input.cell
+    } else {
+        1.0
+    };
+    let source = (!res.source_token_id.is_empty())
+        .then(|| (input.place)(&res.source_token_id))
+        .flatten();
+    let mut out = Vec::new();
+    let mut index = 0usize;
+    for o in &res.outcomes {
+        let Some(target) = (input.place)(&o.token_id) else {
+            continue;
+        };
+        let start = input.now_ms + (index as f64 * STAGGER_MS).min(MAX_STAGGER_MS);
+        index += 1;
+        let base = Instance {
+            kind: Kind::Aura { at: target.center },
+            start_ms: start,
+            duration_ms: AURA_MS,
+            radius: target.radius.max(cell * 0.25),
+            cell,
+            color: color_of(o, input),
+            seq: input.seq,
+        };
+        let healing_only = o.healing > 0 && o.damage.is_empty() && o.damage_rolls.is_empty();
+        let distinct = source.filter(|_| o.token_id != res.source_token_id);
+        // When the hit lands, for the follow-ups.
+        let mut landed = start;
+        if healing_only {
+            // Healing is shown by the sparkles alone.
+        } else if let Some(src) = distinct {
+            let impact = Impact::of(o.outcome);
+            let (dx, dy) = (
+                target.center.x - src.center.x,
+                target.center.y - src.center.y,
+            );
+            let dist = (dx * dx + dy * dy).sqrt();
+            let gap = dist - src.radius - target.radius;
+            if gap <= MELEE_GAP_CELLS * cell {
+                let angle = if dist > 1e-6 { dy.atan2(dx) } else { 0.0 };
+                landed = start + SLASH_MS;
+                out.push(Instance {
+                    kind: Kind::Melee {
+                        at: target.center,
+                        angle,
+                        impact,
+                    },
+                    duration_ms: SLASH_MS + impact_ms(impact),
+                    ..base.clone()
+                });
+            } else {
+                let travel = travel_ms(dist / cell);
+                landed = start + travel;
+                out.push(Instance {
+                    kind: Kind::Projectile {
+                        from: src.center,
+                        to: target.center,
+                        impact,
+                    },
+                    duration_ms: travel + impact_ms(impact),
+                    ..base.clone()
+                });
+            }
+        } else {
+            out.push(base.clone());
+        }
+        if o.healing > 0 {
+            out.push(Instance {
+                kind: Kind::Heal { at: target.center },
+                start_ms: landed,
+                duration_ms: HEAL_MS,
+                color: HEAL_GREEN,
+                ..base.clone()
+            });
+        }
+        if o.dropped_to_zero {
+            out.push(Instance {
+                kind: Kind::Drop { at: target.center },
+                start_ms: landed,
+                duration_ms: DROP_MS,
+                color: DROP_DARK,
+                ..base
+            });
+        }
+    }
+    out
+}
+
+/// The colour for one outcome: the applied damage's type when the viewer got
+/// it, else the source sheet's type for that step, else soft white.
+fn color_of(o: &TargetOutcome, input: &PlanInput) -> Color {
+    let known = |t: &i32| *t != DamageType::Unspecified as i32;
+    let ty = o
+        .damage
+        .iter()
+        .map(|d| d.r#type)
+        .find(known)
+        .or_else(|| (input.sheet_type)(o.step_index).filter(known));
+    ty.map_or(UNKNOWN_COLOR, damage_color)
+}
+
+fn travel_ms(cells: f64) -> f64 {
+    let ms = TRAVEL_MIN_MS + cells.max(0.0) * TRAVEL_MS_PER_CELL;
+    if ms.is_finite() {
+        ms.clamp(TRAVEL_MIN_MS, TRAVEL_MAX_MS)
+    } else {
+        TRAVEL_MAX_MS
+    }
+}
+
+fn impact_ms(impact: Impact) -> f64 {
+    match impact {
+        Impact::Critical => CRIT_IMPACT_MS,
+        // The miss still needs time to fly on and fade.
+        _ => IMPACT_MS,
+    }
+}
+
+fn lerp(a: Pt, b: Pt, t: f64) -> Pt {
+    Pt::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+}
+
+fn ease_out(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t) * (1.0 - t)
+}
+
+fn with_alpha(c: Color, a: f64) -> Color {
+    [
+        c[0],
+        c[1],
+        c[2],
+        (f64::from(c[3]) * a.clamp(0.0, 1.0)) as f32,
+    ]
+}
+
+/// Mix towards white, for hot cores.
+fn whiter(c: Color, k: f32) -> Color {
+    [
+        c[0] + (1.0 - c[0]) * k,
+        c[1] + (1.0 - c[1]) * k,
+        c[2] + (1.0 - c[2]) * k,
+        c[3],
+    ]
+}
+
+fn glow(center: Pt, r: f64, color: Color) -> Quad {
+    Quad {
+        shape: GlowShape::Glow,
+        center,
+        half_len: r,
+        half_width: r,
+        angle: 0.0,
+        color,
+        param: 0.0,
+        additive: true,
+    }
+}
+
+impl Instance {
+    pub fn end_ms(&self) -> f64 {
+        self.start_ms + self.duration_ms
+    }
+
+    /// The quads for this instance at `now_ms` (none before it starts or
+    /// after it ends).
+    pub fn quads_at(&self, now_ms: f64) -> Vec<Quad> {
+        let u = now_ms - self.start_ms;
+        let mut q = Vec::new();
+        if !(0.0..self.duration_ms).contains(&u) {
+            return q;
+        }
+        let cell = self.cell;
+        match self.kind {
+            Kind::Projectile { from, to, impact } => {
+                let travel = self.duration_ms - impact_ms(impact);
+                let dx = to.x - from.x;
+                let dy = to.y - from.y;
+                let dist = (dx * dx + dy * dy).sqrt().max(1e-6);
+                let (ux, uy) = (dx / dist, dy / dist);
+                let width = cell * 0.11;
+                if impact == Impact::Miss {
+                    // Aim a little aside and fly past, fading over the second half.
+                    let aside = Pt::new(
+                        to.x - uy * self.radius * 0.9 + ux * cell * 1.2,
+                        to.y + ux * self.radius * 0.9 + uy * cell * 1.2,
+                    );
+                    let p = (u / self.duration_ms).clamp(0.0, 1.0);
+                    let fade = 1.0 - ((p - 0.5) / 0.5).clamp(0.0, 1.0);
+                    push_bolt(&mut q, from, aside, p, width, self.color, fade);
+                    return q;
+                }
+                if u < travel {
+                    let p = u / travel.max(1.0);
+                    push_bolt(&mut q, from, to, p, width, self.color, 1.0);
+                } else {
+                    push_impact(&mut q, to, (u - travel) / impact_ms(impact), self, impact);
+                }
+            }
+            Kind::Melee { at, angle, impact } => {
+                let v = u / SLASH_MS;
+                if u < SLASH_MS || impact == Impact::Miss {
+                    let dim = if impact == Impact::Miss { 0.55 } else { 1.0 };
+                    let fade = if u < SLASH_MS {
+                        1.0
+                    } else {
+                        1.0 - (u - SLASH_MS) / (self.duration_ms - SLASH_MS).max(1.0)
+                    };
+                    let r = self.radius * 1.25;
+                    q.push(Quad {
+                        shape: GlowShape::Arc,
+                        center: at,
+                        half_len: r,
+                        half_width: r,
+                        // The arc sweeps across the line of attack.
+                        angle: angle + PI * 0.5,
+                        color: with_alpha(whiter(self.color, 0.25), dim * fade),
+                        param: v.clamp(0.0, 1.0) as f32,
+                        additive: true,
+                    });
+                } else {
+                    let impact_t = (u - SLASH_MS) / (self.duration_ms - SLASH_MS).max(1.0);
+                    push_impact(&mut q, at, impact_t, self, impact);
+                }
+            }
+            Kind::Aura { at } => {
+                let v = u / self.duration_ms;
+                let fade = 1.0 - v;
+                q.push(Quad {
+                    shape: GlowShape::Ring,
+                    center: Pt::new(at.x, at.y - self.radius * 0.3 * v),
+                    half_len: self.radius * 1.3,
+                    half_width: self.radius * 1.3,
+                    angle: 0.0,
+                    color: with_alpha(self.color, fade * 0.9),
+                    param: (0.35 + 0.6 * ease_out(v)) as f32,
+                    additive: true,
+                });
+                q.push(glow(
+                    at,
+                    self.radius * 1.1,
+                    with_alpha(self.color, fade * 0.35),
+                ));
+                push_sparkles(&mut q, at, v, self.radius, 6, |_| self.color, cell);
+            }
+            Kind::Heal { at } => {
+                let v = u / self.duration_ms;
+                q.push(glow(
+                    at,
+                    self.radius * 1.2,
+                    with_alpha(HEAL_GREEN, (1.0 - v) * 0.35),
+                ));
+                push_sparkles(
+                    &mut q,
+                    at,
+                    v,
+                    self.radius,
+                    8,
+                    |i| if i % 2 == 0 { HEAL_GREEN } else { HEAL_GOLD },
+                    cell,
+                );
+            }
+            Kind::Drop { at } => {
+                let v = u / self.duration_ms;
+                q.push(Quad {
+                    additive: false,
+                    ..glow(
+                        at,
+                        self.radius * (1.0 + 0.5 * v),
+                        with_alpha(DROP_DARK, 0.8 * (PI * v).sin()),
+                    )
+                });
+            }
+        }
+        q
+    }
+}
+
+/// A streak whose head is `p` of the way from `from` to `to`, with a short
+/// tail and a bright head.
+fn push_bolt(q: &mut Vec<Quad>, from: Pt, to: Pt, p: f64, width: f64, color: Color, alpha: f64) {
+    let p = p.clamp(0.0, 1.0);
+    let head = lerp(from, to, p);
+    let tail = lerp(from, to, (p - 0.3).max(0.0));
+    let (dx, dy) = (head.x - tail.x, head.y - tail.y);
+    let len = (dx * dx + dy * dy).sqrt();
+    let angle = if len > 1e-6 {
+        dy.atan2(dx)
+    } else {
+        (to.y - from.y).atan2(to.x - from.x)
+    };
+    q.push(Quad {
+        shape: GlowShape::Streak,
+        center: lerp(tail, head, 0.5),
+        half_len: len * 0.5 + width,
+        half_width: width,
+        angle,
+        color: with_alpha(color, 0.95 * alpha),
+        param: 0.0,
+        additive: true,
+    });
+    q.push(glow(
+        head,
+        width * 2.4,
+        with_alpha(whiter(color, 0.5), alpha),
+    ));
+}
+
+/// The burst where a hit lands; `v` runs 0..1 over the impact.
+fn push_impact(q: &mut Vec<Quad>, at: Pt, v: f64, inst: &Instance, impact: Impact) {
+    let v = v.clamp(0.0, 1.0);
+    let (scale, dim) = match impact {
+        Impact::Critical => (1.5, 1.0),
+        Impact::Resisted => (0.6, 0.55),
+        Impact::Hit | Impact::Miss => (1.0, 1.0),
+    };
+    let r = inst.radius.max(inst.cell * 0.3) * scale;
+    let fade = (1.0 - v).powf(1.5) * dim;
+    q.push(glow(
+        at,
+        r * (0.45 + 0.85 * ease_out(v)),
+        with_alpha(inst.color, fade),
+    ));
+    if v < 0.35 {
+        q.push(glow(
+            at,
+            r * 0.4,
+            with_alpha(whiter(inst.color, 0.7), dim * (1.0 - v / 0.35)),
+        ));
+    }
+    // Sparks thrown outward.
+    let sparks = if impact == Impact::Resisted { 4 } else { 6 };
+    for i in 0..sparks {
+        let a = TAU * f64::from(i) / f64::from(sparks) + 0.4;
+        let d = r * (0.3 + 0.9 * ease_out(v));
+        let c = Pt::new(at.x + a.cos() * d, at.y + a.sin() * d);
+        q.push(glow(
+            c,
+            inst.cell * 0.08,
+            with_alpha(whiter(inst.color, 0.4), fade),
+        ));
+    }
+    if impact == Impact::Critical {
+        q.push(Quad {
+            shape: GlowShape::Ring,
+            center: at,
+            half_len: r * 1.3,
+            half_width: r * 1.3,
+            angle: 0.0,
+            color: with_alpha(whiter(inst.color, 0.3), (1.0 - v) * 0.9),
+            param: (0.3 + 0.65 * ease_out(v)) as f32,
+            additive: true,
+        });
+    }
+}
+
+/// `n` small glows rising over the token, staggered; `v` runs 0..1.
+fn push_sparkles(
+    q: &mut Vec<Quad>,
+    at: Pt,
+    v: f64,
+    radius: f64,
+    n: u32,
+    color: impl Fn(u32) -> Color,
+    cell: f64,
+) {
+    for i in 0..n {
+        let phase = f64::from(i) / f64::from(n);
+        let local = (v * 1.4 - phase * 0.4).clamp(0.0, 1.0);
+        if local <= 0.0 || local >= 1.0 {
+            continue;
+        }
+        // Spread across the token by a fixed scatter, not randomness, so a
+        // frame is reproducible.
+        let x = at.x + radius * 0.75 * ((f64::from(i) * 2.399).sin());
+        let y = at.y + radius * 0.4 - radius * 1.5 * local;
+        let alpha = (PI * local).sin();
+        q.push(glow(
+            Pt::new(x, y),
+            cell * 0.12,
+            with_alpha(color(i), alpha),
+        ));
+    }
+}
+
+/// The playing effects plus what is needed to start each resolution once.
+pub struct Effects {
+    instances: Vec<Instance>,
+    seen: HashSet<String>,
+    seen_order: VecDeque<String>,
+    enabled: bool,
+    /// Smallest (host clock - server `at_ms`) seen: clock skew plus the best
+    /// latency, so `lag - min_lag` is how late an event is.
+    min_lag: Option<f64>,
+}
+
+impl Default for Effects {
+    fn default() -> Self {
+        Effects {
+            instances: Vec::new(),
+            seen: HashSet::new(),
+            seen_order: VecDeque::new(),
+            enabled: true,
+            min_lag: None,
+        }
+    }
+}
+
+impl Effects {
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Turn effects on or off (off for reduced motion). Off also stops the
+    /// ones playing.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled {
+            self.instances.clear();
+        }
+    }
+
+    /// Note an event's server time. Returns true if it is live, false if it
+    /// is much older than the freshest seen (a replay). An event without a
+    /// time counts as live.
+    pub fn observe(&mut self, at_ms: i64, now_ms: f64) -> bool {
+        if at_ms <= 0 || !now_ms.is_finite() {
+            return true;
+        }
+        let lag = now_ms - at_ms as f64;
+        let min = match self.min_lag {
+            Some(m) if m <= lag => m,
+            _ => {
+                self.min_lag = Some(lag);
+                lag
+            }
+        };
+        lag - min <= STALE_MS
+    }
+
+    /// Start the effects for `res` if it is finished and has not been seen.
+    /// `live` false (a replay) records it without playing.
+    pub fn on_resolution(&mut self, res: &Resolution, live: bool, input: &PlanInput) {
+        if res.state != ResolutionState::Done as i32 || res.resolution_id.is_empty() {
+            return;
+        }
+        if !self.seen.insert(res.resolution_id.clone()) {
+            return;
+        }
+        self.seen_order.push_back(res.resolution_id.clone());
+        if self.seen_order.len() > SEEN_CAP {
+            if let Some(old) = self.seen_order.pop_front() {
+                self.seen.remove(&old);
+            }
+        }
+        if !live || !self.enabled {
+            return;
+        }
+        for inst in plan(res, input) {
+            if self.instances.len() >= MAX_INSTANCES {
+                break;
+            }
+            self.instances.push(inst);
+        }
+    }
+
+    /// The event `seq` was undone: drop its effects that have not begun.
+    /// Ones already playing finish.
+    pub fn on_undone(&mut self, seq: u64, now_ms: f64) {
+        self.instances
+            .retain(|i| i.seq != seq || i.start_ms <= now_ms);
+    }
+
+    /// Drop finished effects. Call once per frame.
+    pub fn prune(&mut self, now_ms: f64) {
+        self.instances.retain(|i| i.end_ms() > now_ms);
+    }
+
+    /// Stop everything playing (a new snapshot). What was seen stays seen.
+    pub fn clear(&mut self) {
+        self.instances.clear();
+    }
+
+    /// Is anything playing or waiting to start? The host keeps drawing frames
+    /// while this is true.
+    pub fn is_active(&self) -> bool {
+        !self.instances.is_empty()
+    }
+
+    pub fn instances(&self) -> &[Instance] {
+        &self.instances
+    }
+
+    /// Every quad to draw at `now_ms`, in start order.
+    pub fn quads_at(&self, now_ms: f64) -> Vec<Quad> {
+        self.instances
+            .iter()
+            .flat_map(|i| i.quads_at(now_ms))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests;
