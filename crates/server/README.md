@@ -18,10 +18,37 @@ The server reads only its environment. To keep settings (and the LiveKit secret)
 | `TT_BIND` | bind address | 127.0.0.1 |
 | `TT_SEED` | path to a `Snapshot` JSON file | embedded `contracts/fixtures/seeds/pregen-table.json`, the pregenerated table (a note is logged to stderr) |
 | `TT_MEMBERS_FILE` | path to the invite members file (see Sign-in); not with `TT_DEV_AUTH` | unset |
-| `TT_DEV_AUTH` | `1` enables dev sign-in; not with `TT_MEMBERS_FILE` | off: every Hello is refused, and a stderr line says so |
+| `TT_DEV_AUTH` | `1` enables dev sign-in; not with `TT_MEMBERS_FILE`. Refused at start-up with an https `TT_PUBLIC_URL` or a non-loopback `TT_BIND` unless `TT_DEV_AUTH_ALLOW_REMOTE=1` (see Start-up guards) | off: every Hello is refused, and a stderr line says so |
+| `TT_DEV_AUTH_ALLOW_REMOTE` | `1` lets `TT_DEV_AUTH=1` start with an https `TT_PUBLIC_URL` or a non-loopback `TT_BIND`, with a loud warning. NOT SECURITY: anyone who can reach the server is the GM | off |
+| `TT_PUBLIC_URL` | `http://` or `https://` base for asset links (see Asset upload); required when `TT_BIND` is not loopback | unset |
+| `TT_ASSET_QUOTA_BYTES` | disk quota for uploads (see Asset upload) | 2 GiB |
 | `TT_LIVEKIT_URL` | LiveKit server URL, `wss://...` or `ws://...` | unset |
 | `TT_LIVEKIT_API_KEY` | LiveKit API key | unset |
 | `TT_LIVEKIT_API_SECRET` | LiveKit API secret | unset |
+
+### Start-up guards (#136)
+
+The server refuses to start (message on stderr, exit code 1) when:
+
+| Settings | Why | Way out |
+|---|---|---|
+| `TT_DEV_AUTH=1` and `TT_PUBLIC_URL` starts with `https://` | a tunnel or proxy may put dev sign-in (anyone is the GM) on the internet | use `TT_MEMBERS_FILE`; or also set `TT_DEV_AUTH_ALLOW_REMOTE=1` (loud warning) |
+| `TT_DEV_AUTH=1` and `TT_BIND` is not loopback | same, on the network | same |
+| `TT_BIND` is not loopback and `TT_PUBLIC_URL` is unset | asset links would be built from the request's `Host` header, which a client chooses | set `TT_PUBLIC_URL`, or bind to loopback |
+
+Loopback means `localhost`, anything in `127.0.0.0/8`, or `::1`. `0.0.0.0`, `::`, LAN addresses and other host names are not loopback. The decision is `startup::check_startup` (a pure function, unit-tested). Resource limits and codes added by #136 are in the table below.
+
+### Limits (#136)
+
+| Limit | Value | Where | Over the limit |
+|---|---|---|---|
+| intents per connection | burst 40, 20 per second (`RATE_BURST`, `RATE_PER_SEC`) | `net.rs`, one bucket per socket, every message after Hello | `rate_limited`; over 200 in 10 s the socket is closed |
+| event log | newest 5000 events (`MAX_LOG_EVENTS`) | `campaign.rs` | oldest dropped; undo of one is `unknown_event`; an old resume gets a Snapshot |
+| creature data per campaign | 16 MiB encoded (`MAX_CREATURE_BYTES_TOTAL`) | `campaign.rs` | import refused: `campaign_full` (HTTP 409) |
+| creatures per campaign | 500 | `campaign.rs` | `too_many_creatures` |
+| concurrent `GET /assets` | 16 (`MAX_ASSET_SENDS`), 3 s wait | `upload.rs` | 503 `busy` |
+| concurrent uploads | 4 | `assets.rs` | 503 `busy` |
+| asset directory size | `TT_ASSET_QUOTA_BYTES`, 2 GiB | `assets.rs` | 507 `quota_exceeded` |
 
 `GET /` returns a one-line banner, `GET /healthz` returns `ok`, `/ws` is the game socket (binary frames; first frame must be `Hello`).
 
@@ -73,8 +100,9 @@ There are no accounts yet (ADR 0008). For anything reachable from the internet u
 ## Behaviour
 
 - Reconnect (#126): see "Reconnect and chat history" below.
+- An intent copies the tokens and creatures (for undo and change detection) only when it could change them. Chat, dice rolls and `set_level_background` never do, so they skip the copy (#136); every other intent keeps it.
 - Events are broadcast unfiltered inside the process; each connection filters for its own viewer (using current state, under a brief lock) before encoding. Rejections go only to the sender.
-- The event log is in memory only and never trimmed. Nothing is persisted.
+- The event log is in memory only; nothing is persisted. It keeps the newest `MAX_LOG_EVENTS` = 5000 events (`campaign.rs`, #136): older ones are dropped, together with the undo groups whose first event was dropped, so `undo` of such an event answers `unknown_event`. A resume that needs a dropped event gets a Snapshot, and the chat history (the newest 200 chat-log events) works as before. Recent history is all undo needs.
 - Visibility: only a GM's `GM_ONLY` roll is hidden; every other roll is forced `PUBLIC`.
 - Dice come from `Config.rolls` (an optional boxed `RollSource`); `None` uses the operating system. Tests inject a scripted one.
 
@@ -193,18 +221,20 @@ A GM uploads a map image over HTTP, then sends `set_level_background` with the r
 |---|---|---|
 | `TT_ASSET_DIR` | directory for uploaded files (created if missing; start-up fails if it cannot be created or is not a directory) | unset: uploads OFF |
 | `TT_PUBLIC_URL` | `http://` or `https://` base for the `url` in the returned `AssetRef`, trailing `/` trimmed; anything else is a start-up error | unset: the request's `Host` header |
+| `TT_ASSET_QUOTA_BYTES` | most bytes the files in `TT_ASSET_DIR` may add up to, counted at start-up and on every new upload (#136); must be a whole number | 2147483648 (2 GiB) |
 
 Routes (both answer any origin with `Access-Control-Allow-Origin: *`, `OPTIONS` with 204, other methods with JSON 405 `method_not_allowed`):
 
 - `POST /campaigns/{campaign_id}/assets`, body = the raw file, `Authorization: Bearer <token>` (the same token as `Hello`, checked by `auth::authenticate` before the body is read). GM only. 200 with a protobuf `AssetRef` (`Content-Type: application/x-protobuf`). The same file twice returns the same `AssetRef`; the file is stored once as `<sha256>.<png|jpg|webp>`, written to a temp file and renamed.
-- `GET /assets/<64 hex>.<png|jpg|webp>`: no auth, `Cache-Control: public, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`.
+- `GET /assets/<64 hex>.<png|jpg|webp>`: no auth, `Cache-Control: public, max-age=31536000, immutable`. Every `/assets` response, errors included, also carries `Content-Security-Policy: sandbox; default-src 'none'`, `Content-Disposition: inline` and `X-Content-Type-Options: nosniff` (#136), and the type is fixed by the extension. The whole file is read into memory (no streaming), so at most 16 (`MAX_ASSET_SENDS`) are read and sent at once; the slot is held until the last byte is written, and a request waits up to 3 s (`ASSET_SEND_WAIT`) for one, then gets 503 `busy`.
 
 Every error is JSON `{"code","message"}`:
 
 | Status | Code | When |
 |---|---|---|
 | 503 | `uploads_off` | `TT_ASSET_DIR` not set |
-| 503 | `busy` | four uploads already in progress |
+| 503 | `busy` | four uploads already in progress; or, for `GET /assets`, 16 files already being sent and none freed within 3 s (#136) |
+| 507 | `quota_exceeded` | the upload would take the asset directory over `TT_ASSET_QUOTA_BYTES` (#136); a file that is already stored is still answered |
 | 401 | `unauthorized` | no or malformed `Authorization`, dev auth off, bad token, unknown member |
 | 403 | `not_permitted` | signed in but not the GM |
 | 404 | `unknown_campaign` | the path campaign is not this server's campaign |
@@ -254,6 +284,7 @@ The event has `actor_user_id` = the GM, an empty `client_intent_id`, the active 
 | 400 | `bad_cauldron_file` | any other importer refusal: bad UTF-8 or JSON, a missing or wrongly typed field, over a nesting, list or string limit, a value out of range, a bad name (message = the importer's text, at most 300 characters) |
 | 500 | `importer_error` | the importer returned a creature whose source is not `creature-cauldron` (a bug) |
 | 409 | `too_many_creatures` | 500 creatures exist and this is not a re-import |
+| 409 | `campaign_full` | the campaign's creatures would take more than 16 MiB in all (`MAX_CREATURE_BYTES_TOTAL`, encoded protobuf length; a re-import counts only its new size) (#136) |
 
 With `TT_DEV_AUTH=1` anyone who can reach the server can claim to be the GM and import: NOT SECURITY. On a reachable server use invite sign-in (`TT_MEMBERS_FILE`); the secret is then the Bearer value, and only the GM's works.
 
@@ -261,6 +292,7 @@ With `TT_DEV_AUTH=1` anyone who can reach the server can claim to be the GM and 
 
 | Code | When |
 |---|---|
+| `rate_limited` | any message after Hello (an intent or a `MediaTokenRequest`) over the connection's rate limit (#136): a token bucket of `RATE_BURST` = 40 that refills at `RATE_PER_SEC` = 20 per second, one bucket per socket. The message is not applied and uses no `seq`; `client_intent_id` is echoed (empty for a media request). A connection with more than 200 such refusals in 10 seconds (`RATE_FLOOD_REJECTIONS`, `RATE_FLOOD_WINDOW`) is closed |
 | `not_permitted` | spectator or non-member sending anything; (for `MediaTokenRequest`, see above); player moving a token (or using an ability of a source token, or setting its hit points) they do not control, that is hidden, or that does not exist; non-GM `set_controllers`, `set_level_background`, `set_conditions`, `create_token`, `remove_token`, `undo`, `start_encounter`, `set_initiative` or `end_encounter`; `end_turn` by a player who does not control the current combatant's visible token or who cannot see the encounter |
 | `malformed_intent` | the intent has no kind |
 | `not_implemented` | `use_ability`: a plugin step, several attack steps together with a save or flat step, or ability data the engine cannot use (including dice that do not parse) |
@@ -280,11 +312,12 @@ With `TT_DEV_AUTH=1` anyone who can reach the server can claim to be the GM and 
 | `too_many_targets` | `use_ability`: more than 64 target ids (a rejection; the warning of the same name is for more targets than `max_targets`) |
 | `duplicate_target` | `use_ability`: a target id listed more times than the ability has attack steps (once for any ability with at most one attack step) |
 | `unknown_target` | `use_ability`: a target token that does not exist, is hidden from a player sender, or has no creature |
-| `unknown_event` | `undo`: no event with that `seq` in the log |
+| `unknown_event` | `undo`: no event with that `seq` in the log (the log keeps the newest 5000 events, so an old group is unknown too) |
 | `not_first_event` | `undo`: the event belongs to a group but is not its first |
 | `not_undoable` | `undo`: the group is a chat, roll, set controllers, set level background, encounter intent or undo |
 | `already_undone` | `undo`: the group was already undone |
 | `undo_blocked` | `undo`: a later group not undone changed one of the same tokens or creatures; the message names its first `seq` |
+| `campaign_full` | creature import: the creatures would total over 16 MiB (`MAX_CREATURE_BYTES_TOTAL`); HTTP 409 (#136) |
 | `empty_path` | move with no waypoints |
 | `path_too_long` | more than 256 waypoints |
 | `bad_coordinate` | NaN, infinite, or beyond 1,000,000 units (also `create_token` with no position) |
