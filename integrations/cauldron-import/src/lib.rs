@@ -1740,4 +1740,292 @@ mod tests {
         );
         assert!(targeting.size_feet > 0.0, "a size, same as Burning Hands");
     }
+
+    // --- Henry's second PR #131 review ---
+
+    #[test]
+    fn ability_ids_never_collide_even_across_different_source_names() {
+        let mut monster = minimal_monster();
+        monster["actions"] = serde_json::json!([
+            { "name": "Claw", "kind": "text", "text": "x" },
+            { "name": "Claw", "kind": "text", "text": "x" },
+            { "name": "Claw 2", "kind": "text", "text": "x" }
+        ]);
+        let bytes = envelope(monster);
+        let import = import_monster(&bytes).unwrap();
+        let ids: Vec<&str> = import
+            .creature
+            .abilities
+            .iter()
+            .map(|a| a.ability_id.as_str())
+            .collect();
+        let unique: std::collections::HashSet<&str> = ids.iter().copied().collect();
+        assert_eq!(unique.len(), ids.len(), "every id must be unique: {ids:?}");
+    }
+
+    #[test]
+    fn ability_ids_never_collide_for_names_that_all_slug_to_the_same_fallback() {
+        let mut monster = minimal_monster();
+        monster["actions"] = serde_json::json!([
+            { "name": "Ability 2", "kind": "text", "text": "x" },
+            { "name": "!!!", "kind": "text", "text": "x" },
+            { "name": "火球", "kind": "text", "text": "x" }
+        ]);
+        let bytes = envelope(monster);
+        let import = import_monster(&bytes).unwrap();
+        let ids: Vec<&str> = import
+            .creature
+            .abilities
+            .iter()
+            .map(|a| a.ability_id.as_str())
+            .collect();
+        let unique: std::collections::HashSet<&str> = ids.iter().copied().collect();
+        assert_eq!(unique.len(), ids.len(), "every id must be unique: {ids:?}");
+    }
+
+    #[test]
+    fn a_signed_dice_expression_is_rejected_not_parsed() {
+        for dice in ["+1d6", "1d+6", "-1d6", "1d-6"] {
+            let mut monster = minimal_monster();
+            monster["actions"] = serde_json::json!([
+                {
+                    "name": "Bite",
+                    "kind": "attack",
+                    "attack": { "to_hit": 4, "targets": "one target" },
+                    "damage": [{ "dice": dice, "bonus": 0, "type": "piercing" }]
+                }
+            ]);
+            let bytes = envelope(monster);
+            let import = import_monster(&bytes).unwrap();
+            assert!(
+                import.creature.abilities.is_empty(),
+                "{dice:?} must not parse as a valid roll"
+            );
+        }
+    }
+
+    #[test]
+    fn more_than_16_damage_rolls_skips_the_whole_ability() {
+        let mut monster = minimal_monster();
+        let damage: Vec<Value> = (0..17)
+            .map(|_| serde_json::json!({ "dice": "1d6", "bonus": 0, "type": "piercing" }))
+            .collect();
+        monster["actions"] = serde_json::json!([
+            {
+                "name": "Flurry",
+                "kind": "attack",
+                "attack": { "to_hit": 4, "targets": "one target" },
+                "damage": damage
+            }
+        ]);
+        let bytes = envelope(monster);
+        let import = import_monster(&bytes).unwrap();
+        assert!(import.creature.abilities.is_empty());
+        assert!(import
+            .report
+            .iter()
+            .any(|r| r.reason.contains("more than 16 damage rolls")));
+    }
+
+    #[test]
+    fn a_distance_beyond_the_server_limit_is_reported_and_zeroed() {
+        let mut monster = minimal_monster();
+        monster["actions"] = serde_json::json!([
+            {
+                "name": "Far Shot",
+                "kind": "attack",
+                "attack": {
+                    "to_hit": 4,
+                    "targets": "one target",
+                    "range": { "normal": 1e39, "long": -30 }
+                },
+                "damage": [{ "dice": "1d6", "bonus": 0, "type": "piercing" }]
+            }
+        ]);
+        let bytes = envelope(monster);
+        let import = import_monster(&bytes).unwrap();
+        let targeting = import.creature.abilities[0].targeting.as_ref().unwrap();
+        assert_eq!(targeting.range_feet, 0.0);
+        assert_eq!(targeting.long_range_feet, 0.0);
+        assert!(import.report.iter().any(|r| r.field == "Far Shot.attack.range"));
+        assert!(import
+            .report
+            .iter()
+            .any(|r| r.field == "Far Shot.attack.range.long"));
+    }
+
+    #[test]
+    fn a_negative_or_non_finite_area_size_is_reported_and_zeroed() {
+        let mut monster = minimal_monster();
+        monster["actions"] = serde_json::json!([
+            {
+                "name": "Blast",
+                "kind": "save",
+                "save": { "ability": "dex", "dc": 12 },
+                "area": { "shape": "cone", "size": -10, "width": f64::NAN },
+                "on_fail": [],
+                "on_success": "none"
+            }
+        ]);
+        let bytes = envelope(monster);
+        let import = import_monster(&bytes).unwrap();
+        let targeting = import.creature.abilities[0].targeting.as_ref().unwrap();
+        assert_eq!(targeting.size_feet, 0.0);
+        assert_eq!(targeting.width_feet, 0.0);
+        assert!(import.report.iter().any(|r| r.field == "Blast.area.size"));
+        assert!(import.report.iter().any(|r| r.field == "Blast.area.width"));
+    }
+
+    #[test]
+    fn a_negative_legendary_per_round_is_reported_and_zeroed() {
+        let mut monster = minimal_monster();
+        monster["legendary_actions"] = serde_json::json!({ "per_round": -3, "options": [] });
+        let bytes = envelope(monster);
+        let import = import_monster(&bytes).unwrap();
+        let legendary = import
+            .creature
+            .resources
+            .iter()
+            .find(|r| r.key == "legendary_actions")
+            .unwrap();
+        assert_eq!(legendary.max, 0);
+        assert!(import
+            .report
+            .iter()
+            .any(|r| r.field == "legendary_actions.per_round"));
+    }
+
+    #[test]
+    fn a_negative_per_day_uses_is_reported_and_zeroed() {
+        let mut monster = minimal_monster();
+        monster["spellcasting"] = serde_json::json!({
+            "ability": "cha", "dc": 10, "attack_bonus": 2, "innate": false,
+            "intro": "caster", "cantrips": [], "at_will": [], "slots": [],
+            "per_day": [{ "uses": -1, "each": false, "spells": [{ "name": "shield" }] }]
+        });
+        let bytes = envelope(monster);
+        let import = import_monster(&bytes).unwrap();
+        let pool = import
+            .creature
+            .resources
+            .iter()
+            .find(|r| r.key == "shield_per_day")
+            .unwrap();
+        assert_eq!(pool.max, 0);
+        assert!(import
+            .report
+            .iter()
+            .any(|r| r.field == "spellcasting.per_day.uses"));
+    }
+
+    #[test]
+    fn an_ability_pointing_at_a_resource_dropped_by_the_cap_is_reported_and_skipped() {
+        let mut monster = minimal_monster();
+        // 51 distinct per-day pools: the 51st is dropped by the 50-resource cap, and the ability
+        // tied to it must be dropped too, not left pointing at nothing.
+        let per_day: Vec<Value> = (0..51)
+            .map(|i| {
+                let name = format!("spell{i}");
+                serde_json::json!({ "uses": 1, "each": true, "spells": [{ "name": name }] })
+            })
+            .collect();
+        monster["spellcasting"] = serde_json::json!({
+            "ability": "cha", "dc": 10, "attack_bonus": 2, "innate": false,
+            "intro": "caster", "cantrips": [], "at_will": [], "slots": [],
+            "per_day": per_day
+        });
+        let bytes = envelope(monster);
+        let import = import_monster(&bytes).unwrap();
+        assert_eq!(import.creature.resources.len(), 50);
+        assert!(
+            import.creature.abilities.iter().all(|a| a.name != "spell50"),
+            "the ability tied to the dropped resource must not survive either"
+        );
+        assert!(import
+            .report
+            .iter()
+            .any(|r| r.reason.contains("its resource") && r.reason.contains("was dropped")));
+    }
+
+    #[test]
+    fn a_non_array_damage_value_is_reported_and_skips_the_ability() {
+        let mut monster = minimal_monster();
+        monster["actions"] = serde_json::json!([
+            {
+                "name": "Odd Attack",
+                "kind": "attack",
+                "attack": { "to_hit": 4, "targets": "one target" },
+                "damage": "not a list"
+            }
+        ]);
+        let bytes = envelope(monster);
+        let import = import_monster(&bytes).unwrap();
+        assert!(import.creature.abilities.is_empty());
+        assert!(import
+            .report
+            .iter()
+            .any(|r| r.field == "Odd Attack.damage" && r.reason.contains("is not a list")));
+    }
+
+    #[test]
+    fn a_multiattack_entry_with_no_action_is_reported_and_dropped() {
+        let mut monster = minimal_monster();
+        monster["actions"] = serde_json::json!([
+            {
+                "name": "Multiattack",
+                "kind": "multiattack",
+                "sequence": [{ "count": 2 }, { "action": "Bite", "count": 1 }]
+            }
+        ]);
+        let bytes = envelope(monster);
+        let import = import_monster(&bytes).unwrap();
+        assert_eq!(import.creature.abilities[0].description, "Bite once");
+        assert!(import
+            .report
+            .iter()
+            .any(|r| r.field == "Multiattack.sequence" && r.reason.contains("no action")));
+    }
+
+    #[test]
+    fn a_non_integer_damage_bonus_is_reported_and_treated_as_zero() {
+        let mut monster = minimal_monster();
+        monster["actions"] = serde_json::json!([
+            {
+                "name": "Bite",
+                "kind": "attack",
+                "attack": { "to_hit": 4, "targets": "one target" },
+                "damage": [{ "dice": "1d6", "bonus": 2.5, "type": "piercing" }]
+            }
+        ]);
+        let bytes = envelope(monster);
+        let import = import_monster(&bytes).unwrap();
+        let step = match import.creature.abilities[0].steps[0].step.as_ref() {
+            Some(effect_step::Step::Attack(s)) => s,
+            other => panic!("expected an attack step, got {other:?}"),
+        };
+        assert_eq!(step.damage[0].dice, "1d6", "a non-integer bonus is treated as 0");
+        assert!(import
+            .report
+            .iter()
+            .any(|r| r.field == "Bite.damage" && r.reason.contains("not a whole number")));
+    }
+
+    #[test]
+    fn a_to_hit_that_is_present_but_not_a_whole_number_is_reported_distinctly_from_missing() {
+        let mut monster = minimal_monster();
+        monster["actions"] = serde_json::json!([
+            {
+                "name": "Bite",
+                "kind": "attack",
+                "attack": { "to_hit": "a lot", "targets": "one target" },
+                "damage": [{ "dice": "1d6", "bonus": 0, "type": "piercing" }]
+            }
+        ]);
+        let bytes = envelope(monster);
+        let import = import_monster(&bytes).unwrap();
+        assert!(import.creature.abilities.is_empty());
+        assert!(import.report.iter().any(|r| r.field == "Bite.attack.to_hit"
+            && r.reason.contains("not a whole number")
+            && !r.reason.contains("missing")));
+    }
 }

@@ -16,7 +16,7 @@
 //! review found by feeding `import_monster` crafted JSON and running the result through the
 //! server's own `validate_import`.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 use serde_json::Value;
 use tt_contracts::v1::{
@@ -33,6 +33,9 @@ use crate::{
 const MAX_ABILITIES: usize = 200;
 /// The server refuses more than 50 resources on one creature.
 const MAX_RESOURCES: usize = 50;
+/// The server's own `MAX_DAMAGE_PARTS_PER_STEP`: more than this on one attack or save step gets
+/// the whole file rejected.
+const MAX_DAMAGE_PARTS_PER_STEP: usize = 16;
 /// Largest number of dice a roll may specify. A critical hit doubles the dice, and the rules
 /// engine refuses more than 100, so the importer stops at half that.
 const MAX_DICE_COUNT: u32 = 50;
@@ -40,6 +43,8 @@ const MAX_DICE_COUNT: u32 = 50;
 const VALID_DICE_SIDES: [u32; 9] = [2, 3, 4, 6, 8, 10, 12, 20, 100];
 /// Largest magnitude allowed for a to-hit or damage bonus.
 const MAX_BONUS_MAGNITUDE: i32 = 100_000;
+/// Largest distance (a reach, a range, an area size or width) the server accepts.
+const MAX_DISTANCE_FEET: f32 = 100_000.0;
 
 /// Builds `Creature.abilities` and `Creature.resources` from one monster payload, in file order:
 /// traits, then actions, bonus actions, reactions, legendary actions and spellcasting.
@@ -47,7 +52,7 @@ pub(crate) fn build(
     monster: &Value,
     report: &mut Vec<ReportEntry>,
 ) -> (Vec<Ability>, Vec<Resource>) {
-    let mut ids: HashMap<String, u32> = HashMap::new();
+    let mut ids: HashSet<String> = HashSet::new();
     let mut abilities = Vec::new();
     let mut resources = Vec::new();
 
@@ -81,7 +86,7 @@ pub(crate) fn build(
     // "slots" entries at the same level, or two spells that slug to the same per-day key, would
     // otherwise create a second live pool that `spend_resource` can never reach (it uses the
     // first match), silently stranding whatever ability points at the dropped one.
-    let mut seen_resource_keys = std::collections::HashSet::new();
+    let mut seen_resource_keys = HashSet::new();
     resources.retain(|r| {
         if seen_resource_keys.insert(r.key.clone()) {
             true
@@ -94,20 +99,40 @@ pub(crate) fn build(
         }
     });
 
-    if abilities.len() > MAX_ABILITIES {
-        let dropped = abilities.len() - MAX_ABILITIES;
-        abilities.truncate(MAX_ABILITIES);
-        report.push(ReportEntry {
-            field: "abilities".to_string(),
-            reason: format!("{dropped} abilities beyond the {MAX_ABILITIES} cap were dropped"),
-        });
-    }
     if resources.len() > MAX_RESOURCES {
         let dropped = resources.len() - MAX_RESOURCES;
         resources.truncate(MAX_RESOURCES);
         report.push(ReportEntry {
             field: "resources".to_string(),
             reason: format!("{dropped} resources beyond the {MAX_RESOURCES} cap were dropped"),
+        });
+    }
+
+    // Now that `resources` is final (deduped and capped), drop any ability whose resource_key
+    // no longer resolves to one -- otherwise it would always fail server-side with
+    // not_enough_resource, with nothing in the report to say why.
+    let valid_keys: HashSet<&str> = resources.iter().map(|r| r.key.as_str()).collect();
+    abilities.retain(|a| {
+        if a.resource_key.is_empty() || valid_keys.contains(a.resource_key.as_str()) {
+            true
+        } else {
+            report.push(ReportEntry {
+                field: a.name.clone(),
+                reason: format!(
+                    "its resource \"{}\" was dropped; ability skipped",
+                    a.resource_key
+                ),
+            });
+            false
+        }
+    });
+
+    if abilities.len() > MAX_ABILITIES {
+        let dropped = abilities.len() - MAX_ABILITIES;
+        abilities.truncate(MAX_ABILITIES);
+        report.push(ReportEntry {
+            field: "abilities".to_string(),
+            reason: format!("{dropped} abilities beyond the {MAX_ABILITIES} cap were dropped"),
         });
     }
 
@@ -169,17 +194,27 @@ fn resource_slug(name: &str) -> String {
 /// `ability_id`, unique within the creature: a second "Claw" gets `claw-2`, a third `claw-3`. An
 /// empty slug (a name with no alphanumeric characters at all, like `"!!!"`) gets the base
 /// `"ability"` instead of an empty string, so it is never confused with "no id set".
-fn unique_id(ids: &mut HashMap<String, u32>, name: &str) -> String {
+///
+/// Tracks every id actually *issued* (not a per-base counter): counting per base alone lets two
+/// different source names collide on the same formatted id -- `["Claw", "Claw", "Claw 2"]` would
+/// count `"claw"` to 2 and format `"claw-2"`, which is also exactly what `"Claw 2"` slugs to on
+/// its own, producing the same id twice. Checking the real set of issued ids and bumping the
+/// suffix until one is free closes that gap for any combination of names, not just this one.
+fn unique_id(ids: &mut HashSet<String>, name: &str) -> String {
     let mut base = slug(name);
     if base.is_empty() {
         base = "ability".to_string();
     }
-    let count = ids.entry(base.clone()).or_insert(0);
-    *count += 1;
-    if *count == 1 {
-        base
-    } else {
-        format!("{base}-{}", *count)
+    if ids.insert(base.clone()) {
+        return base;
+    }
+    let mut suffix = 2;
+    loop {
+        let candidate = format!("{base}-{suffix}");
+        if ids.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix += 1;
     }
 }
 
@@ -204,6 +239,27 @@ fn required_name<'a>(
             });
             None
         }
+    }
+}
+
+/// `value.get(key)` as an `i32`, distinguishing "the key is absent" from "the key is present but
+/// not a whole number the server can use" (the wrong JSON type, a decimal, or a number outside
+/// `i32`'s range) -- `optional_i32` alone collapses both into `None`, which previously produced
+/// the misleading report "missing to_hit" for a `to_hit` that was very much present, just
+/// malformed.
+enum IntField {
+    Missing,
+    Invalid,
+    Value(i32),
+}
+
+fn int_field(value: &Value, key: &str) -> IntField {
+    match value.get(key) {
+        None | Some(Value::Null) => IntField::Missing,
+        Some(_) => match optional_i32(value, key) {
+            Some(n) => IntField::Value(n),
+            None => IntField::Invalid,
+        },
     }
 }
 
@@ -249,12 +305,19 @@ fn dice_string(dice: &str, bonus: i32) -> String {
 }
 
 /// Whether `dice` is a plain `NdS` expression the rules engine can actually roll: `N` from 1 to
-/// [`MAX_DICE_COUNT`], `S` one of [`VALID_DICE_SIDES`]. No regex or string slicing beyond a
-/// single `split_once` -- a non-ASCII name elsewhere in the file still can't make this panic.
+/// [`MAX_DICE_COUNT`], `S` one of [`VALID_DICE_SIDES`], both written as plain ASCII digits only
+/// -- `u32::parse` alone would also accept a leading `+` (`"+1d6"`, `"1d+6"`), which the server
+/// can't parse as a die roll, so every character on each side is checked by hand first. No regex
+/// or string slicing beyond a single `split_once` -- a non-ASCII name elsewhere in the file still
+/// can't make this panic.
 fn is_valid_dice(dice: &str) -> bool {
     let Some((count, sides)) = dice.split_once(['d', 'D']) else {
         return false;
     };
+    let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !all_digits(count) || !all_digits(sides) {
+        return false;
+    }
     let Ok(count) = count.parse::<u32>() else {
         return false;
     };
@@ -269,17 +332,27 @@ fn valid_bonus(n: i32) -> bool {
 }
 
 /// A list of damage rolls. `None` means the whole ability must be skipped: a roll with no dice,
-/// an unrollable dice expression, or a bonus outside [`MAX_BONUS_MAGNITUDE`] would otherwise let
-/// a crafted file produce a `Creature` the server rejects outright, with nothing in the report to
-/// say why. An unknown damage *type* is different -- that roll alone is reported and dropped, the
-/// same as before, since the rest of the ability is still usable without it.
+/// an unrollable dice expression, a bonus outside [`MAX_BONUS_MAGNITUDE`], more than
+/// [`MAX_DAMAGE_PARTS_PER_STEP`] rolls, or a `damage`/`on_fail` value that is present but not a
+/// list at all, would otherwise let a crafted file produce a `Creature` the server rejects
+/// outright, with nothing in the report to say why. An unknown damage *type* is different --
+/// that roll alone is reported and dropped, since the rest of the ability is still usable
+/// without it.
 fn damage_parts(
     value: Option<&Value>,
     name: &str,
     report: &mut Vec<ReportEntry>,
 ) -> Option<Vec<DamagePart>> {
-    let Some(Value::Array(list)) = value else {
-        return Some(Vec::new());
+    let list = match value {
+        None | Some(Value::Null) => return Some(Vec::new()),
+        Some(Value::Array(list)) => list,
+        Some(_) => {
+            report.push(ReportEntry {
+                field: format!("{name}.damage"),
+                reason: "is not a list; ability skipped".to_string(),
+            });
+            return None;
+        }
     };
     let mut parts = Vec::with_capacity(list.len());
     for roll in list {
@@ -297,7 +370,17 @@ fn damage_parts(
             });
             return None;
         }
-        let bonus = optional_i32(roll, "bonus").unwrap_or(0);
+        let bonus = match int_field(roll, "bonus") {
+            IntField::Missing => 0,
+            IntField::Value(n) => n,
+            IntField::Invalid => {
+                report.push(ReportEntry {
+                    field: format!("{name}.damage"),
+                    reason: "bonus is not a whole number; using 0".to_string(),
+                });
+                0
+            }
+        };
         if !valid_bonus(bonus) {
             report.push(ReportEntry {
                 field: format!("{name}.damage"),
@@ -319,19 +402,26 @@ fn damage_parts(
             }
         }
     }
+    if parts.len() > MAX_DAMAGE_PARTS_PER_STEP {
+        report.push(ReportEntry {
+            field: format!("{name}.damage"),
+            reason: format!("more than {MAX_DAMAGE_PARTS_PER_STEP} damage rolls; ability skipped"),
+        });
+        return None;
+    }
     Some(parts)
 }
 
-/// A finite, non-negative distance in feet. `1e39` (parses but overflows `f32` to infinity) and
-/// `-30` are both rejected the same way `bounded_speed` rejects a bad movement speed, since
-/// nothing here is meant to express "no limit" or "behind you".
-fn finite_distance(raw: f32, field: String, report: &mut Vec<ReportEntry>) -> f32 {
-    if raw.is_finite() && raw >= 0.0 {
+/// A finite distance in feet, 0 to `max`. `1e39` (parses but overflows `f32` to infinity), `-30`
+/// and anything past the server's own limit are all rejected the same way `bounded_speed` rejects
+/// a bad movement speed, since nothing here is meant to express "no limit" or "behind you".
+fn finite_distance(raw: f32, max: f32, field: String, report: &mut Vec<ReportEntry>) -> f32 {
+    if raw.is_finite() && (0.0..=max).contains(&raw) {
         raw
     } else {
         report.push(ReportEntry {
             field,
-            reason: format!("{raw} is not a finite distance of 0 or more; using 0"),
+            reason: format!("{raw} is not a finite distance of 0 to {max}; using 0"),
         });
         0.0
     }
@@ -344,12 +434,22 @@ fn attack_targeting(attack: &Value, name: &str, report: &mut Vec<ReportEntry>) -
     let raw_range = optional_f32(attack, "reach")
         .or_else(|| attack.get("range").and_then(|r| optional_f32(r, "normal")))
         .unwrap_or(0.0);
-    let range_feet = finite_distance(raw_range, format!("{name}.attack.range"), report);
+    let range_feet = finite_distance(
+        raw_range,
+        MAX_DISTANCE_FEET,
+        format!("{name}.attack.range"),
+        report,
+    );
     let raw_long = attack
         .get("range")
         .and_then(|r| optional_f32(r, "long"))
         .unwrap_or(0.0);
-    let long_range_feet = finite_distance(raw_long, format!("{name}.attack.range.long"), report);
+    let long_range_feet = finite_distance(
+        raw_long,
+        MAX_DISTANCE_FEET,
+        format!("{name}.attack.range.long"),
+        report,
+    );
     let targets = optional_str(attack, "targets").unwrap_or("");
     let max_targets = if targets == "one target" {
         1
@@ -395,8 +495,18 @@ fn save_targeting(area: Option<&Value>, name: &str, report: &mut Vec<ReportEntry
         "radius" | "sphere" => Some(TargetShape::Sphere),
         _ => None,
     };
-    let size_feet = optional_f32(area, "size").unwrap_or(0.0);
-    let width_feet = optional_f32(area, "width").unwrap_or(0.0);
+    let size_feet = finite_distance(
+        optional_f32(area, "size").unwrap_or(0.0),
+        MAX_DISTANCE_FEET,
+        format!("{name}.area.size"),
+        report,
+    );
+    let width_feet = finite_distance(
+        optional_f32(area, "width").unwrap_or(0.0),
+        MAX_DISTANCE_FEET,
+        format!("{name}.area.width"),
+        report,
+    );
     match shape {
         Some(shape) => Targeting {
             shape: shape as i32,
@@ -428,12 +538,22 @@ fn attack_fields(
         });
         return None;
     };
-    let Some(to_hit) = optional_i32(attack, "to_hit") else {
-        report.push(ReportEntry {
-            field: format!("{name}.attack.to_hit"),
-            reason: "missing to_hit; ability skipped".to_string(),
-        });
-        return None;
+    let to_hit = match int_field(attack, "to_hit") {
+        IntField::Value(n) => n,
+        IntField::Missing => {
+            report.push(ReportEntry {
+                field: format!("{name}.attack.to_hit"),
+                reason: "missing to_hit; ability skipped".to_string(),
+            });
+            return None;
+        }
+        IntField::Invalid => {
+            report.push(ReportEntry {
+                field: format!("{name}.attack.to_hit"),
+                reason: "to_hit is not a whole number; ability skipped".to_string(),
+            });
+            return None;
+        }
     };
     if !valid_bonus(to_hit) {
         report.push(ReportEntry {
@@ -515,13 +635,18 @@ fn count_phrase(count: i32) -> String {
 /// No `EffectStep` can express "use these other abilities, this many times each" (MAPPING.md gap
 /// 5): a plain description built from `sequence`, always reported as resolved by hand. A `count`
 /// of zero or less is nonsensical ("0 times") and is reported and treated as 1 rather than kept
-/// as-is. `text`, when the export sets it alongside `sequence`, has nowhere to go and is reported
-/// as dropped rather than silently ignored.
+/// as-is. An entry with no `action` is reported and dropped rather than silently skipped. `text`,
+/// when the export sets it alongside `sequence`, has nowhere to go and is reported as dropped
+/// rather than silently ignored.
 fn multiattack_fields(entry: &Value, name: &str, report: &mut Vec<ReportEntry>) -> AbilityFields {
     let sequence = entry.get("sequence").and_then(Value::as_array);
     let mut parts = Vec::new();
     for s in sequence.into_iter().flatten() {
         let Some(action) = optional_str(s, "action") else {
+            report.push(ReportEntry {
+                field: format!("{name}.sequence"),
+                reason: "an entry has no action; skipped".to_string(),
+            });
             continue;
         };
         let count = optional_i32(s, "count").unwrap_or(1);
@@ -567,7 +692,7 @@ fn text_fields(entry: &Value) -> AbilityFields {
 fn action_ability(
     entry: &Value,
     cost: ActionCost,
-    ids: &mut HashMap<String, u32>,
+    ids: &mut HashSet<String>,
     report: &mut Vec<ReportEntry>,
     array_key: &str,
 ) -> Option<Ability> {
@@ -604,12 +729,21 @@ fn action_ability(
 
 fn legendary_actions(
     legendary: &Value,
-    ids: &mut HashMap<String, u32>,
+    ids: &mut HashSet<String>,
     report: &mut Vec<ReportEntry>,
     abilities: &mut Vec<Ability>,
     resources: &mut Vec<Resource>,
 ) {
-    let per_round = optional_i32(legendary, "per_round").unwrap_or(0);
+    let raw_per_round = optional_i32(legendary, "per_round").unwrap_or(0);
+    let per_round = if raw_per_round < 0 {
+        report.push(ReportEntry {
+            field: "legendary_actions.per_round".to_string(),
+            reason: format!("{raw_per_round} is negative; using 0"),
+        });
+        0
+    } else {
+        raw_per_round
+    };
     resources.push(Resource {
         key: "legendary_actions".to_string(),
         label: "Legendary Actions".to_string(),
@@ -657,7 +791,7 @@ fn legendary_actions(
 /// has nowhere to go either, and is reported the same way rather than silently dropped.
 fn spell_ability(
     spell: &Value,
-    ids: &mut HashMap<String, u32>,
+    ids: &mut HashSet<String>,
     report: &mut Vec<ReportEntry>,
     abilities: &mut Vec<Ability>,
     resource_key: &str,
@@ -696,7 +830,7 @@ fn spell_ability(
 
 fn spellcasting_abilities(
     spellcasting: &Value,
-    ids: &mut HashMap<String, u32>,
+    ids: &mut HashSet<String>,
     report: &mut Vec<ReportEntry>,
     abilities: &mut Vec<Ability>,
     resources: &mut Vec<Resource>,
@@ -789,7 +923,16 @@ fn spellcasting_abilities(
         }
     }
     for per_day in array(spellcasting, "per_day") {
-        let uses = optional_i32(per_day, "uses").unwrap_or(0);
+        let raw_uses = optional_i32(per_day, "uses").unwrap_or(0);
+        let uses = if raw_uses < 0 {
+            report.push(ReportEntry {
+                field: "spellcasting.per_day.uses".to_string(),
+                reason: format!("{raw_uses} is negative; using 0"),
+            });
+            0
+        } else {
+            raw_uses
+        };
         let each = optional_bool(per_day, "each");
         let spells = array(per_day, "spells");
         if each {
