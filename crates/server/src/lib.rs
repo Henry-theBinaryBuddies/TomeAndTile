@@ -20,6 +20,7 @@ mod import;
 pub mod media;
 pub mod net;
 pub mod rng;
+pub mod startup;
 mod upload;
 pub mod view;
 

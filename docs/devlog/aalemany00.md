@@ -59,6 +59,55 @@ checks, so it's not a real signal here.
 **Blocked on / next:** Waiting on review. #159 (demo campaign) is still waiting on Henry for a
 map source; #160 (real-device call check) still needs a live deployment.
 
+## 2026-12-02 — #106: Henry's second review (PR #131)
+
+**Did:** A second pass found gaps the first round's fixes left behind: `unique_id` counted
+collisions per base name, so two different source names could still format to the exact same id
+(`"Claw"`/`"Claw"`/`"Claw 2"` all landing on `claw-2`) -- fixed by tracking every id actually
+issued in a set instead. Dice expressions with a leading sign (`"+1d6"`, `"1d+6"`) passed
+validation because `u32::parse` silently accepts a `+`; now checked to be plain ASCII digits
+first. Added the three caps Henry asked for that didn't exist yet: 16 damage rolls per step, and
+an upper bound of 100,000 ft on distances -- which turned out to apply to save-area size/width
+too, previously unvalidated in either direction above zero. An ability whose `resource_key` no
+longer resolved after resource dedup/capping is now dropped and reported instead of left pointing
+at nothing. A non-integer damage bonus, a non-list damage/on_fail value, and a multiattack entry
+with no action are now reported instead of silently dropped or defaulted with no trace. Also
+retargeted the PR's base branch to `main` per Henry's note (the original base, #105's branch, had
+already merged).
+**Directed Claude to:** Fix every must/should item from the review and add a test for each using
+Henry's own example inputs where he gave one, same approach as the first round.
+**Learned:** JSON (via `serde_json::json!`) has no way to represent `NaN` or `Infinity` -- a
+`f64::NAN` literal silently serializes to `null`, so a test meant to exercise "present but not
+finite" was actually exercising "absent" and passing for the wrong reason. The existing `range`
+test in this same file already worked around this correctly (a finite f64 large enough to
+overflow once narrowed to f32); copied that approach for the new area-size/width test instead of
+using `NaN` directly.
+**Blocked on / next:** Waiting on Henry's next pass. #159/#160 still blocked as before.
+
+## 2026-12-02 — #106: Henry's review of the actions-to-abilities importer
+
+**Did:** Henry fed `import_monster` crafted JSON and ran the result through the server's own
+`validate_import`, finding real gaps CI's green checks never could: unvalidated dice strings and
+bonuses that could crash or get the whole creature rejected server-side, no cap on total
+abilities/resources, `ability_id`s that could collide or come back empty, and several silent
+defaults (a bad `on_success`, a zero-or-negative multiattack count, an out-of-range
+`recharge.min`, a missing legendary cost, a save with no area) that were quietly guessed at
+instead of reported. Had Claude fix all of it -- dice are now validated against the real die
+sizes the rules engine accepts, bonuses capped at ±100,000, abilities/resources capped at the
+server's own 200/50 limits, `ability_id` minted only after an entry passes its checks so a
+skipped entry can't claim a name a later one needed -- plus ~25 new unit tests and a real
+structural comparison against `contracts/fixtures/characters/` the PR description had promised
+but never actually had. Also merged a stale `main` back in (a contracts field-reservation change
+had landed since I last synced) and fixed two rounds of `cargo fmt` CI caught after pushing.
+**Directed Claude to:** Read Henry's PR #131 review in full and fix every required/should-fix/
+minor item, adding tests for each one rather than just the behavior change.
+**Learned:** Same lesson as #130's review, a second time: a clean compile and passing tests only
+prove the five real samples and whatever edge cases I thought to write are covered. Henry's
+crafted-input approach keeps finding real crashes in minutes that normal sample-based testing
+structurally cannot, because the samples are all well-formed by construction.
+**Blocked on / next:** None -- all four CI checks green, summary comment posted on PR #131 for
+re-review.
+
 ## 2026-11-27 — PR #130/#131 CI, then Henry's review
 
 **Did:** No Rust toolchain exists in this environment, so #105 and #106 went up without a local
@@ -85,6 +134,52 @@ merged forward onto #106 (one `optional_i32` visibility conflict, resolved keepi
 `pub(crate)` for `abilities.rs`), one more `cargo fmt` round from CI on #105 fixed and merged
 forward too. Both PRs green on all four checks; left a summary comment on #130 for Henry's
 re-review, including a heads-up that `Cargo.lock` still looks stale for `tt-cauldron-import`.
+## 2026-11-26 — #106 Cauldron importer: actions to abilities
+
+**Did:** Had Claude fill in `Creature.abilities`/`Creature.resources` on top of #105's stat
+block, in a new `abilities.rs` module. Every entry in `traits`, `actions`, `bonus_actions`,
+`reactions` and `legendary_actions.options` becomes one `Ability`, in file order, with
+`ability_id` a slug of the name, unique within the creature (a second "Claw" gets `claw-2`;
+Voidbloom Seer's legendary "Mind Lash" colliding with its own attack action of the same name
+exercises this directly). `attack`-kind entries become one `AttackStep` with a built dice
+string ("1d4+3"/"1d4-1"/"6d6" with no `+0`) and `Targeting` (`TARGET_SHAPE_CREATURES`,
+`max_targets` 1 only when Cauldron's wording is exactly "one target" -- Voidbloom Seer's Mind
+Lash says "one creature" instead, which is reported and left unset, not guessed). `save`-kind
+entries become one `SaveStep` plus an area `Targeting` (cone/line/cube/sphere, "radius" to
+sphere per MAPPING.md), `recharge.min` to `Ability.recharge`. `multiattack` becomes a
+no-`steps` ability with a plain description built from `sequence` ("Bite once, then Claw
+twice"), always reported as resolved by hand -- still a real contract gap (MAPPING.md gap 5).
+Legendary actions get a `legendary_actions` `Resource` plus one ability per option.
+Spellcasting gets a passive "Spellcasting" ability from `intro`/`footer`, one `Resource` per
+spell-slot level and per-day pool (per-day resource keys use `_`-slugged spell names, distinct
+from `ability_id`'s `-` slugs), and one no-`steps` ability per spell, every one reported as
+"spell effect not in the export" since Cauldron's schema only gives spell names, never their
+mechanics. Checked: Cauldron's schema has no structured field for "this attack also applies a
+condition" at all -- only the free-text `effects_text`, which none of the five samples sets --
+so this importer can never produce an `ApplyEffectStep` from the current schema; said so in the
+PR per the issue's own fallback instruction, since a sample can't be hand-written to prove
+otherwise. Tests: one per sample checking the abilities exactly (matching the issue's list:
+Cinderkite's one attack, Stormhide Drake's Bite/Claw/Stormbreath, Voidbloom Seer's legendary
+resource plus the Mind Lash id collision, Hollowvale Hexer's spell-slot resources, Dune
+Leviathan's multiattack and save ability), plus a structural comparison of Stormhide Drake's
+Bite/Stormbreath against the hand-written shapes in `contracts/fixtures/characters/`. Updated
+MAPPING.md's `effects_text`, `"text"`-kind, multiattack-phrasing and spellcasting-intro rows
+now that the importer settles them.
+**Directed Claude to:** Read issue #106 in full against MAPPING.md's action-kind table and
+spellcasting section, the five samples' actual `traits`/`actions`/`legendary_actions`/
+`spellcasting` data, issue #95 for the SRD condition ids, and the `Ability`/`EffectStep` shapes
+in `contracts/fixtures/characters/`, then implement it end to end with tests.
+**Learned:** Still no Rust toolchain in this session for an actual `cargo` run -- but I did find
+a stale `target/` directory (gitignored, built on this machine at some earlier point outside
+this session) with real `prost`-generated code for `tt-contracts`. Reading the generated
+`tomeandtile.v1.rs` directly let me confirm every enum variant name, oneof wrapper shape and
+scalar type (`Targeting.max_targets`/`Recharge.min_roll` are `u32`, not `i32`; `DamagePart`'s
+`type` field is `r#type`) instead of guessing from the `.proto` source and hoping prost's naming
+convention held. That closed most of the risk from writing Rust blind, though it's still not a
+compile.
+**Blocked on / next:** Needed a real `cargo fmt`/`clippy`/`test` run before trusting this --
+got it via CI once up, plus Henry's manual review of #130; see the 2026-11-27 entry above for
+what that turned up and the fixes merged forward onto this branch.
 
 ## 2026-11-26 — #105 Cauldron importer: envelope, identity, core stat block
 

@@ -1,0 +1,6 @@
+[Unit]
+Description=Back up Tome & Tile assets and members file
+
+[Service]
+Type=oneshot
+ExecStart=/opt/tome-and-tile/bin/backup.sh

@@ -18,12 +18,15 @@ use axum::Router;
 use prost::Message as _;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
+use tokio::time::Instant;
 use tt_contracts::v1::{
     client_message, server_message, ClientMessage, Event, Hello, Intent, IntentRejected,
     ServerMessage, Snapshot,
 };
 
-use crate::assets::{scan_dir, AssetConfig, DiskStore, UploadGate, MAX_CONCURRENT_UPLOADS};
+use crate::assets::{
+    scan_dir, AssetConfig, DiskStore, UploadGate, MAX_ASSET_SENDS, MAX_CONCURRENT_UPLOADS,
+};
 use crate::auth::{authenticate, AuthMode};
 use crate::campaign::{Campaign, Rejection};
 use crate::ids::Uuid7Ids;
@@ -39,6 +42,67 @@ pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 const BROADCAST_CAPACITY: usize = 256;
 /// How long a new socket may take to send its Hello.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Intents a connection may send in one burst (token bucket capacity, #136).
+pub const RATE_BURST: u32 = 40;
+/// Intents per second a connection may sustain (bucket refill rate).
+pub const RATE_PER_SEC: u32 = 20;
+/// A socket is closed after more than this many `rate_limited` rejections...
+pub const RATE_FLOOD_REJECTIONS: usize = 200;
+/// ...within this window.
+pub const RATE_FLOOD_WINDOW: Duration = Duration::from_secs(10);
+/// Code of the IntentRejected for an intent over the rate limit.
+pub const RATE_LIMITED: &str = "rate_limited";
+
+/// Token bucket per connection (#136): `RATE_BURST` tokens, refilled at
+/// `RATE_PER_SEC`. Also counts recent refusals so a flood closes the socket.
+pub(crate) struct RateLimiter {
+    tokens: f64,
+    last: Instant,
+    refusals: std::collections::VecDeque<Instant>,
+}
+
+/// What the limiter decided for one client message.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RateVerdict {
+    Allow,
+    Reject,
+    /// Rejected, and the connection has flooded: close it.
+    Close,
+}
+
+impl RateLimiter {
+    pub(crate) fn new(now: Instant) -> Self {
+        Self {
+            tokens: f64::from(RATE_BURST),
+            last: now,
+            refusals: std::collections::VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn check(&mut self, now: Instant) -> RateVerdict {
+        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
+        self.last = now;
+        self.tokens = (self.tokens + elapsed * f64::from(RATE_PER_SEC)).min(f64::from(RATE_BURST));
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            return RateVerdict::Allow;
+        }
+        self.refusals.push_back(now);
+        while let Some(&oldest) = self.refusals.front() {
+            if now.saturating_duration_since(oldest) > RATE_FLOOD_WINDOW {
+                self.refusals.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.refusals.len() > RATE_FLOOD_REJECTIONS {
+            RateVerdict::Close
+        } else {
+            RateVerdict::Reject
+        }
+    }
+}
 
 /// What the server needs to start.
 pub struct Config {
@@ -154,10 +218,18 @@ async fn start_assets(
     provisional: &mut HashSet<String>,
     local_addr: Option<SocketAddr>,
 ) -> AssetState {
-    let dir = cfg.dir.clone();
-    let found = tokio::task::spawn_blocking(move || scan_dir(&dir))
-        .await
-        .unwrap_or_default();
+    let (dir, quota) = (cfg.dir.clone(), cfg.quota_bytes);
+    let (found, store) = tokio::task::spawn_blocking(move || {
+        let found = scan_dir(&dir);
+        (found, DiskStore::with_quota(dir, quota))
+    })
+    .await
+    .unwrap_or_else(|_| {
+        (
+            Vec::new(),
+            DiskStore::with_quota(cfg.dir.clone(), cfg.quota_bytes),
+        )
+    });
     let base = match &cfg.public_url {
         Some(url) => url.clone(),
         None => upload::listener_base(local_addr),
@@ -169,10 +241,14 @@ async fn start_assets(
         }
         campaign.register_asset(asset);
     }
+    for id in campaign.resolve_seed_assets() {
+        eprintln!("tt-server: the seed names asset {id} but it is not in the asset dir");
+    }
     AssetState {
-        store: Arc::new(DiskStore::new(cfg.dir)),
+        store: Arc::new(store),
         public_url: cfg.public_url,
         gate: UploadGate::new(MAX_CONCURRENT_UPLOADS),
+        sends: UploadGate::new(MAX_ASSET_SENDS),
     }
 }
 
@@ -216,6 +292,18 @@ async fn close(mut socket: WebSocket) {
     let _ = socket.send(Message::Close(None)).await;
 }
 
+/// Close code for a Hello that did not authenticate (ADR 0017). The reason is
+/// fixed text: it never says which member or why.
+pub const CLOSE_UNAUTHORIZED: u16 = 4401;
+
+async fn close_unauthorized(mut socket: WebSocket) {
+    let frame = axum::extract::ws::CloseFrame {
+        code: CLOSE_UNAUTHORIZED,
+        reason: "unauthorized".into(),
+    };
+    let _ = socket.send(Message::Close(Some(frame))).await;
+}
+
 /// Wait for the first binary frame and require it to be a Hello.
 async fn read_hello(socket: &mut WebSocket) -> Option<Hello> {
     loop {
@@ -241,7 +329,8 @@ async fn connection(mut socket: WebSocket, shared: Arc<Shared>) {
         _ => return close(socket).await,
     };
     let Some((viewer, joined, floor, mut rx)) = join(&shared, &hello) else {
-        return close(socket).await;
+        // `join` fails only when the Hello does not authenticate.
+        return close_unauthorized(socket).await;
     };
     match joined {
         Joined::Snapshot(snapshot) => {
@@ -259,6 +348,7 @@ async fn connection(mut socket: WebSocket, shared: Arc<Shared>) {
     }
 
     // Phase 2: intents up, filtered events down.
+    let mut limiter = RateLimiter::new(Instant::now());
     loop {
         tokio::select! {
             incoming = socket.recv() => {
@@ -270,13 +360,21 @@ async fn connection(mut socket: WebSocket, shared: Arc<Shared>) {
                 let Some(message) = decode_client(&bytes) else {
                     return close(socket).await;
                 };
-                // A second Hello is ignored.
+                // A second Hello is ignored (and costs no token).
                 let reply = match message.kind {
                     Some(client_message::Kind::Intent(intent)) => {
-                        handle_intent(&shared, &viewer, intent)
+                        match limiter.check(Instant::now()) {
+                            RateVerdict::Allow => handle_intent(&shared, &viewer, intent),
+                            RateVerdict::Reject => Some(rate_limited(&intent.client_intent_id)),
+                            RateVerdict::Close => return close(socket).await,
+                        }
                     }
                     Some(client_message::Kind::MediaTokenRequest(_)) => {
-                        Some(handle_media_request(&shared, &viewer))
+                        match limiter.check(Instant::now()) {
+                            RateVerdict::Allow => Some(handle_media_request(&shared, &viewer)),
+                            RateVerdict::Reject => Some(rate_limited("")),
+                            RateVerdict::Close => return close(socket).await,
+                        }
                     }
                     _ => None,
                 };
@@ -377,6 +475,14 @@ fn handle_media_request(shared: &Shared, viewer: &Viewer) -> Bytes {
         Ok(token) => encode(server_message::Kind::MediaToken(token)),
         Err(denied) => media_rejection(denied),
     }
+}
+
+fn rate_limited(client_intent_id: &str) -> Bytes {
+    encode(server_message::Kind::IntentRejected(IntentRejected {
+        client_intent_id: client_intent_id.to_string(),
+        code: RATE_LIMITED.to_string(),
+        message: "too many requests; slow down".to_string(),
+    }))
 }
 
 fn media_rejection(denied: MediaDenied) -> Bytes {

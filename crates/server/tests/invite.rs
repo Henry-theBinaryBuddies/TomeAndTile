@@ -105,6 +105,7 @@ async fn start() -> Server {
             assets: Some(AssetConfig {
                 dir: dir.clone(),
                 public_url: None,
+                quota_bytes: tt_server::assets::DEFAULT_ASSET_QUOTA_BYTES,
             }),
             rolls: None,
         },

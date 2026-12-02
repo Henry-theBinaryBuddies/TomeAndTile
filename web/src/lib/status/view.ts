@@ -18,6 +18,10 @@ export interface ConnectionInput {
 	everJoined: boolean;
 	/** True for a few seconds after a lost connection came back and the table loaded again. */
 	welcomeBack: boolean;
+	/** True once the server refused the sign-in. Retrying is pointless, so none is promised. */
+	refused?: boolean;
+	/** False if the page had no invite to send (the link was not opened). */
+	hadToken?: boolean;
 }
 
 /**
@@ -25,7 +29,15 @@ export interface ConnectionInput {
  * The first connection is not a problem to report: the panels already say "Connecting…".
  */
 export function connectionNotice(input: ConnectionInput): Notice | null {
-	const { connection, joined, everJoined, welcomeBack } = input;
+	const { connection, joined, everJoined, welcomeBack, refused = false, hadToken = true } = input;
+	if (refused) {
+		return {
+			kind: 'lost',
+			text: hadToken
+				? "This invite link isn't valid. Ask your GM for a new one."
+				: 'Open the invite link your GM sent you.'
+		};
+	}
 	if (connection === 'closed') {
 		return {
 			kind: 'lost',

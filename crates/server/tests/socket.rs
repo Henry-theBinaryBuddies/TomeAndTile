@@ -269,6 +269,23 @@ impl Client {
         self.expect_closed_within(WAIT).await;
     }
 
+    /// Wait for the Close frame and return its code and reason.
+    async fn expect_close_frame(&mut self) -> Option<(u16, String)> {
+        loop {
+            let next = tokio::time::timeout(WAIT, self.ws.next())
+                .await
+                .expect("connection closed in time");
+            match next {
+                Some(Ok(Message::Binary(b))) => panic!("unexpected data: {b:?}"),
+                Some(Ok(Message::Close(frame))) => {
+                    return frame.map(|f| (u16::from(f.code), f.reason.to_string()))
+                }
+                Some(Ok(_)) => continue,
+                Some(Err(_)) | None => return None,
+            }
+        }
+    }
+
     async fn expect_closed_within(&mut self, limit: Duration) {
         loop {
             let next = tokio::time::timeout(limit, self.ws.next())
@@ -361,6 +378,37 @@ async fn bad_hellos_are_closed_without_snapshot() {
         let mut c = Client::connect(server.addr).await;
         c.send_raw(bytes).await;
         c.expect_closed().await;
+    }
+}
+
+#[tokio::test]
+async fn a_bad_credential_is_closed_with_code_4401() {
+    let server = start(true).await;
+    for bytes in [
+        hello("dev:mallory", ""),
+        hello("", ""),
+        hello("dev:gm", "other-camp"),
+    ] {
+        let mut c = Client::connect(server.addr).await;
+        c.send_raw(bytes).await;
+        assert_eq!(
+            c.expect_close_frame().await,
+            Some((4401, "unauthorized".to_string()))
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_malformed_first_frame_is_not_a_4401() {
+    let server = start(true).await;
+    for bytes in [vec![0xFF; 16], intent_bytes("x", chat_kind("hi"))] {
+        let mut c = Client::connect(server.addr).await;
+        c.send_raw(bytes).await;
+        let frame = c.expect_close_frame().await;
+        assert!(
+            !matches!(frame, Some((4401, _))),
+            "a malformed Hello is not an auth refusal: {frame:?}"
+        );
     }
 }
 
@@ -681,15 +729,22 @@ async fn text_frames_and_a_second_hello_are_ignored() {
 async fn a_client_that_stops_reading_is_dropped() {
     const MESSAGES: u32 = 12_000;
     let server = start(true).await;
-    let (mut gm, _) = join(&server, "gm").await;
     let (mut slow, _) = join(&server, "alice").await;
     // `slow` never reads while the GM floods. Once its socket buffers are
     // full its connection task blocks in send and the 256-event broadcast
     // buffer overflows. The GM waits for each echo so it cannot lag itself.
+    // The rate limit is per connection (#136), so the flood comes from many
+    // GM connections, each spending its burst and reading its own echoes.
     let text = "x".repeat(2000);
-    for _ in 0..MESSAGES {
-        gm.send_intent("flood", chat_kind(&text)).await;
-        gm.expect_chat(&text).await;
+    let per_conn = tt_server::net::RATE_BURST;
+    for _ in 0..(MESSAGES / per_conn) {
+        let (mut flooder, _) = join(&server, "gm").await;
+        for _ in 0..per_conn {
+            flooder.send_intent("flood", chat_kind(&text)).await;
+        }
+        for _ in 0..per_conn {
+            flooder.expect_chat(&text).await;
+        }
     }
     // Drain what the slow client was sent; the stream must then end.
     let mut received = 0u32;
@@ -709,6 +764,7 @@ async fn a_client_that_stops_reading_is_dropped() {
         "slow client got {received} of {MESSAGES} events: it was not dropped"
     );
     // The server and the GM are fine.
+    let (mut gm, _) = join(&server, "gm").await;
     gm.send_intent("after", chat_kind("alive")).await;
     gm.expect_chat("alive").await;
 }
@@ -1245,8 +1301,12 @@ async fn another_server_run_has_another_instance_id() {
 #[tokio::test]
 async fn history_keeps_only_the_newest_200_events() {
     let server = start(true).await;
-    let (mut gm, _) = join(&server, "gm").await;
+    // The rate limit is per connection (#136): a new GM socket every 30 chats.
+    let mut gm = join(&server, "gm").await.0;
     for n in 0..230 {
+        if n % 30 == 0 {
+            gm = join(&server, "gm").await.0;
+        }
         gm.send_intent(&format!("c{n}"), chat_kind(&format!("m{n}")))
             .await;
         gm.expect_chat(&format!("m{n}")).await;
@@ -1444,18 +1504,30 @@ async fn events_broadcast_during_a_resume_are_neither_lost_nor_repeated() {
     gm.send_intent("c0", chat_kind("first")).await;
     gm.expect_chat("first").await;
 
-    // The GM floods while several clients resume from seq 1 at different
-    // moments of the flood.
-    let flood = tokio::spawn(async move {
-        for n in 1..TOTAL {
-            gm.send_intent(&format!("f{n}"), chat_kind(&format!("f{n}")))
-                .await;
-            if n % 8 == 0 {
-                tokio::task::yield_now().await;
+    // The GM floods (from several sockets: the rate limit is per connection,
+    // #136) while several clients resume from seq 1 at different moments.
+    let per_socket = 34_u64;
+    let mut floods = Vec::new();
+    for k in 0..6_u64 {
+        let addr = server.addr;
+        floods.push(tokio::spawn(async move {
+            let mut c = Client::connect(addr).await;
+            c.send_raw(hello("dev:gm", "")).await;
+            let _snapshot = c.recv().await;
+            for n in 0..per_socket {
+                let id = k * per_socket + n + 1;
+                if id >= TOTAL {
+                    break;
+                }
+                c.send_intent(&format!("f{id}"), chat_kind(&format!("f{id}")))
+                    .await;
+                if n % 8 == 0 {
+                    tokio::task::yield_now().await;
+                }
             }
-        }
-        gm
-    });
+            c
+        }));
+    }
     let mut readers = Vec::new();
     for i in 0..8_u64 {
         let addr = server.addr;
@@ -1476,5 +1548,99 @@ async fn events_broadcast_during_a_resume_are_neither_lost_nor_repeated() {
     for r in readers {
         assert_eq!(r.await.expect("reader"), want);
     }
-    drop(flood.await.expect("flood"));
+    for f in floods {
+        drop(f.await.expect("flood"));
+    }
+    drop(gm);
+}
+
+// -------------------------------------------------------------- rate limit
+
+#[tokio::test]
+async fn a_burst_over_the_limit_is_rejected_with_its_id_and_not_applied() {
+    let server = start(true).await;
+    let (mut gm, _) = join(&server, "gm").await;
+    let (mut alice, _) = join(&server, "alice").await;
+    let burst = tt_server::net::RATE_BURST;
+    // Far over the burst in one go (well inside one refill tick of 20/s is
+    // not guaranteed on a slow machine, so send twice the burst plus slack).
+    let total = burst * 2 + 20;
+    for i in 0..total {
+        gm.send_intent(&format!("i-{i}"), chat_kind(&format!("m{i}")))
+            .await;
+    }
+    let (mut applied, mut limited) = (0u32, 0u32);
+    while applied + limited < total {
+        match gm.recv().await.kind {
+            Some(server_message::Kind::Event(_)) => applied += 1,
+            Some(server_message::Kind::IntentRejected(r)) => {
+                assert_eq!(r.code, "rate_limited");
+                assert!(r.client_intent_id.starts_with("i-"), "id echoed");
+                limited += 1;
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert!(limited >= 1, "something was refused");
+    assert!(applied >= burst, "the burst itself got through");
+    // Only the applied ones reached the other player and the log (seq).
+    let mut seen = 0u32;
+    while seen < applied {
+        alice.recv_event().await;
+        seen += 1;
+    }
+    // Another connection has its own bucket: alice is not limited by the GM.
+    alice.send_intent("a-1", chat_kind("from alice")).await;
+    let e = alice.recv_event().await;
+    assert_eq!(e.seq, u64::from(applied) + 1);
+}
+
+#[tokio::test]
+async fn a_media_request_counts_against_the_limit() {
+    let server = start_with_media(true, Some(media_config())).await;
+    let (mut alice, _) = join(&server, "alice").await;
+    let total = tt_server::net::RATE_BURST + 30;
+    for _ in 0..total {
+        alice.request_media().await;
+    }
+    let mut limited = 0u32;
+    for _ in 0..total {
+        match alice.recv().await.kind {
+            Some(server_message::Kind::MediaToken(_)) => {}
+            Some(server_message::Kind::IntentRejected(r)) => {
+                assert_eq!(r.code, "rate_limited");
+                assert_eq!(r.client_intent_id, "");
+                limited += 1;
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert!(limited >= 1);
+}
+
+#[tokio::test]
+async fn a_connection_that_keeps_flooding_is_closed() {
+    let server = start(true).await;
+    let (mut alice, _) = join(&server, "alice").await;
+    // Well over burst + 200 refusals, as fast as the socket takes it.
+    for i in 0..1000u32 {
+        let bytes = intent_bytes(&format!("f-{i}"), chat_kind("x"));
+        if alice.ws.send(Message::Binary(bytes.into())).await.is_err() {
+            break; // the server already closed it
+        }
+    }
+    // Ends with a close, not a hang; replies on the way are allowed.
+    loop {
+        let next = tokio::time::timeout(WAIT, alice.ws.next())
+            .await
+            .expect("closed in time");
+        match next {
+            Some(Ok(Message::Binary(_) | Message::Ping(_) | Message::Pong(_))) => continue,
+            _ => break,
+        }
+    }
+    // Reconnecting works and has a fresh bucket.
+    let (mut again, _) = join(&server, "alice").await;
+    again.send_intent("ok", chat_kind("back")).await;
+    again.recv_event().await;
 }

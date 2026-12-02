@@ -46,6 +46,20 @@ if [ -d web ]; then
       --exclude-dir=node_modules --exclude-dir=media web 2>/dev/null; then
     report "web/ reaches into web/media internals (lines above)"
   fi
+  # 4b. The 3D dice library is imported in web/src/lib/dice3d/library.ts (and declared in
+  #     dice-box-threejs.d.ts) and nowhere else.
+  if grep -rnE "['\"]@3d-dice/" \
+      --include='*.ts' --include='*.svelte' --include='*.js' \
+      --exclude-dir=node_modules --exclude-dir=.svelte-kit --exclude-dir=build web 2>/dev/null \
+      | grep -vE '^web/src/lib/dice3d/(library|dice-box-threejs\.d)\.ts:'; then
+    report "web/ imports the 3D dice library outside web/src/lib/dice3d/library.ts (lines above)"
+  fi
+  # 4c. The rest of the app reaches web/src/lib/dice3d only through its index.
+  if grep -rnE "from\s+['\"][^'\"]*dice3d/[^'\"]+['\"]" \
+      --include='*.ts' --include='*.svelte' --include='*.js' \
+      --exclude-dir=node_modules --exclude-dir=dice3d web 2>/dev/null; then
+    report "web/ reaches into web/src/lib/dice3d internals (lines above)"
+  fi
 fi
 
 # 5. rules and renderer must not depend on the server.
