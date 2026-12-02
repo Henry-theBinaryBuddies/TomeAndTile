@@ -9,6 +9,12 @@
 //! module never produces an `ApplyEffectStep`: there is nothing in the schema to read a
 //! condition from as data. If that turns out to be wrong, it needs a real export that proves it,
 //! not a guess (see the PR description).
+//!
+//! A schema-shaped file can still describe a `Creature` the server would refuse, or abilities
+//! that could never be used. ADR 0015 keeps `tt-rules` out of this crate, so the checks below are
+//! small, local ones -- not a rules re-implementation -- that catch exactly the gaps Henry's
+//! review found by feeding `import_monster` crafted JSON and running the result through the
+//! server's own `validate_import`.
 
 use std::collections::HashMap;
 
@@ -22,6 +28,18 @@ use crate::{
     damage_type, optional_bool, optional_f32, optional_i32, optional_str, ReportEntry,
     SIX_ABILITIES,
 };
+
+/// The server refuses more than 200 abilities on one creature.
+const MAX_ABILITIES: usize = 200;
+/// The server refuses more than 50 resources on one creature.
+const MAX_RESOURCES: usize = 50;
+/// Largest number of dice a roll may specify. A critical hit doubles the dice, and the rules
+/// engine refuses more than 100, so the importer stops at half that.
+const MAX_DICE_COUNT: u32 = 50;
+/// The only die sizes the rules engine accepts.
+const VALID_DICE_SIDES: [u32; 9] = [2, 3, 4, 6, 8, 10, 12, 20, 100];
+/// Largest magnitude allowed for a to-hit or damage bonus.
+const MAX_BONUS_MAGNITUDE: i32 = 100_000;
 
 /// Builds `Creature.abilities` and `Creature.resources` from one monster payload, in file order:
 /// traits, then actions, bonus actions, reactions, legendary actions and spellcasting.
@@ -57,6 +75,40 @@ pub(crate) fn build(
             &mut abilities,
             &mut resources,
         );
+    }
+
+    // A later resource with a key already seen is dropped and reported rather than kept: two
+    // "slots" entries at the same level, or two spells that slug to the same per-day key, would
+    // otherwise create a second live pool that `spend_resource` can never reach (it uses the
+    // first match), silently stranding whatever ability points at the dropped one.
+    let mut seen_resource_keys = std::collections::HashSet::new();
+    resources.retain(|r| {
+        if seen_resource_keys.insert(r.key.clone()) {
+            true
+        } else {
+            report.push(ReportEntry {
+                field: format!("resources.{}", r.key),
+                reason: "duplicate resource key; later entry dropped".to_string(),
+            });
+            false
+        }
+    });
+
+    if abilities.len() > MAX_ABILITIES {
+        let dropped = abilities.len() - MAX_ABILITIES;
+        abilities.truncate(MAX_ABILITIES);
+        report.push(ReportEntry {
+            field: "abilities".to_string(),
+            reason: format!("{dropped} abilities beyond the {MAX_ABILITIES} cap were dropped"),
+        });
+    }
+    if resources.len() > MAX_RESOURCES {
+        let dropped = resources.len() - MAX_RESOURCES;
+        resources.truncate(MAX_RESOURCES);
+        report.push(ReportEntry {
+            field: "resources".to_string(),
+            reason: format!("{dropped} resources beyond the {MAX_RESOURCES} cap were dropped"),
+        });
     }
 
     (abilities, resources)
@@ -114,9 +166,14 @@ fn resource_slug(name: &str) -> String {
     out
 }
 
-/// `ability_id`, unique within the creature: a second "Claw" gets `claw-2`, a third `claw-3`.
+/// `ability_id`, unique within the creature: a second "Claw" gets `claw-2`, a third `claw-3`. An
+/// empty slug (a name with no alphanumeric characters at all, like `"!!!"`) gets the base
+/// `"ability"` instead of an empty string, so it is never confused with "no id set".
 fn unique_id(ids: &mut HashMap<String, u32>, name: &str) -> String {
-    let base = slug(name);
+    let mut base = slug(name);
+    if base.is_empty() {
+        base = "ability".to_string();
+    }
     let count = ids.entry(base.clone()).or_insert(0);
     *count += 1;
     if *count == 1 {
@@ -150,13 +207,20 @@ fn required_name<'a>(
     }
 }
 
-fn recharge(entry: &Value) -> Option<Recharge> {
-    entry
-        .get("recharge")
-        .and_then(|r| optional_i32(r, "min"))
-        .map(|min| Recharge {
-            min_roll: min.max(0) as u32,
-        })
+/// `recharge.min`, bounded to 2..=6 (a die roll of 1 would never trigger, and nothing recharges
+/// above a 6). Out-of-range values are clamped and reported rather than kept as-is.
+fn recharge(entry: &Value, name: &str, report: &mut Vec<ReportEntry>) -> Option<Recharge> {
+    let min = entry.get("recharge").and_then(|r| optional_i32(r, "min"))?;
+    let clamped = min.clamp(2, 6);
+    if clamped != min {
+        report.push(ReportEntry {
+            field: format!("{name}.recharge.min"),
+            reason: format!("{min} is outside 2 to 6; clamped to {clamped}"),
+        });
+    }
+    Some(Recharge {
+        min_roll: clamped as u32,
+    })
 }
 
 /// Prose in `effects_text`, when present, is never parsed into a condition: it is appended to
@@ -184,47 +248,108 @@ fn dice_string(dice: &str, bonus: i32) -> String {
     }
 }
 
+/// Whether `dice` is a plain `NdS` expression the rules engine can actually roll: `N` from 1 to
+/// [`MAX_DICE_COUNT`], `S` one of [`VALID_DICE_SIDES`]. No regex or string slicing beyond a
+/// single `split_once` -- a non-ASCII name elsewhere in the file still can't make this panic.
+fn is_valid_dice(dice: &str) -> bool {
+    let Some((count, sides)) = dice.split_once(['d', 'D']) else {
+        return false;
+    };
+    let Ok(count) = count.parse::<u32>() else {
+        return false;
+    };
+    let Ok(sides) = sides.parse::<u32>() else {
+        return false;
+    };
+    (1..=MAX_DICE_COUNT).contains(&count) && VALID_DICE_SIDES.contains(&sides)
+}
+
+fn valid_bonus(n: i32) -> bool {
+    n.unsigned_abs() <= MAX_BONUS_MAGNITUDE as u32
+}
+
+/// A list of damage rolls. `None` means the whole ability must be skipped: a roll with no dice,
+/// an unrollable dice expression, or a bonus outside [`MAX_BONUS_MAGNITUDE`] would otherwise let
+/// a crafted file produce a `Creature` the server rejects outright, with nothing in the report to
+/// say why. An unknown damage *type* is different -- that roll alone is reported and dropped, the
+/// same as before, since the rest of the ability is still usable without it.
 fn damage_parts(
     value: Option<&Value>,
     name: &str,
     report: &mut Vec<ReportEntry>,
-) -> Vec<DamagePart> {
+) -> Option<Vec<DamagePart>> {
     let Some(Value::Array(list)) = value else {
-        return Vec::new();
+        return Some(Vec::new());
     };
-    list.iter()
-        .filter_map(|roll| {
-            let dice = roll.get("dice").and_then(Value::as_str)?;
-            let bonus = optional_i32(roll, "bonus").unwrap_or(0);
-            let type_name = roll.get("type").and_then(Value::as_str).unwrap_or("");
-            match damage_type(type_name) {
-                Some(d) => Some(DamagePart {
-                    dice: dice_string(dice, bonus),
-                    r#type: d as i32,
-                }),
-                None => {
-                    report.push(ReportEntry {
-                        field: format!("{name}.damage"),
-                        reason: format!("{type_name} is not a known damage type"),
-                    });
-                    None
-                }
+    let mut parts = Vec::with_capacity(list.len());
+    for roll in list {
+        let Some(dice) = roll.get("dice").and_then(Value::as_str) else {
+            report.push(ReportEntry {
+                field: format!("{name}.damage"),
+                reason: "a damage roll has no dice; ability skipped".to_string(),
+            });
+            return None;
+        };
+        if !is_valid_dice(dice) {
+            report.push(ReportEntry {
+                field: format!("{name}.damage"),
+                reason: format!("\"{dice}\" is not a rollable dice expression; ability skipped"),
+            });
+            return None;
+        }
+        let bonus = optional_i32(roll, "bonus").unwrap_or(0);
+        if !valid_bonus(bonus) {
+            report.push(ReportEntry {
+                field: format!("{name}.damage"),
+                reason: format!("bonus {bonus} is too large; ability skipped"),
+            });
+            return None;
+        }
+        let type_name = roll.get("type").and_then(Value::as_str).unwrap_or("");
+        match damage_type(type_name) {
+            Some(d) => parts.push(DamagePart {
+                dice: dice_string(dice, bonus),
+                r#type: d as i32,
+            }),
+            None => {
+                report.push(ReportEntry {
+                    field: format!("{name}.damage"),
+                    reason: format!("{type_name} is not a known damage type"),
+                });
             }
-        })
-        .collect()
+        }
+    }
+    Some(parts)
+}
+
+/// A finite, non-negative distance in feet. `1e39` (parses but overflows `f32` to infinity) and
+/// `-30` are both rejected the same way `bounded_speed` rejects a bad movement speed, since
+/// nothing here is meant to express "no limit" or "behind you".
+fn finite_distance(raw: f32, field: String, report: &mut Vec<ReportEntry>) -> f32 {
+    if raw.is_finite() && raw >= 0.0 {
+        raw
+    } else {
+        report.push(ReportEntry {
+            field,
+            reason: format!("{raw} is not a finite distance of 0 or more; using 0"),
+        });
+        0.0
+    }
 }
 
 /// `Targeting` for an attack action: always `TARGET_SHAPE_CREATURES`. `max_targets` is 1 only
 /// when Cauldron's wording is exactly "one target"; any other wording is reported and left
 /// unset (0) rather than guessed at.
 fn attack_targeting(attack: &Value, name: &str, report: &mut Vec<ReportEntry>) -> Targeting {
-    let range_feet = optional_f32(attack, "reach")
+    let raw_range = optional_f32(attack, "reach")
         .or_else(|| attack.get("range").and_then(|r| optional_f32(r, "normal")))
         .unwrap_or(0.0);
-    let long_range_feet = attack
+    let range_feet = finite_distance(raw_range, format!("{name}.attack.range"), report);
+    let raw_long = attack
         .get("range")
         .and_then(|r| optional_f32(r, "long"))
         .unwrap_or(0.0);
+    let long_range_feet = finite_distance(raw_long, format!("{name}.attack.range.long"), report);
     let targets = optional_str(attack, "targets").unwrap_or("");
     let max_targets = if targets == "one target" {
         1
@@ -249,9 +374,13 @@ fn attack_targeting(attack: &Value, name: &str, report: &mut Vec<ReportEntry>) -
 /// `Targeting` for a save action's `area` (cone/line/cube/sphere; Cauldron's "radius" is a
 /// sphere, confirmed with @Henry-theBinaryBuddies in MAPPING.md). No sample has a save ability
 /// with no `area` at all; absent, this falls back to a single-creature target rather than
-/// guessing a shape.
+/// guessing a shape, and is reported since that fallback is itself a guess.
 fn save_targeting(area: Option<&Value>, name: &str, report: &mut Vec<ReportEntry>) -> Targeting {
     let Some(area) = area else {
+        report.push(ReportEntry {
+            field: format!("{name}.area"),
+            reason: "no area; defaulted to a single target".to_string(),
+        });
         return Targeting {
             shape: TargetShape::Creatures as i32,
             max_targets: 1,
@@ -306,7 +435,14 @@ fn attack_fields(
         });
         return None;
     };
-    let damage = damage_parts(entry.get("damage"), name, report);
+    if !valid_bonus(to_hit) {
+        report.push(ReportEntry {
+            field: format!("{name}.attack.to_hit"),
+            reason: format!("to_hit {to_hit} is too large; ability skipped"),
+        });
+        return None;
+    }
+    let damage = damage_parts(entry.get("damage"), name, report)?;
     let targeting = attack_targeting(attack, name, report);
     let description = effects_text_description(entry, name, report);
     let step = tt_contracts::v1::EffectStep {
@@ -342,8 +478,19 @@ fn save_fields(entry: &Value, name: &str, report: &mut Vec<ReportEntry>) -> Opti
         });
         return None;
     };
-    let damage = damage_parts(entry.get("on_fail"), name, report);
-    let half_on_success = optional_str(entry, "on_success") == Some("half");
+    let damage = damage_parts(entry.get("on_fail"), name, report)?;
+    let on_success = optional_str(entry, "on_success");
+    let half_on_success = on_success == Some("half");
+    if let Some(value) = on_success {
+        if value != "half" && value != "none" {
+            report.push(ReportEntry {
+                field: format!("{name}.on_success"),
+                reason: format!(
+                    "\"{value}\" is neither \"half\" nor \"none\"; treated as no reduction"
+                ),
+            });
+        }
+    }
     let targeting = save_targeting(entry.get("area"), name, report);
     let description = effects_text_description(entry, name, report);
     let step = tt_contracts::v1::EffectStep {
@@ -366,22 +513,41 @@ fn count_phrase(count: i32) -> String {
 }
 
 /// No `EffectStep` can express "use these other abilities, this many times each" (MAPPING.md gap
-/// 5): a plain description built from `sequence`, always reported as resolved by hand.
+/// 5): a plain description built from `sequence`, always reported as resolved by hand. A `count`
+/// of zero or less is nonsensical ("0 times") and is reported and treated as 1 rather than kept
+/// as-is. `text`, when the export sets it alongside `sequence`, has nowhere to go and is reported
+/// as dropped rather than silently ignored.
 fn multiattack_fields(entry: &Value, name: &str, report: &mut Vec<ReportEntry>) -> AbilityFields {
     let sequence = entry.get("sequence").and_then(Value::as_array);
-    let parts: Vec<String> = sequence
-        .into_iter()
-        .flatten()
-        .filter_map(|s| {
-            let action = optional_str(s, "action")?;
-            let count = optional_i32(s, "count").unwrap_or(1);
-            Some(format!("{action} {}", count_phrase(count)))
-        })
-        .collect();
+    let mut parts = Vec::new();
+    for s in sequence.into_iter().flatten() {
+        let Some(action) = optional_str(s, "action") else {
+            continue;
+        };
+        let count = optional_i32(s, "count").unwrap_or(1);
+        let count = if count <= 0 {
+            report.push(ReportEntry {
+                field: format!("{name}.sequence.count"),
+                reason: format!("{count} is not a valid count; using 1"),
+            });
+            1
+        } else {
+            count
+        };
+        parts.push(format!("{action} {}", count_phrase(count)));
+    }
     report.push(ReportEntry {
         field: name.to_string(),
         reason: "multiattack resolved by hand".to_string(),
     });
+    if let Some(text) = optional_str(entry, "text") {
+        if !text.is_empty() {
+            report.push(ReportEntry {
+                field: format!("{name}.text"),
+                reason: "multiattack text not imported".to_string(),
+            });
+        }
+    }
     (parts.join(", then "), Vec::new(), None)
 }
 
@@ -395,7 +561,9 @@ fn text_fields(entry: &Value) -> AbilityFields {
 
 /// One entry from `traits`, `actions`, `bonus_actions` or `reactions` -- traits are always
 /// `kind: "text"`, the others are the hybrid action union (MAPPING.md). `None` means the entry
-/// was reported and skipped; the rest of the file still imports.
+/// was reported and skipped; the rest of the file still imports. `ability_id` is minted only
+/// once an entry has passed every check below, so a skipped entry never uses up a name a later,
+/// valid entry of the same name could otherwise have claimed.
 fn action_ability(
     entry: &Value,
     cost: ActionCost,
@@ -404,7 +572,6 @@ fn action_ability(
     array_key: &str,
 ) -> Option<Ability> {
     let name = required_name(entry, report, array_key)?;
-    let ability_id = unique_id(ids, name);
     let kind = optional_str(entry, "kind").unwrap_or("");
     let (description, steps, targeting) = match kind {
         "attack" => attack_fields(entry, name, report)?,
@@ -419,6 +586,7 @@ fn action_ability(
             return None;
         }
     };
+    let ability_id = unique_id(ids, name);
     Some(Ability {
         ability_id,
         name: name.to_string(),
@@ -429,7 +597,7 @@ fn action_ability(
         targeting,
         steps,
         provenance: Some(provenance()),
-        recharge: recharge(entry),
+        recharge: recharge(entry, name, report),
         recharge_spent: false,
     })
 }
@@ -452,8 +620,21 @@ fn legendary_actions(
         let Some(name) = required_name(option, report, "legendary_actions.options") else {
             continue;
         };
+        let raw_cost = optional_i32(option, "cost");
+        let cost = match raw_cost {
+            Some(c) if c > 0 => c,
+            other => {
+                report.push(ReportEntry {
+                    field: format!("{name}.cost"),
+                    reason: match other {
+                        Some(c) => format!("{c} is not a positive cost; using 1"),
+                        None => "missing cost; using 1".to_string(),
+                    },
+                });
+                1
+            }
+        };
         let ability_id = unique_id(ids, name);
-        let cost = optional_i32(option, "cost").unwrap_or(1);
         abilities.push(Ability {
             ability_id,
             name: name.to_string(),
@@ -472,7 +653,8 @@ fn legendary_actions(
 
 /// One spell, with no `EffectStep`: the export gives only its name, never its mechanical effect
 /// (MAPPING.md's "Spellcasting" section). Always reported, since this is a permanent gap in
-/// Creature Cauldron's own export, not something this importer could fill in.
+/// Creature Cauldron's own export, not something this importer could fill in. A spell's `note`
+/// has nowhere to go either, and is reported the same way rather than silently dropped.
 fn spell_ability(
     spell: &Value,
     ids: &mut HashMap<String, u32>,
@@ -489,6 +671,14 @@ fn spell_ability(
         field: name.to_string(),
         reason: "spell effect not in the export".to_string(),
     });
+    if let Some(note) = optional_str(spell, "note") {
+        if !note.is_empty() {
+            report.push(ReportEntry {
+                field: format!("{name}.note"),
+                reason: "spell note not imported".to_string(),
+            });
+        }
+    }
     abilities.push(Ability {
         ability_id: unique_id(ids, name),
         name: name.to_string(),
@@ -534,6 +724,18 @@ fn spellcasting_abilities(
         });
     }
 
+    // `ability`/`dc`/`attack_bonus` describe a per-spell save DC and attack bonus that no spell
+    // ability here has a step to carry (see the module doc comment) -- reported once, rather
+    // than silently ignored, so their presence in the export isn't mistaken for "already used".
+    for field in ["ability", "dc", "attack_bonus"] {
+        if spellcasting.get(field).is_some_and(|v| !v.is_null()) {
+            report.push(ReportEntry {
+                field: format!("spellcasting.{field}"),
+                reason: "no per-spell effect to attach this to; not imported".to_string(),
+            });
+        }
+    }
+
     for spell in array(spellcasting, "cantrips") {
         spell_ability(
             spell,
@@ -550,7 +752,23 @@ fn spellcasting_abilities(
     }
     for level_entry in array(spellcasting, "slots") {
         let level = optional_i32(level_entry, "level").unwrap_or(0);
-        let slots = optional_i32(level_entry, "slots").unwrap_or(0);
+        if !(1..=9).contains(&level) {
+            report.push(ReportEntry {
+                field: "spellcasting.slots.level".to_string(),
+                reason: format!("level {level} is outside 1 to 9; slot level skipped"),
+            });
+            continue;
+        }
+        let raw_slots = optional_i32(level_entry, "slots").unwrap_or(0);
+        let slots = if raw_slots < 0 {
+            report.push(ReportEntry {
+                field: format!("spellcasting.slots.{level}"),
+                reason: format!("{raw_slots} is negative; using 0"),
+            });
+            0
+        } else {
+            raw_slots
+        };
         let key = format!("spell_slot_{level}");
         resources.push(Resource {
             key: key.clone(),
@@ -577,6 +795,10 @@ fn spellcasting_abilities(
         if each {
             for spell in spells {
                 let Some(spell_name) = optional_str(spell, "name") else {
+                    report.push(ReportEntry {
+                        field: "spellcasting.per_day.spells".to_string(),
+                        reason: "a nameless spell was dropped".to_string(),
+                    });
                     continue;
                 };
                 let key = format!("{}_per_day", resource_slug(spell_name));

@@ -239,12 +239,23 @@ fn hollowvale_hexer_spell_slot_resources() {
     assert_eq!((slot2.current, slot2.max), (3, 3));
 
     // Every one of the 6 spells (2 cantrips + 4 slotted) is reported: no mechanical effect in
-    // the export. No other reports for this sample.
-    assert_eq!(import.report.len(), 6, "{:?}", import.report);
-    assert!(import
-        .report
-        .iter()
-        .all(|r| r.reason == "spell effect not in the export"));
+    // the export. spellcasting.ability/dc/attack_bonus have no per-spell step to attach to.
+    assert_eq!(import.report.len(), 9, "{:?}", import.report);
+    assert_eq!(
+        import
+            .report
+            .iter()
+            .filter(|r| r.reason == "spell effect not in the export")
+            .count(),
+        6
+    );
+    for field in ["spellcasting.ability", "spellcasting.dc", "spellcasting.attack_bonus"] {
+        assert!(
+            import.report.iter().any(|r| r.field == field),
+            "expected a report for {field}: {:?}",
+            import.report
+        );
+    }
 }
 
 #[test]
@@ -310,7 +321,7 @@ fn stormhide_drake_multiattack_recharge_resistances() {
     assert!(step.half_on_success);
     let targeting = stormbreath.targeting.as_ref().expect("targeting");
     // Same shape family as the hand-written cone save ability in
-    // contracts/fixtures/characters/ (Fireball): an area shape, a size, a SaveStep.
+    // contracts/fixtures/characters/ (Burning Hands): an area shape, a size, a SaveStep.
     assert_eq!(targeting.shape, TargetShape::Line as i32);
     assert_eq!(targeting.size_feet, 30.0);
     assert_eq!(targeting.width_feet, 5.0);
@@ -422,8 +433,9 @@ fn voidbloom_seer_legendary_actions_spellcasting_hover() {
     assert_eq!(confusion.resource_key, "confusion_per_day");
 
     // darkvision (no home); the Mind Lash attack's "one creature" targets note; multiattack;
-    // 3 spells (detect thoughts, mage hand, confusion) each "spell effect not in the export".
-    assert_eq!(import.report.len(), 6, "{:?}", import.report);
+    // 3 spells (detect thoughts, mage hand, confusion) each "spell effect not in the export";
+    // spellcasting.ability/dc/attack_bonus have no per-spell step to attach to.
+    assert_eq!(import.report.len(), 9, "{:?}", import.report);
     assert!(import.report.iter().any(|r| r.field == "senses.darkvision"));
     assert!(import
         .report
@@ -438,6 +450,13 @@ fn voidbloom_seer_legendary_actions_spellcasting_hover() {
             .count(),
         3
     );
+    for field in ["spellcasting.ability", "spellcasting.dc", "spellcasting.attack_bonus"] {
+        assert!(
+            import.report.iter().any(|r| r.field == field),
+            "expected a report for {field}: {:?}",
+            import.report
+        );
+    }
 }
 
 #[test]
