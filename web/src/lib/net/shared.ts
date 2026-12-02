@@ -1,6 +1,7 @@
 // The one game client the page shares. Nothing connects until a component calls
 // `getGameClient().connect()`.
-import { createGameClient, tokenFromSearch, type GameClient } from './client';
+import { createGameClient, type GameClient } from './client';
+import { clearInvite, resolveSessionToken } from './invite';
 
 /** Where the dev mock server listens (`cargo run -p tt-mock-server`). */
 export const DEFAULT_SOCKET_URL = 'ws://localhost:8787/ws';
@@ -12,12 +13,17 @@ function socketUrl(): string {
 }
 
 function sessionToken(): string {
-	return tokenFromSearch(globalThis.location?.search ?? '', import.meta.env.DEV);
+	// Also moves a `#invite=` fragment into sessionStorage before the client connects.
+	return resolveSessionToken(globalThis.location, globalThis.history, import.meta.env.DEV);
 }
 
 export function getGameClient(): GameClient {
 	if (!instance) {
-		instance = createGameClient({ url: socketUrl(), token: sessionToken() });
+		instance = createGameClient({
+			url: socketUrl(),
+			token: sessionToken(),
+			onSignInRefused: clearInvite
+		});
 	}
 	return instance;
 }

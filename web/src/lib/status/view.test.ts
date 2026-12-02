@@ -11,6 +11,23 @@ const input = (over: Partial<ConnectionInput> = {}): ConnectionInput => ({
 	...over
 });
 
+describe('connectionNotice when sign-in is refused', () => {
+	it('says the link is not valid and promises no retry', () => {
+		const n = connectionNotice(input({ connection: 'closed', joined: false, refused: true }));
+		expect(n).toEqual({
+			kind: 'lost',
+			text: "This invite link isn't valid. Ask your GM for a new one."
+		});
+	});
+
+	it('asks for the invite link when the page had none', () => {
+		const n = connectionNotice(
+			input({ connection: 'closed', joined: false, refused: true, hadToken: false })
+		);
+		expect(n?.text).toBe('Open the invite link your GM sent you.');
+	});
+});
+
 describe('connectionNotice', () => {
 	it('says nothing while all is well, and nothing during the first connection', () => {
 		expect(connectionNotice(input())).toBeNull();
