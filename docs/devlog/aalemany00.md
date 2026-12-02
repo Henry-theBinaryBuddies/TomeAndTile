@@ -2,6 +2,36 @@
 
 Newest entry first. Format in [README.md](README.md).
 
+## 2026-12-02 — #107: Henry's PR #187 review
+
+**Did:** Henry ran probe tests against the reconnect/reload code and found five real bugs: Join
+pressed mid-backoff got stuck forever showing `reconnecting` (status is `idle` between retries,
+so the guard at the top of `join()` let it through without ever clearing the pending timer or
+the reconnect state); `defaultStorage()` could throw outright in a browser with site data
+blocked, since `typeof localStorage` invokes the same throwing accessor as reading it;
+`refreshDevices` read Safari/Firefox's pre-permission all-empty-id device list as "the saved
+device is gone" and nulled it out before permission was ever asked for; `wasInCall` in storage
+was recomputed from `state.status`/`state.reconnecting` on every single `setState` (including
+the startup device listing), so it got silently erased within the first tick after construction
+and again on a second reload; and `desiredMic`/`desiredCamera` only reset in `leave()`, so a
+terminal disconnect (no `leave()` call) reopened the previous call's camera on the next Join, and
+a reload+Rejoin while muted came back with a live microphone. Had Claude fix all five, decided to
+persist the mic/camera preference across reload rather than change the Rejoin button's wording
+(both were fine per Henry's note; persisting fit the existing `storage` option better), and add
+the six tests Henry listed by name. Also folded the "reconnecting:false" flash nit into the same
+`scheduleReconnect` refactor that fixed the `wasInCall` bug, since both came from the same root
+cause (two separate `setState` calls where one was needed). Updated #186 with the real PR link.
+**Directed Claude to:** Read Henry's review comment in full, fix every must/should item with a
+test, and leave only the two items he tagged as optional ("nice to have") as follow-ups, same as
+the #131 review round.
+**Learned:** `typeof x` on a global accessor property still invokes the getter -- it only skips
+evaluation for a bare *unresolvable* identifier, not for an existing property that happens to
+throw. Also: `serde_json`/JS JSON has no way to carry `NaN` or `Infinity`, so a couple of tests
+elsewhere in this repo that tried to construct one directly were quietly testing "missing field"
+instead of "invalid field" without failing -- worth remembering for the next test that wants a
+non-finite number as input.
+**Blocked on / next:** Waiting on Henry's next pass. #159 and #160 still blocked as before.
+
 ## 2026-12-02 — #107: reconnect handling and page-reload resume
 
 **Did:** The stretch issue for the video module, now that #105/#106 are through review. Had
