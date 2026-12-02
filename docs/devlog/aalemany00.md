@@ -2,6 +2,31 @@
 
 Newest entry first. Format in [README.md](README.md).
 
+## 2026-12-02 — #106: Henry's second review (PR #131)
+
+**Did:** A second pass found gaps the first round's fixes left behind: `unique_id` counted
+collisions per base name, so two different source names could still format to the exact same id
+(`"Claw"`/`"Claw"`/`"Claw 2"` all landing on `claw-2`) -- fixed by tracking every id actually
+issued in a set instead. Dice expressions with a leading sign (`"+1d6"`, `"1d+6"`) passed
+validation because `u32::parse` silently accepts a `+`; now checked to be plain ASCII digits
+first. Added the three caps Henry asked for that didn't exist yet: 16 damage rolls per step, and
+an upper bound of 100,000 ft on distances -- which turned out to apply to save-area size/width
+too, previously unvalidated in either direction above zero. An ability whose `resource_key` no
+longer resolved after resource dedup/capping is now dropped and reported instead of left pointing
+at nothing. A non-integer damage bonus, a non-list damage/on_fail value, and a multiattack entry
+with no action are now reported instead of silently dropped or defaulted with no trace. Also
+retargeted the PR's base branch to `main` per Henry's note (the original base, #105's branch, had
+already merged).
+**Directed Claude to:** Fix every must/should item from the review and add a test for each using
+Henry's own example inputs where he gave one, same approach as the first round.
+**Learned:** JSON (via `serde_json::json!`) has no way to represent `NaN` or `Infinity` -- a
+`f64::NAN` literal silently serializes to `null`, so a test meant to exercise "present but not
+finite" was actually exercising "absent" and passing for the wrong reason. The existing `range`
+test in this same file already worked around this correctly (a finite f64 large enough to
+overflow once narrowed to f32); copied that approach for the new area-size/width test instead of
+using `NaN` directly.
+**Blocked on / next:** Waiting on Henry's next pass. #159/#160 still blocked as before.
+
 ## 2026-12-02 — #106: Henry's review of the actions-to-abilities importer
 
 **Did:** Henry fed `import_monster` crafted JSON and ran the result through the server's own
