@@ -247,6 +247,8 @@ Every error is JSON `{"code","message"}`:
 
 At start-up the directory is scanned once: each file named `<64 hex>.<png|jpg|webp>` whose bytes pass the pipeline, whose hash equals its name and whose extension matches its format is registered (up to 1000 files; others are skipped with a note on stderr), so uploads stay usable after a restart. Without `TT_PUBLIC_URL` their link is only a guess from the listener address (a wildcard bind such as `0.0.0.0` becomes `127.0.0.1`); uploading the same file again replaces it with the `Host`-based link. Set `TT_PUBLIC_URL` when clients are not on this machine. An intent can only name an `asset_id` this server registered.
 
+A seed can show images too: give a level `background`, a token `image` or a creature `portrait` just its `asset_id` (leave `url` empty) and put the file, named `<asset_id>.<ext>`, in `TT_ASSET_DIR`. After the scan each such reference gets the stored file's record (url, size, media type). A reference that already has a `url` is kept, and one whose file is missing is logged at start-up and left without a link.
+
 With `TT_DEV_AUTH=1` anyone who can reach the server can claim to be the GM and upload: NOT SECURITY. On a reachable server use invite sign-in (`TT_MEMBERS_FILE`); the secret is then the Bearer value, and only the GM's works.
 
 ## Creature import (ADR 0015, #103)

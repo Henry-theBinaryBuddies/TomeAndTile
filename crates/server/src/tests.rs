@@ -1172,6 +1172,41 @@ fn registering_an_asset_twice_keeps_the_first_record() {
     assert_eq!(c.assets.len(), 1);
 }
 
+fn seed_ref(id: &str) -> Option<tt_contracts::v1::AssetRef> {
+    Some(tt_contracts::v1::AssetRef {
+        asset_id: id.into(),
+        ..Default::default()
+    })
+}
+
+#[test]
+fn seed_image_references_get_the_stored_file() {
+    let mut c = campaign();
+    c.scenes[0].levels[0].background = seed_ref("a1");
+    c.tokens[0].image = seed_ref("a2");
+    c.creatures[0].portrait = seed_ref("a2");
+    c.register_asset(asset("a1"));
+    c.register_asset(asset("a2"));
+    assert!(c.resolve_seed_assets().is_empty());
+    assert_eq!(c.scenes[0].levels[0].background, Some(asset("a1")));
+    assert_eq!(c.tokens[0].image, Some(asset("a2")));
+    assert_eq!(c.creatures[0].portrait, Some(asset("a2")));
+}
+
+#[test]
+fn seed_references_with_a_url_or_no_stored_file_are_kept() {
+    let mut c = campaign();
+    let mut explicit = asset("a1");
+    explicit.url = "https://cdn.example/a1.png".into();
+    c.scenes[0].levels[0].background = Some(explicit.clone());
+    c.tokens[0].image = seed_ref("gone");
+    c.tokens[1].image = seed_ref("gone");
+    c.register_asset(asset("a1"));
+    assert_eq!(c.resolve_seed_assets(), vec!["gone".to_string()]);
+    assert_eq!(c.scenes[0].levels[0].background, Some(explicit));
+    assert_eq!(c.tokens[0].image, seed_ref("gone"));
+}
+
 // -------------------------------------------------------------- use_ability
 
 mod use_ability {
