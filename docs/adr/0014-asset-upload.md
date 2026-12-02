@@ -81,6 +81,10 @@ Token art uses the same upload endpoint later; the intent that sets a token's im
 - **R2 or MinIO for the demo:** needs an S3 client dependency and credentials before M1, for a demo with a handful of players. It stays the production plan.
 - **Letting the client send the full `AssetRef` in the intent:** the server would have to trust a size and URL from the browser.
 
+## Update 2026-12-01 (#136)
+
+Every `/assets` response now carries `Content-Security-Policy: sandbox; default-src 'none'` and `Content-Disposition: inline` next to `nosniff` and the fixed image type, so a file that is an image plus something else cannot run in the browser even if opened directly. The upload directory has a quota, `TT_ASSET_QUOTA_BYTES` (default 2 GiB): an upload that would pass it is refused with 507 `quota_exceeded`, and a file that is already stored is still answered. `GET /assets` still reads the whole file (streaming needs a dependency); at most 16 are read and sent at once, and the 17th waits up to 3 s, then gets 503 `busy`.
+
 ## Follow-up issues
 
 | Piece | Owner | Files |

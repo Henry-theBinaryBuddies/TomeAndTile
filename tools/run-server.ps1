@@ -18,5 +18,16 @@ if (Test-Path $envFile) {
 } else {
     Write-Host "run-server: no .env found; using the current environment"
 }
+# A terminal opened before Rust was installed lacks the cargo folder on PATH.
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
+    if (Test-Path $cargoBin) {
+        $env:Path = "$cargoBin;$env:Path"
+    } else {
+        Write-Host 'run-server: cargo not found. Install Rust with:'
+        Write-Host '  winget install --id Rustlang.Rustup -e'
+        exit 1
+    }
+}
 & cargo run --manifest-path (Join-Path $root 'Cargo.toml') -p tt-server @args
 exit $LASTEXITCODE

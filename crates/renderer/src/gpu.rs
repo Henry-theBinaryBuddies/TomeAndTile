@@ -1,5 +1,6 @@
-//! The wgpu backend: turns a `DrawList` into one render pass. One pipeline,
-//! one growing vertex buffer, one bind group (texture + sampler) per image.
+//! The wgpu backend: turns a `DrawList` into one render pass. Two pipelines
+//! sharing one shader (alpha blended, and additive for effect glows), one
+//! growing vertex buffer, one bind group (texture + sampler) per image.
 //! WebGPU is used when the browser has it, WebGL2 otherwise. wasm32 only.
 
 use std::collections::HashMap;
@@ -7,7 +8,7 @@ use std::sync::Arc;
 
 use web_sys::{HtmlCanvasElement, ImageBitmap};
 
-use crate::draw::{DrawItem, DrawList};
+use crate::draw::{DrawItem, DrawList, GlowShape};
 
 /// f32s per vertex: pos(2) uv(2) colour(4) mode(1) param(1).
 const FLOATS_PER_VERTEX: usize = 10;
@@ -16,10 +17,15 @@ const MODE_IMAGE: f32 = 1.0;
 const MODE_DISC: f32 = 2.0;
 const MODE_RING: f32 = 3.0;
 const MODE_IMAGE_DISC: f32 = 4.0;
+const MODE_GLOW: f32 = 5.0;
+const MODE_GLOW_RING: f32 = 6.0;
+const MODE_STREAK: f32 = 7.0;
+const MODE_ARC: f32 = 8.0;
 const INITIAL_VERTEX_BYTES: u64 = 64 * 1024;
 
-/// A run of vertices drawn with one texture (`None` = the white texture).
-type Batch = (Option<String>, std::ops::Range<u32>);
+/// A run of vertices drawn with one pipeline (additive or not) and one
+/// texture (`None` = the white texture).
+type Batch = ((bool, Option<String>), std::ops::Range<u32>);
 
 pub struct Gpu {
     surface: wgpu::Surface<'static>,
@@ -27,6 +33,8 @@ pub struct Gpu {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
+    /// The same shader with additive blending, for effect glows.
+    pipeline_add: wgpu::RenderPipeline,
     bind_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     white: wgpu::BindGroup,
@@ -125,35 +133,55 @@ impl Gpu {
         let attrs = wgpu::vertex_attr_array![
             0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x2
         ];
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("tt-pipeline"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: (FLOATS_PER_VERTEX * 4) as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &attrs,
-                })],
+        let make_pipeline = |label: &str, blend: wgpu::BlendState| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: (FLOATS_PER_VERTEX * 4) as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &attrs,
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(blend),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = make_pipeline("tt-pipeline", wgpu::BlendState::ALPHA_BLENDING);
+        // Light adds to what is beneath (scaled by the glow's alpha); the
+        // destination alpha is kept.
+        let pipeline_add = make_pipeline(
+            "tt-pipeline-add",
+            wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("tt-sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -199,6 +227,7 @@ impl Gpu {
             queue,
             config,
             pipeline,
+            pipeline_add,
             bind_layout,
             sampler,
             white,
@@ -344,9 +373,17 @@ impl Gpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
             pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
-            for (key, range) in batches {
+            let mut current: Option<bool> = None;
+            for ((additive, key), range) in batches {
+                if current != Some(additive) {
+                    pass.set_pipeline(if additive {
+                        &self.pipeline_add
+                    } else {
+                        &self.pipeline
+                    });
+                    current = Some(additive);
+                }
                 let group = key
                     .as_deref()
                     .and_then(|k| self.images.get(k))
@@ -368,6 +405,7 @@ impl Gpu {
         let (w, h) = (self.css_w as f32, self.css_h as f32);
         for item in &list.items {
             let before = (v.len() / FLOATS_PER_VERTEX) as u32;
+            let mut additive = false;
             let key: Option<String> = match item {
                 DrawItem::Image {
                     url,
@@ -446,7 +484,39 @@ impl Gpu {
                     disc_quad(&mut v, w, h, *cx, *cy, *r, *color, MODE_RING, inner);
                     None
                 }
+                DrawItem::Glow {
+                    shape,
+                    cx,
+                    cy,
+                    half_len,
+                    half_width,
+                    angle,
+                    color,
+                    param,
+                    additive: add,
+                } => {
+                    let mode = match shape {
+                        GlowShape::Glow => MODE_GLOW,
+                        GlowShape::Ring => MODE_GLOW_RING,
+                        GlowShape::Streak => MODE_STREAK,
+                        GlowShape::Arc => MODE_ARC,
+                    };
+                    additive = *add;
+                    rotated_quad(
+                        &mut v,
+                        w,
+                        h,
+                        (*cx, *cy),
+                        (*half_len, *half_width),
+                        *angle,
+                        *color,
+                        mode,
+                        *param,
+                    );
+                    None
+                }
             };
+            let key = (additive, key);
             let after = (v.len() / FLOATS_PER_VERTEX) as u32;
             match batches.last_mut() {
                 Some((k, range)) if *k == key => range.end = after,
@@ -540,6 +610,52 @@ fn quad(
         (x0, y1, u0, t1),
     ] {
         vertex(v, w, h, x, y, u, t, color, mode, param);
+    }
+}
+
+/// A quad centred at `c`, `half.0` along `angle` and `half.1` across it, with
+/// uv = (-L..L, -1..1) where L = half.0 / half.1, so the shader works in units
+/// of the half width. For a streak, `param` is set to L.
+#[allow(clippy::too_many_arguments)]
+fn rotated_quad(
+    v: &mut Vec<f32>,
+    w: f32,
+    h: f32,
+    c: (f32, f32),
+    half: (f32, f32),
+    angle: f32,
+    color: [f32; 4],
+    mode: f32,
+    param: f32,
+) {
+    if !(c.0.is_finite() && c.1.is_finite() && half.0.is_finite() && half.1.is_finite()) {
+        return;
+    }
+    let hw = half.1.max(0.5);
+    let hl = half.0.max(hw);
+    let l = hl / hw;
+    let (sin, cos) = if angle.is_finite() {
+        angle.sin_cos()
+    } else {
+        (0.0, 1.0)
+    };
+    let param = if mode == MODE_STREAK { l } else { param };
+    let corner = |a: f32, b: f32| {
+        (
+            c.0 + a * hl * cos - b * hw * sin,
+            c.1 + a * hl * sin + b * hw * cos,
+        )
+    };
+    for (a, b) in [
+        (-1.0, -1.0),
+        (1.0, -1.0),
+        (-1.0, 1.0),
+        (1.0, -1.0),
+        (1.0, 1.0),
+        (-1.0, 1.0),
+    ] {
+        let (x, y) = corner(a, b);
+        vertex(v, w, h, x, y, a * l, b, color, mode, param);
     }
 }
 

@@ -10,6 +10,9 @@ use tt_contracts::v1::{
 
 use crate::campaign::Campaign;
 
+/// Most events in `Snapshot.history` (#126).
+pub const HISTORY_LIMIT: usize = 200;
+
 /// Who is looking: a campaign member and their role.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Viewer {
@@ -212,7 +215,79 @@ impl Campaign {
                 .cloned()
                 .collect(),
             active_scene_id: self.active_scene_id.clone(),
+            // Set by the socket layer, which owns the instance id.
+            server_instance: String::new(),
+            history: self.history_for(viewer),
         }
+    }
+
+    /// The chat log as `viewer` would have received it live: the last
+    /// [`HISTORY_LIMIT`] chat, dice, result and undo-of-those events, oldest
+    /// first, each through [`Self::event_for`] (so withheld and redacted
+    /// exactly like live events).
+    pub fn history_for(&self, viewer: &Viewer) -> Vec<Event> {
+        let mut out: Vec<Event> = self
+            .log
+            .iter()
+            .rev()
+            .filter(|e| self.is_chat_log_event(e))
+            .filter_map(|e| self.event_for(e, viewer))
+            .take(HISTORY_LIMIT)
+            .collect();
+        out.reverse();
+        out
+    }
+
+    /// Does the web chat log render this event? `EventUndone` counts only
+    /// when it undoes a chat, dice or result event that is in the log.
+    fn is_chat_log_event(&self, e: &Event) -> bool {
+        match e.kind.as_ref() {
+            Some(
+                event::Kind::ChatPosted(_)
+                | event::Kind::DiceRolled(_)
+                | event::Kind::ResolutionUpdated(_),
+            ) => true,
+            Some(event::Kind::EventUndone(u)) => self
+                .log
+                .binary_search_by_key(&u.undone_seq, |o| o.seq)
+                .ok()
+                .is_some_and(|i| {
+                    matches!(
+                        self.log[i].kind,
+                        Some(
+                            event::Kind::ChatPosted(_)
+                                | event::Kind::DiceRolled(_)
+                                | event::Kind::ResolutionUpdated(_)
+                        )
+                    )
+                }),
+            _ => false,
+        }
+    }
+
+    /// The events a client at `last_seq` missed, filtered for `viewer`, or
+    /// `None` when a resume is not possible and a Snapshot is needed:
+    /// `last_seq` is 0 or ahead of `seq`, or the log no longer holds every
+    /// event after `last_seq` (checked by count, so a future bounded log
+    /// falls back correctly). Role, members and the other Snapshot fields
+    /// that events do not carry cannot change within one server instance
+    /// today (members and roles are fixed at start-up), so a resume loses
+    /// nothing by skipping the Snapshot.
+    pub fn replay_since(&self, last_seq: u64, viewer: &Viewer) -> Option<Vec<Event>> {
+        if last_seq == 0 || last_seq > self.seq {
+            return None;
+        }
+        let start = self.log.partition_point(|e| e.seq <= last_seq);
+        let missed = &self.log[start..];
+        if missed.len() as u64 != self.seq - last_seq {
+            return None;
+        }
+        Some(
+            missed
+                .iter()
+                .filter_map(|e| self.event_for(e, viewer))
+                .collect(),
+        )
     }
 
     /// May `viewer` receive `original`, an event that has been undone? As

@@ -7,7 +7,7 @@ Layout: a pure core (`campaign.rs`, `view.rs`, `auth.rs`, `ids.rs`, `rng.rs`) wi
 ## Run
 
 ```
-TT_DEV_AUTH=1 cargo run -p tt-server
+TT_DEV_AUTH=1 cargo run -p tt-server      # local development; see Sign-in for invite links
 ```
 
 The server reads only its environment. To keep settings (and the LiveKit secret) in a git-ignored `.env` instead, copy `.env.example` to `.env`, fill in what you need, and start with `tools/run-server.ps1` (PowerShell) or `bash tools/run-server.sh`. Both load `.env`, skip comments and empty values, print only the variable names, and pass extra arguments to `cargo run`.
@@ -17,24 +17,103 @@ The server reads only its environment. To keep settings (and the LiveKit secret)
 | `TT_PORT` | listen port | 8788 (the mock uses 8787) |
 | `TT_BIND` | bind address | 127.0.0.1 |
 | `TT_SEED` | path to a `Snapshot` JSON file | embedded `contracts/fixtures/seeds/pregen-table.json`, the pregenerated table (a note is logged to stderr) |
-| `TT_DEV_AUTH` | `1` enables dev sign-in | off: every Hello is refused, and a stderr line says so |
+| `TT_MEMBERS_FILE` | path to the invite members file (see Sign-in); not with `TT_DEV_AUTH` | unset |
+| `TT_DEV_AUTH` | `1` enables dev sign-in; not with `TT_MEMBERS_FILE`. Refused at start-up with an https `TT_PUBLIC_URL` or a non-loopback `TT_BIND` unless `TT_DEV_AUTH_ALLOW_REMOTE=1` (see Start-up guards) | off: every Hello is refused, and a stderr line says so |
+| `TT_DEV_AUTH_ALLOW_REMOTE` | `1` lets `TT_DEV_AUTH=1` start with an https `TT_PUBLIC_URL` or a non-loopback `TT_BIND`, with a loud warning. NOT SECURITY: anyone who can reach the server is the GM | off |
+| `TT_PUBLIC_URL` | `http://` or `https://` base for asset links (see Asset upload); required when `TT_BIND` is not loopback | unset |
+| `TT_ASSET_QUOTA_BYTES` | disk quota for uploads (see Asset upload) | 2 GiB |
 | `TT_LIVEKIT_URL` | LiveKit server URL, `wss://...` or `ws://...` | unset |
 | `TT_LIVEKIT_API_KEY` | LiveKit API key | unset |
 | `TT_LIVEKIT_API_SECRET` | LiveKit API secret | unset |
 
+### Start-up guards (#136)
+
+The server refuses to start (message on stderr, exit code 1) when:
+
+| Settings | Why | Way out |
+|---|---|---|
+| `TT_DEV_AUTH=1` and `TT_PUBLIC_URL` starts with `https://` | a tunnel or proxy may put dev sign-in (anyone is the GM) on the internet | use `TT_MEMBERS_FILE`; or also set `TT_DEV_AUTH_ALLOW_REMOTE=1` (loud warning) |
+| `TT_DEV_AUTH=1` and `TT_BIND` is not loopback | same, on the network | same |
+| `TT_BIND` is not loopback and `TT_PUBLIC_URL` is unset | asset links would be built from the request's `Host` header, which a client chooses | set `TT_PUBLIC_URL`, or bind to loopback |
+
+Loopback means `localhost`, anything in `127.0.0.0/8`, or `::1`. `0.0.0.0`, `::`, LAN addresses and other host names are not loopback. The decision is `startup::check_startup` (a pure function, unit-tested). Resource limits and codes added by #136 are in the table below.
+
+### Limits (#136)
+
+| Limit | Value | Where | Over the limit |
+|---|---|---|---|
+| intents per connection | burst 40, 20 per second (`RATE_BURST`, `RATE_PER_SEC`) | `net.rs`, one bucket per socket, every message after Hello | `rate_limited`; over 200 in 10 s the socket is closed |
+| event log | newest 5000 events (`MAX_LOG_EVENTS`) | `campaign.rs` | oldest dropped; undo of one is `unknown_event`; an old resume gets a Snapshot |
+| creature data per campaign | 16 MiB encoded (`MAX_CREATURE_BYTES_TOTAL`) | `campaign.rs` | import refused: `campaign_full` (HTTP 409) |
+| creatures per campaign | 500 | `campaign.rs` | `too_many_creatures` |
+| concurrent `GET /assets` | 16 (`MAX_ASSET_SENDS`), 3 s wait | `upload.rs` | 503 `busy` |
+| concurrent uploads | 4 | `assets.rs` | 503 `busy` |
+| asset directory size | `TT_ASSET_QUOTA_BYTES`, 2 GiB | `assets.rs` | 507 `quota_exceeded` |
+
 `GET /` returns a one-line banner, `GET /healthz` returns `ok`, `/ws` is the game socket (binary frames; first frame must be `Hello`).
 
-## DEV AUTH IS NOT SECURITY
+## Sign-in (ADR 0017)
 
-There are no accounts yet (ADR 0008). With `TT_DEV_AUTH=1` a `Hello.session_token` of `dev:<user_id>` signs in as that member of the seeded campaign, with that member's role. Anyone who can reach the socket can claim to be any member, including the GM. Never enable it on a reachable server. Any other token, an unknown member, or a `Hello.campaign_id` that differs from the campaign's (when both are set) closes the socket. A missing or unknown token is never treated as a player.
+Three modes, chosen at start-up:
+
+| Mode | How | Meaning |
+|---|---|---|
+| Invite | `TT_MEMBERS_FILE=<path>` | each member has a secret invite link; the mode for a reachable server |
+| Dev | `TT_DEV_AUTH=1` | `dev:<user_id>` tokens; local development only (below) |
+| Off | neither set | every Hello is refused; stderr says "sign-in is OFF" |
+
+`TT_DEV_AUTH=1` together with `TT_MEMBERS_FILE` is refused at start-up. So is a members file that is not valid JSON of the right shape, names a `user_id` that is not a member of the seeded campaign, has a digest that is not 64 lowercase hex characters, or repeats a `user_id` or a digest. The message names the entry number, never a digest. The server does not start.
+
+### Members file
+
+`TT_MEMBERS_FILE` points to a JSON file kept outside the repository and readable only by the server's user:
+
+```json
+{ "members": [ { "user_id": "gm", "secret_sha256": "<64 lowercase hex characters>" } ] }
+```
+
+Roles and display names stay in the campaign's membership (the seed). The file only links a secret to a `user_id`. A member without an entry cannot sign in.
+
+### How the check works
+
+The secret is the `Hello.session_token` and the `Authorization: Bearer` value for `POST /campaigns/{id}/assets` and `/imports`. The server hashes it with SHA-256 and compares the digest with every stored digest in constant time (no early exit). A match is that member, with the role from the campaign; no match closes the socket (or answers 401), exactly as a bad dev token does. The socket close carries WebSocket close code 4401 with the reason `unauthorized` and nothing else, so the web app can tell a refused sign-in from a lost connection; a malformed or missing Hello, or a timeout, is a plain close. A player or spectator secret on an upload or import is 403. Media tokens are requested over the socket, so they use the same sign-in. Secrets and digests are never logged.
+
+### Minting links
+
+```
+bash tools/mint-invites.sh --out /secure/place/members.json --base-url https://your-site     # POSIX
+tools/mint-invites.ps1 --out C:\secure\members.json --base-url https://your-site              # PowerShell
+```
+
+(or `cargo run -p tt-server --bin mint-invites -- ...`). Options: `--out` (required), `--seed <Snapshot.json>` (the same file as `TT_SEED`; default is the embedded dev seed), `--base-url` (default `http://localhost:5173`), `--force`. It makes 32 random bytes per member (base64url, 43 characters), writes only `{user_id, secret_sha256}` to `--out`, and prints each member's link `<base-url>/#invite=<secret>` with their role and name once. Send each link privately; the secrets cannot be recovered. It refuses to overwrite `--out` unless `--force`. On Unix the file is created with mode 0600; on Windows it gets the folder's default permissions, so write it somewhere private.
+
+Mint from the same seed the server uses, or a member's entry will not match the campaign and the server will refuse to start.
+
+### Revoking and restarts
+
+To revoke or rotate a member, remove or change their line (or re-mint everyone with `--force`) and restart the server. There is no persistence yet, so a restart also returns the campaign to its seed; uploaded assets stay on disk.
+
+## DEV AUTH IS NOT SECURITY (development only)
+
+There are no accounts yet (ADR 0008). For anything reachable from the internet use invite sign-in above ([ADR 0017](../../docs/adr/0017-invite-link-sign-in.md)). With `TT_DEV_AUTH=1` a `Hello.session_token` of `dev:<user_id>` signs in as that member of the seeded campaign, with that member's role. Anyone who can reach the socket can claim to be any member, including the GM. Never enable it on a reachable server. Any other token, an unknown member, or a `Hello.campaign_id` that differs from the campaign's (when both are set) closes the socket with code 4401, reason `unauthorized`. A missing or unknown token is never treated as a player.
 
 ## Behaviour
 
-- Reconnect: `Hello.last_seq` is accepted but ignored. Every join gets a full `Snapshot`.
+- Reconnect (#126): see "Reconnect and chat history" below.
+- An intent copies the tokens and creatures (for undo and change detection) only when it could change them. Chat, dice rolls and `set_level_background` never do, so they skip the copy (#136); every other intent keeps it.
 - Events are broadcast unfiltered inside the process; each connection filters for its own viewer (using current state, under a brief lock) before encoding. Rejections go only to the sender.
-- The event log is in memory only and never trimmed. Nothing is persisted.
+- The event log is in memory only; nothing is persisted. It keeps the newest `MAX_LOG_EVENTS` = 5000 events (`campaign.rs`, #136): older ones are dropped, together with the undo groups whose first event was dropped, so `undo` of such an event answers `unknown_event`. A resume that needs a dropped event gets a Snapshot, and the chat history (the newest 200 chat-log events) works as before. Recent history is all undo needs.
 - Visibility: only a GM's `GM_ONLY` roll is hidden; every other roll is forced `PUBLIC`.
 - Dice come from `Config.rolls` (an optional boxed `RollSource`); `None` uses the operating system. Tests inject a scripted one.
+
+## Reconnect and chat history (#126)
+
+- Every `Snapshot` carries `server_instance`, a random id (16 bytes, hex) picked when the process starts. It changes on every restart, because the in-memory log and `seq` restart too.
+- Every `Snapshot` also carries `history`: the newest 200 (`HISTORY_LIMIT` in `view.rs`) chat-log events this viewer may see, oldest first: `ChatPosted`, `DiceRolled`, `ResolutionUpdated`, and an `EventUndone` that undoes one of those (so an undone card shows as undone). Each goes through `event_for`, so a player's history has no `GM_ONLY` rolls or hidden-source results, and a monster's roll has blank dice (#133). Its events may have a `seq` at or below the Snapshot's; they are for the chat log only.
+- Resume: a `Hello` with `last_seq` > 0 and `server_instance` equal to the current instance, with `last_seq` at most the campaign's `seq` and every event after `last_seq` still in the log (`Campaign::replay_since` checks the count, so a bounded log would fall back), gets NO Snapshot. It gets each logged event after `last_seq` that `event_for` lets this viewer have, in order, then live events. Anything else (fresh join, another instance, `last_seq` ahead of the server, a trimmed log) gets a normal Snapshot.
+- No event is lost or repeated at the seam: `join` subscribes to the broadcast and collects the replay under the one state lock, and every broadcast happens under that lock, so each event is either in the replay or arrives afterwards. A live event at or below the replayed `seq` is dropped as a guard.
+- Role, members and the other Snapshot fields that events do not carry do not change within one instance today, so a resume skips nothing it needs. If that changes (members joining live), such changes need an event or a resume must send a Snapshot.
+- A restart empties the log: the clients reconnect with the old instance id, get a Snapshot with an empty history and the new instance, and keep nothing of the old chat.
 
 ## Using an ability (`UseAbilityIntent`)
 
@@ -142,18 +221,20 @@ A GM uploads a map image over HTTP, then sends `set_level_background` with the r
 |---|---|---|
 | `TT_ASSET_DIR` | directory for uploaded files (created if missing; start-up fails if it cannot be created or is not a directory) | unset: uploads OFF |
 | `TT_PUBLIC_URL` | `http://` or `https://` base for the `url` in the returned `AssetRef`, trailing `/` trimmed; anything else is a start-up error | unset: the request's `Host` header |
+| `TT_ASSET_QUOTA_BYTES` | most bytes the files in `TT_ASSET_DIR` may add up to, counted at start-up and on every new upload (#136); must be a whole number | 2147483648 (2 GiB) |
 
 Routes (both answer any origin with `Access-Control-Allow-Origin: *`, `OPTIONS` with 204, other methods with JSON 405 `method_not_allowed`):
 
 - `POST /campaigns/{campaign_id}/assets`, body = the raw file, `Authorization: Bearer <token>` (the same token as `Hello`, checked by `auth::authenticate` before the body is read). GM only. 200 with a protobuf `AssetRef` (`Content-Type: application/x-protobuf`). The same file twice returns the same `AssetRef`; the file is stored once as `<sha256>.<png|jpg|webp>`, written to a temp file and renamed.
-- `GET /assets/<64 hex>.<png|jpg|webp>`: no auth, `Cache-Control: public, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`.
+- `GET /assets/<64 hex>.<png|jpg|webp>`: no auth, `Cache-Control: public, max-age=31536000, immutable`. Every `/assets` response, errors included, also carries `Content-Security-Policy: sandbox; default-src 'none'`, `Content-Disposition: inline` and `X-Content-Type-Options: nosniff` (#136), and the type is fixed by the extension. The whole file is read into memory (no streaming), so at most 16 (`MAX_ASSET_SENDS`) are read and sent at once; the slot is held until the last byte is written, and a request waits up to 3 s (`ASSET_SEND_WAIT`) for one, then gets 503 `busy`.
 
 Every error is JSON `{"code","message"}`:
 
 | Status | Code | When |
 |---|---|---|
 | 503 | `uploads_off` | `TT_ASSET_DIR` not set |
-| 503 | `busy` | four uploads already in progress |
+| 503 | `busy` | four uploads already in progress; or, for `GET /assets`, 16 files already being sent and none freed within 3 s (#136) |
+| 507 | `quota_exceeded` | the upload would take the asset directory over `TT_ASSET_QUOTA_BYTES` (#136); a file that is already stored is still answered |
 | 401 | `unauthorized` | no or malformed `Authorization`, dev auth off, bad token, unknown member |
 | 403 | `not_permitted` | signed in but not the GM |
 | 404 | `unknown_campaign` | the path campaign is not this server's campaign |
@@ -166,7 +247,9 @@ Every error is JSON `{"code","message"}`:
 
 At start-up the directory is scanned once: each file named `<64 hex>.<png|jpg|webp>` whose bytes pass the pipeline, whose hash equals its name and whose extension matches its format is registered (up to 1000 files; others are skipped with a note on stderr), so uploads stay usable after a restart. Without `TT_PUBLIC_URL` their link is only a guess from the listener address (a wildcard bind such as `0.0.0.0` becomes `127.0.0.1`); uploading the same file again replaces it with the `Host`-based link. Set `TT_PUBLIC_URL` when clients are not on this machine. An intent can only name an `asset_id` this server registered.
 
-NOT SECURITY: with `TT_DEV_AUTH=1` anyone who can reach the server can claim to be the GM and upload. Do not expose upload to the internet until real sign-in exists.
+A seed can show images too: give a level `background`, a token `image` or a creature `portrait` just its `asset_id` (leave `url` empty) and put the file, named `<asset_id>.<ext>`, in `TT_ASSET_DIR`. After the scan each such reference gets the stored file's record (url, size, media type). A reference that already has a `url` is kept, and one whose file is missing is logged at start-up and left without a link.
+
+With `TT_DEV_AUTH=1` anyone who can reach the server can claim to be the GM and upload: NOT SECURITY. On a reachable server use invite sign-in (`TT_MEMBERS_FILE`); the secret is then the Bearer value, and only the GM's works.
 
 ## Creature import (ADR 0015, #103)
 
@@ -174,9 +257,11 @@ A GM sends a creature file over HTTP; the server validates it, stores the sheet 
 
 `POST /campaigns/{campaign_id}/imports`, body = the raw file, `Authorization: Bearer <token>` (checked before the body is read). GM only. 200 with `Content-Type: application/x-protobuf` and an encoded `ImportResult` (`creature` as stored, `replaced`, `notes`).
 
-**Native format (accepted now):** one `Creature` as Protobuf JSON, exactly what Adventurer's Anvil exports (`contracts/fixtures/anvil/*.json`). It is parsed strictly: an unknown field is an error. **Creature Cauldron files:** a JSON object with a top-level `"app"` key is a Cauldron export; for now it answers 415 `format_not_supported_yet`. The Cauldron importer (#105) plugs in later and will add `notes` (they are always empty for native files).
+**Native format:** one `Creature` as Protobuf JSON, exactly what Adventurer's Anvil exports (`contracts/fixtures/anvil/*.json`). It is parsed strictly: an unknown field is an error. `notes` are empty for native files.
 
-Limits: body at most 1 MiB (`MAX_IMPORT_BYTES`, by `Content-Length` and while reading), four imports at once (own gate, separate from uploads), 500 creatures per campaign.
+**Creature Cauldron format:** a JSON object with a top-level `"app"` key is a Creature Cauldron monster export. The server runs `tt_cauldron_import::import_monster` (`integrations/cauldron-import`, a pure library, ADR 0015) on the bytes, checks the creature's `provenance.source` is `creature-cauldron`, then takes the same path as a native file (validation, ids, re-import by `provenance.source` + `external_id`, the event). A Cauldron file is at most 256 KiB (the importer's `MAX_FILE_BYTES`). Each thing the importer could not map becomes a note, `Warning{code: "import_note", message: "<field>: <reason>"}`, in `ImportResult.notes` and on the `CreatureUpserted` event's `warnings` (at most 50, each cut to 300 characters; the last may be "... and N more"). Abilities (actions) arrive once #106 lands; until then an imported monster has its stat block only.
+
+Limits: body at most 1 MiB for native files (`MAX_IMPORT_BYTES`; 256 KiB for a Cauldron file), by `Content-Length` and while reading), four imports at once (own gate, separate from uploads), 500 creatures per campaign.
 
 Checks before anything changes (400 `bad_creature` with a short message naming the field; the list is `validate_import` in `campaign.rs`, limits are named constants there): name not empty and at most 120 characters; at most 200 abilities, 50 resources, 32 `conditions` and 32 `condition_immunities`; `hp_max` at least 0, `hp_current` within `0..=hp_max`, `hp_temp` within `0..=999`; `armor_class` 0 to 50; `proficiency_bonus` 0 to 10; `passive_perception` 0 to 100; when `scores` is present each score 1 to 30; the five speeds and each targeting distance finite and within `0..=100000` feet; `provenance.source` not empty (for example `adventurers-anvil`); `conditions`, `condition_immunities` and every apply-effect `effect_id` are condition ids (`[a-z0-9_]{1,40}`); resource keys non-empty and unique with `0 <= current <= max`; `ability_id`s non-empty and unique; `recharge.min_roll` 2 to 6; at most 16 steps per ability and 16 damage parts per step; every damage and healing dice string parses with `tt_rules::dice::Expr::parse`, and an attack step's dice also double for a critical hit (`Expr::doubled_dice`, so `100d100` is refused); `portrait`, if set, is a server asset: empty, or a `url` that starts with `http://`, `https://` or `/` and ends with `/assets/<64 lowercase hex>.<png|jpg|webp>` with `asset_id` empty or equal to that hex (ADR 0014; the origin is not compared, `javascript:` and `data:` never pass). Bad JSON is also `bad_creature`.
 
@@ -191,20 +276,25 @@ The event has `actor_user_id` = the GM, an empty `client_intent_id`, the active 
 | 401 | `unauthorized` | no or malformed `Authorization`, dev auth off, bad token, unknown member |
 | 403 | `not_permitted` | signed in but not the GM |
 | 404 | `unknown_campaign` | the path campaign is not this server's campaign |
-| 413 | `file_too_large` | body over 1 MiB |
+| 413 | `file_too_large` | body over 1 MiB, or a Cauldron file over 256 KiB |
 | 400 | `bad_body` | the body could not be read |
 | 408 | `upload_timeout` | the body took longer than 120 s to arrive |
 | 503 | `busy` | four imports already in progress |
 | 400 | `bad_creature` | not JSON, not a `Creature`, or failed a check above |
-| 415 | `format_not_supported_yet` | a Creature Cauldron export (until #105) |
+| 400 | `wrong_app` | `app` is present but is not Creature Cauldron |
+| 415 | `format_not_supported_yet` | a Cauldron `kind` or `format_version` the importer does not support |
+| 400 | `bad_cauldron_file` | any other importer refusal: bad UTF-8 or JSON, a missing or wrongly typed field, over a nesting, list or string limit, a value out of range, a bad name (message = the importer's text, at most 300 characters) |
+| 500 | `importer_error` | the importer returned a creature whose source is not `creature-cauldron` (a bug) |
 | 409 | `too_many_creatures` | 500 creatures exist and this is not a re-import |
+| 409 | `campaign_full` | the campaign's creatures would take more than 16 MiB in all (`MAX_CREATURE_BYTES_TOTAL`, encoded protobuf length; a re-import counts only its new size) (#136) |
 
-NOT SECURITY: with `TT_DEV_AUTH=1` anyone who can reach the server can claim to be the GM and import. Do not expose import to the internet until real sign-in exists.
+With `TT_DEV_AUTH=1` anyone who can reach the server can claim to be the GM and import: NOT SECURITY. On a reachable server use invite sign-in (`TT_MEMBERS_FILE`); the secret is then the Bearer value, and only the GM's works.
 
 ## Rejection codes (`IntentRejected.code`)
 
 | Code | When |
 |---|---|
+| `rate_limited` | any message after Hello (an intent or a `MediaTokenRequest`) over the connection's rate limit (#136): a token bucket of `RATE_BURST` = 40 that refills at `RATE_PER_SEC` = 20 per second, one bucket per socket. The message is not applied and uses no `seq`; `client_intent_id` is echoed (empty for a media request). A connection with more than 200 such refusals in 10 seconds (`RATE_FLOOD_REJECTIONS`, `RATE_FLOOD_WINDOW`) is closed |
 | `not_permitted` | spectator or non-member sending anything; (for `MediaTokenRequest`, see above); player moving a token (or using an ability of a source token, or setting its hit points) they do not control, that is hidden, or that does not exist; non-GM `set_controllers`, `set_level_background`, `set_conditions`, `create_token`, `remove_token`, `undo`, `start_encounter`, `set_initiative` or `end_encounter`; `end_turn` by a player who does not control the current combatant's visible token or who cannot see the encounter |
 | `malformed_intent` | the intent has no kind |
 | `not_implemented` | `use_ability`: a plugin step, several attack steps together with a save or flat step, or ability data the engine cannot use (including dice that do not parse) |
@@ -224,11 +314,12 @@ NOT SECURITY: with `TT_DEV_AUTH=1` anyone who can reach the server can claim to 
 | `too_many_targets` | `use_ability`: more than 64 target ids (a rejection; the warning of the same name is for more targets than `max_targets`) |
 | `duplicate_target` | `use_ability`: a target id listed more times than the ability has attack steps (once for any ability with at most one attack step) |
 | `unknown_target` | `use_ability`: a target token that does not exist, is hidden from a player sender, or has no creature |
-| `unknown_event` | `undo`: no event with that `seq` in the log |
+| `unknown_event` | `undo`: no event with that `seq` in the log (the log keeps the newest 5000 events, so an old group is unknown too) |
 | `not_first_event` | `undo`: the event belongs to a group but is not its first |
 | `not_undoable` | `undo`: the group is a chat, roll, set controllers, set level background, encounter intent or undo |
 | `already_undone` | `undo`: the group was already undone |
 | `undo_blocked` | `undo`: a later group not undone changed one of the same tokens or creatures; the message names its first `seq` |
+| `campaign_full` | creature import: the creatures would total over 16 MiB (`MAX_CREATURE_BYTES_TOTAL`); HTTP 409 (#136) |
 | `empty_path` | move with no waypoints |
 | `path_too_long` | more than 256 waypoints |
 | `bad_coordinate` | NaN, infinite, or beyond 1,000,000 units (also `create_token` with no position) |
@@ -282,7 +373,7 @@ The core is tested in `src/tests.rs`. `tests/serve.rs` checks `/healthz` and `/`
 - hostile input: a message over 64 KiB (before and after joining), garbage after joining, text frames and a second Hello (ignored);
 - a client that stops reading is dropped (broadcast lag, found by flooding until the socket buffers fill; 12000 chats of 2000 characters).
 
-`tests/parity.rs` runs the same scripted intents (pregen seed, fixed dice, about 130 scenarios) through `Campaign` and through `tt-mock-server`'s game logic and compares refusal codes, event bodies, warning codes, per-viewer filtering and the final Snapshots, so the web, built against the mock, sees what this server does (#135). `tt-mock-server` is a dev-dependency for that test only; the mock never depends on this crate. Its last test connects both servers' sockets and compares the answers to a `media_token_request` and an intent with no kind. `tests/imports.rs` covers creature import over HTTP and the socket: the five Anvil fixtures, re-import, auth and size errors, the 415 for a Cauldron file, bad creatures changing nothing, the GM's event, a player receiving nothing, and a token taking the creature's hit points. The 120 s timeout and the 503 `busy` answer are not tested end to end.
+`tests/parity.rs` runs the same scripted intents (pregen seed, fixed dice, about 130 scenarios) through `Campaign` and through `tt-mock-server`'s game logic and compares refusal codes, event bodies, warning codes, per-viewer filtering and the final Snapshots, so the web, built against the mock, sees what this server does (#135). `tt-mock-server` is a dev-dependency for that test only; the mock never depends on this crate. Its last test connects both servers' sockets and compares the answers to a `media_token_request` and an intent with no kind. `tests/imports.rs` covers creature import over HTTP and the socket: the five Anvil fixtures, re-import, auth and size errors, the five Cauldron samples (200, notes on the reply and the event, re-import, 413 over 256 KiB, mapped 400/415 codes),  bad creatures changing nothing, the GM's event, a player receiving nothing, and a token taking the creature's hit points. The 120 s timeout and the 503 `busy` answer are not tested end to end.
 
 "Nothing arrives" is asserted with a sentinel chat that must be the next message, never with a sleep.
 

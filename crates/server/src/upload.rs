@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::rejection::PathRejection;
 use axum::extract::{DefaultBodyLimit, Path, State as AxumState};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -24,6 +24,7 @@ use tt_contracts::v1::{AssetRef, Hello, Role};
 
 use crate::assets::{
     ext_for_media_type, media_type_for_ext, parse_file_name, AssetStore, UploadGate,
+    ASSET_SEND_WAIT,
 };
 use crate::auth::{authenticate, AuthError};
 use crate::net::Shared;
@@ -38,6 +39,8 @@ pub(crate) struct AssetState {
     pub store: Arc<dyn AssetStore>,
     pub public_url: Option<String>,
     pub gate: UploadGate,
+    /// Caps concurrent `GET /assets` reads and sends (own gate, #136).
+    pub sends: UploadGate,
 }
 
 /// The two asset routes, with CORS preflight and JSON 405 on each.
@@ -215,7 +218,7 @@ pub(crate) fn authorize_gm(
     };
     let auth = {
         let state = shared.lock();
-        authenticate(&state.campaign, shared.dev_auth, &hello)
+        authenticate(&state.campaign, &shared.auth, &hello)
     };
     match auth {
         Ok(viewer) if viewer.role == Role::Gm => Ok(viewer),
@@ -328,6 +331,13 @@ async fn upload_asset(
     let stored = tokio::task::spawn_blocking(move || store.put(&id, ext, &bytes)).await;
     match stored {
         Ok(Ok(())) => {}
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::QuotaExceeded => {
+            return http_error(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "quota_exceeded",
+                "the server's asset storage is full",
+            )
+        }
         Ok(Err(e)) => return storage_error("write", &e),
         Err(e) => return storage_error("write task", &e),
     }
@@ -372,10 +382,47 @@ fn unknown_asset() -> Response {
     http_error(StatusCode::NOT_FOUND, "unknown_asset", "no such asset")
 }
 
+/// Keeps the file bytes and the send slot together: `Bytes::from_owner` drops
+/// this when the last byte has been written (or the client is gone), so the
+/// slot is held for the whole send, not only the disk read.
+struct SendingFile {
+    bytes: Vec<u8>,
+    _slot: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl AsRef<[u8]> for SendingFile {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+/// Headers on every `/assets` response, success or error: the browser may
+/// show the file but never run anything from it (#136).
+fn with_asset_headers(mut response: Response) -> Response {
+    let h = response.headers_mut();
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox; default-src 'none'"),
+    );
+    h.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("inline"),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
 async fn get_asset(
     AxumState(shared): AxumState<Arc<Shared>>,
     file: Result<Path<String>, PathRejection>,
 ) -> Response {
+    with_asset_headers(serve_asset(shared, file).await)
+}
+
+async fn serve_asset(shared: Arc<Shared>, file: Result<Path<String>, PathRejection>) -> Response {
     let Some(assets) = shared.assets.as_ref() else {
         return unknown_asset();
     };
@@ -385,6 +432,18 @@ async fn get_asset(
     let Some((id, ext)) = parse_file_name(&file) else {
         return unknown_asset();
     };
+    let Some(media_type) = media_type_for_ext(ext) else {
+        return unknown_asset();
+    };
+    // The whole file is read into memory, so only so many at a time; the
+    // slot lasts until the send ends.
+    let Some(slot) = assets.sends.enter_within(ASSET_SEND_WAIT).await else {
+        return http_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "busy",
+            "too many files are being sent; try again shortly",
+        );
+    };
     let (id, store) = (id.to_string(), assets.store.clone());
     let read = tokio::task::spawn_blocking(move || store.get(&id, ext)).await;
     let bytes = match read {
@@ -393,19 +452,13 @@ async fn get_asset(
         Ok(Err(e)) => return storage_error("read", &e),
         Err(e) => return storage_error("read task", &e),
     };
-    let Some(media_type) = media_type_for_ext(ext) else {
-        return unknown_asset();
-    };
-    let mut response = Response::new(Body::from(bytes));
+    let body = Body::from(Bytes::from_owner(SendingFile { bytes, _slot: slot }));
+    let mut response = Response::new(body);
     let h = response.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(media_type));
     h.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=31536000, immutable"),
-    );
-    h.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
     );
     cors(response)
 }

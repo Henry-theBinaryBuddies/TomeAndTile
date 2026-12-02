@@ -6,6 +6,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tt_contracts::v1::Snapshot;
+use tt_server::auth::AuthMode;
 use tt_server::{serve, Config};
 
 async fn get(addr: std::net::SocketAddr, path: &str) -> String {
@@ -28,7 +29,7 @@ async fn healthz_and_banner_answer() {
         listener,
         Config {
             seed: Snapshot::default(),
-            dev_auth: false,
+            auth: AuthMode::Disabled,
             media: None,
             assets: None,
             rolls: None,

@@ -39,7 +39,7 @@ npm.cmd install -g @bufbuild/buf
 ## If something is "not recognized"
 
 - **`cargo`, `rustc` or `buf` not recognized right after installing:** the window was opened before the install and has an old PATH. Close every PowerShell window, and restart any app that has a built-in terminal (the Claude desktop app, your editor), then try again.
-- **`npm` says "running scripts is disabled on this system":** type `npm.cmd` instead of `npm`. The same goes for `buf.cmd` if `buf` gives that error.
+- **`npm` says "running scripts is disabled on this system":** type `npm.cmd` instead of `npm`. The same goes for `buf.cmd` if `buf` gives that error. This is PowerShell's execution policy blocking `npm.ps1`; `play.bat` already uses `npm.cmd`.
 - **`winget` not recognized:** install Rust from https://rustup.rs and the build tools from https://visualstudio.microsoft.com/visual-cpp-build-tools/ (tick "Desktop development with C++").
 
 Clone the repository (the URL will be confirmed once the remote exists):
@@ -65,6 +65,8 @@ bash tools/check-deps.sh
 ```
 
 `bash` comes with Git for Windows. If PowerShell cannot find it, run the command from the "Git Bash" program instead.
+
+Beware: on some PCs plain `bash` in PowerShell is WSL's launcher (`C:\Users\<you>\AppData\Local\Microsoft\WindowsApps\bash.exe`), which cannot see Windows `cargo` and trips over Windows line endings. Use Git Bash's full path instead, `& "C:\Program Files\Git\bin\bash.exe" tools/check-deps.sh`, or let `play.bat` do the building (it finds Git Bash itself).
 
 ## Generating the TypeScript contract types
 

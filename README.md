@@ -10,10 +10,15 @@ Status: Milestone 0 (skeleton). Nothing is playable yet.
 |---|---|
 | Understand what a VTT is | [docs/ONBOARDING.md](docs/ONBOARDING.md) |
 | Set up your Windows machine | [docs/SETUP-WINDOWS.md](docs/SETUP-WINDOWS.md) |
+| Deploy to the home server | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) |
 | Understand the design | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | See why a decision was made | [docs/adr/](docs/adr/) |
 | Know what you may edit | [CLAUDE.md](CLAUDE.md) and the `CLAUDE.md` in your directory |
 | Pick up work | The GitHub issues assigned to you |
+
+## Play test on Windows: double-click play.bat
+
+After the one-time installs in [docs/SETUP-WINDOWS.md](docs/SETUP-WINDOWS.md), double-click `play.bat` in the repository folder. It checks the tools, builds what is out of date, starts the server and the web app in two windows, and opens the GM page and the player page. Close the two windows to stop. Options (from PowerShell): `-NoBrowser`, `-SkipChecks`, `-Seed <path>`, and `-WebPort <n>` if another app already uses port 5173.
 
 ## Layout
 

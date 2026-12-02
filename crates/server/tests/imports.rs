@@ -17,6 +17,7 @@ use tt_contracts::v1::{
     Creature, Event, Hello, ImportResult, Intent, Level, Member, Role, Scene, ServerMessage,
     Snapshot, Vec2,
 };
+use tt_server::auth::AuthMode;
 use tt_server::{serve, Config};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -44,8 +45,36 @@ const ANVIL: [(&str, &str); 5] = [
         include_str!("../../../contracts/fixtures/anvil/mordecai-ash-warlock-3.json"),
     ),
 ];
-const CAULDRON: &str =
-    include_str!("../../../integrations/cauldron-import/tests/samples/monster-cinderkite.json");
+const CAULDRON: [(&str, &str); 5] = [
+    (
+        "cinderkite",
+        include_str!("../../../integrations/cauldron-import/tests/samples/monster-cinderkite.json"),
+    ),
+    (
+        "dune-leviathan",
+        include_str!(
+            "../../../integrations/cauldron-import/tests/samples/monster-dune-leviathan.json"
+        ),
+    ),
+    (
+        "hollowvale-hexer",
+        include_str!(
+            "../../../integrations/cauldron-import/tests/samples/monster-hollowvale-hexer.json"
+        ),
+    ),
+    (
+        "stormhide-drake",
+        include_str!(
+            "../../../integrations/cauldron-import/tests/samples/monster-stormhide-drake.json"
+        ),
+    ),
+    (
+        "voidbloom-seer",
+        include_str!(
+            "../../../integrations/cauldron-import/tests/samples/monster-voidbloom-seer.json"
+        ),
+    ),
+];
 
 // ------------------------------------------------------------------ fixture
 
@@ -99,7 +128,7 @@ async fn start() -> Server {
         listener,
         Config {
             seed: seed(),
-            dev_auth: true,
+            auth: AuthMode::Dev,
             media: None,
             assets: None,
             rolls: None,
@@ -382,12 +411,168 @@ async fn over_the_limit_is_413_by_length_and_when_chunked() {
 }
 
 #[tokio::test]
-async fn a_cauldron_file_is_415_for_now() {
+async fn each_cauldron_sample_imports_with_200_and_its_notes() {
     let server = start().await;
-    let r = gm_import(server.addr, CAULDRON).await;
-    assert_eq!(r.status, 415);
-    assert_eq!(r.json_code(), "format_not_supported_yet");
+    let (mut gm, _) = Client::connect(server.addr, "dev:gm").await;
+    let mut with_notes = 0;
+    for (n, (name, text)) in CAULDRON.iter().enumerate() {
+        let expected = tt_cauldron_import::import_monster(text.as_bytes()).expect("importer");
+        let result = gm_import(server.addr, text).await.result();
+        let creature = result.creature.expect("creature");
+        assert!(!result.replaced, "{name}");
+        assert_eq!(creature.name, expected.creature.name, "{name}");
+        assert!(!creature.creature_id.is_empty(), "{name}");
+        let provenance = creature.provenance.as_ref().expect("provenance");
+        assert_eq!(provenance.source, "creature-cauldron", "{name}");
+        assert_eq!(result.notes.len(), expected.report.len(), "{name}");
+        for (note, entry) in result.notes.iter().zip(&expected.report) {
+            assert_eq!(note.code, "import_note", "{name}");
+            assert_eq!(note.message, format!("{}: {}", entry.field, entry.reason));
+        }
+        with_notes += usize::from(!result.notes.is_empty());
+
+        // The same notes ride on the event.
+        let e = gm.recv_event().await;
+        assert_eq!(e.seq, n as u64 + 1, "{name}");
+        assert_eq!(e.warnings, result.notes, "{name}");
+    }
+    assert!(with_notes > 0, "at least one sample reports something");
+}
+
+#[tokio::test]
+async fn a_cauldron_file_twice_replaces_and_keeps_the_id() {
+    let server = start().await;
+    let (_, text) = CAULDRON[0];
+    let first = gm_import(server.addr, text).await.result();
+    let second = gm_import(server.addr, text).await.result();
+    assert!(!first.replaced);
+    assert!(second.replaced);
+    assert_eq!(
+        first.creature.expect("first").creature_id,
+        second.creature.expect("second").creature_id
+    );
+    let other = gm_import(server.addr, CAULDRON[1].1).await.result();
+    assert!(!other.replaced);
+}
+
+#[tokio::test]
+async fn a_cauldron_file_over_256_kib_is_413_naming_the_limit() {
+    let server = start().await;
+    let mut v = json_of(CAULDRON[0].1);
+    v["padding"] = "x".repeat(300 * 1024).into();
+    let body = v.to_string();
+    assert!(body.len() > 256 * 1024 && body.len() < MAX_IMPORT_BYTES);
+    let r = gm_import(server.addr, &body).await;
+    assert_eq!(r.status, 413, "{}", String::from_utf8_lossy(&r.body));
+    assert_eq!(r.json_code(), "file_too_large");
+    let m: serde_json::Value = serde_json::from_slice(&r.body).expect("json");
+    assert!(m["message"].as_str().expect("message").contains("262144"));
     r.assert_cors();
+}
+
+#[tokio::test]
+async fn bad_cauldron_files_get_mapped_codes_and_change_nothing() {
+    let server = start().await;
+    let mut wrong_app = json_of(CAULDRON[0].1);
+    wrong_app["app"] = "something-else".into();
+    let mut wrong_kind = json_of(CAULDRON[0].1);
+    wrong_kind["kind"] = "encounter".into();
+    let mut wrong_version = json_of(CAULDRON[0].1);
+    wrong_version["format_version"] = 99.into();
+    let mut no_monster = json_of(CAULDRON[0].1);
+    no_monster
+        .as_object_mut()
+        .expect("object")
+        .remove("monster");
+    let mut no_name = json_of(CAULDRON[0].1);
+    no_name["monster"]
+        .as_object_mut()
+        .expect("monster")
+        .remove("name");
+    let mut long_string = json_of(CAULDRON[0].1);
+    long_string["monster"]["name"] = "x".repeat(5000).into();
+    let cases: Vec<(&str, String, u16, &str)> = vec![
+        ("wrong app", wrong_app.to_string(), 400, "wrong_app"),
+        (
+            "wrong kind",
+            wrong_kind.to_string(),
+            415,
+            "format_not_supported_yet",
+        ),
+        (
+            "wrong version",
+            wrong_version.to_string(),
+            415,
+            "format_not_supported_yet",
+        ),
+        (
+            "no monster",
+            no_monster.to_string(),
+            400,
+            "bad_cauldron_file",
+        ),
+        ("no name", no_name.to_string(), 400, "bad_cauldron_file"),
+        (
+            "long string",
+            long_string.to_string(),
+            400,
+            "bad_cauldron_file",
+        ),
+    ];
+    for (what, body, status, code) in &cases {
+        let r = gm_import(server.addr, body).await;
+        assert_eq!(
+            r.status,
+            *status,
+            "{what}: {}",
+            String::from_utf8_lossy(&r.body)
+        );
+        assert_eq!(r.json_code(), *code, "{what}");
+        let m: serde_json::Value = serde_json::from_slice(&r.body).expect("json");
+        assert!(m["message"].as_str().expect("message").chars().count() <= 300);
+        r.assert_cors();
+    }
+
+    let (mut gm, _) = Client::connect(server.addr, "dev:gm").await;
+    let r = gm_import(server.addr, CAULDRON[0].1).await.result();
+    assert!(!r.replaced);
+    assert_eq!(gm.recv_event().await.seq, 1);
+}
+
+#[tokio::test]
+async fn the_gm_socket_gets_import_notes_and_a_player_gets_nothing() {
+    let server = start().await;
+    let (mut gm, _) = Client::connect(server.addr, "dev:gm").await;
+    let (mut alice, _) = Client::connect(server.addr, "dev:alice").await;
+    let text = CAULDRON
+        .iter()
+        .map(|(_, t)| *t)
+        .find(|t| {
+            !tt_cauldron_import::import_monster(t.as_bytes())
+                .expect("importer")
+                .report
+                .is_empty()
+        })
+        .expect("a sample with notes");
+    let result = gm_import(server.addr, text).await.result();
+    let stored = result.creature.expect("creature");
+    let e = gm.recv_event().await;
+    assert_eq!(upserted_creature(&e), &stored);
+    assert!(!e.warnings.is_empty());
+    assert!(e.warnings.iter().all(|w| w.code == "import_note"));
+
+    gm.send_intent(
+        "c1",
+        intent::Kind::Chat(ChatIntent {
+            text: "sentinel".into(),
+        }),
+    )
+    .await;
+    let e = alice.recv_event().await;
+    assert!(
+        matches!(e.kind, Some(event::Kind::ChatPosted(_))),
+        "the player received {e:?}"
+    );
 }
 
 #[tokio::test]
@@ -474,6 +659,7 @@ impl Client {
             campaign_id: "camp".into(),
             session_token: token.into(),
             last_seq: 0,
+            server_instance: String::new(),
         }))
         .await;
         match c.recv().await.kind {

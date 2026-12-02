@@ -3,7 +3,12 @@
 //! * `TT_PORT` (default 8788), `TT_BIND` (default 127.0.0.1)
 //! * `TT_SEED`: path to a Snapshot JSON file; unset uses the embedded dev seed
 //!   (`contracts/fixtures/seeds/pregen-table.json`)
+//! * `TT_MEMBERS_FILE`: path to the invite members file (ADR 0017); enables
+//!   invite-link sign-in. Never combine with `TT_DEV_AUTH`.
 //! * `TT_DEV_AUTH=1`: enable `dev:<user_id>` login. DEV ONLY, NOT SECURITY.
+//!   Refused when `TT_PUBLIC_URL` is https or `TT_BIND` is not loopback,
+//!   unless `TT_DEV_AUTH_ALLOW_REMOTE=1` is also set (#136).
+//!   A `TT_BIND` that is not loopback also needs `TT_PUBLIC_URL`.
 //! * `TT_LIVEKIT_URL`, `TT_LIVEKIT_API_KEY`, `TT_LIVEKIT_API_SECRET`: all
 //!   three enable video and voice, none leaves it off, anything in between
 //!   is a start-up error. Values are never printed.
@@ -11,12 +16,16 @@
 //!   unset turns asset upload OFF (ADR 0014)
 //! * `TT_PUBLIC_URL`: optional `http://` or `https://` base for asset links;
 //!   without it links use the request's Host header
+//! * `TT_ASSET_QUOTA_BYTES`: most bytes the asset directory may hold (default
+//!   2 GiB); a bigger upload is refused with 507 `quota_exceeded`
 
 use std::process::ExitCode;
 
 use tt_contracts::v1::Snapshot;
-use tt_server::assets::AssetConfig;
+use tt_server::assets::{AssetConfig, DEFAULT_ASSET_QUOTA_BYTES};
+use tt_server::auth::{choose_mode, AuthMode};
 use tt_server::media::MediaConfig;
+use tt_server::startup::{check_startup, StartupSettings};
 use tt_server::{serve, Config};
 
 /// The dev seed, used when `TT_SEED` is unset.
@@ -32,6 +41,23 @@ fn load_seed() -> Result<Snapshot, String> {
         }
     };
     serde_json::from_str(&text).map_err(|e| format!("seed is not a valid Snapshot: {e}"))
+}
+
+/// Pick the sign-in mode from `TT_DEV_AUTH` and `TT_MEMBERS_FILE`. Errors
+/// name variables and entry numbers, never secrets or digests.
+fn load_auth(seed: &Snapshot) -> Result<AuthMode, String> {
+    let dev_auth = std::env::var("TT_DEV_AUTH").is_ok_and(|v| v == "1");
+    let members_json = match std::env::var("TT_MEMBERS_FILE") {
+        Ok(path) if !path.is_empty() => Some(
+            std::fs::read_to_string(&path)
+                .map_err(|e| format!("cannot read TT_MEMBERS_FILE {path}: {e}"))?,
+        ),
+        Ok(_) | Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err("TT_MEMBERS_FILE is not valid text".to_string())
+        }
+    };
+    choose_mode(dev_auth, members_json.as_deref(), &seed.members)
 }
 
 /// Read the three LiveKit variables. Errors name variables, never values.
@@ -106,7 +132,21 @@ fn load_assets() -> Result<Option<AssetConfig>, String> {
     if !dir.is_dir() {
         return Err(format!("TT_ASSET_DIR {} is not a directory", dir.display()));
     }
-    Ok(Some(AssetConfig { dir, public_url }))
+    let quota_bytes = match std::env::var("TT_ASSET_QUOTA_BYTES") {
+        Ok(v) if v.is_empty() => DEFAULT_ASSET_QUOTA_BYTES,
+        Ok(v) => v.trim().parse::<u64>().map_err(|_| {
+            format!("TT_ASSET_QUOTA_BYTES must be a whole number of bytes, got {v:?}")
+        })?,
+        Err(std::env::VarError::NotPresent) => DEFAULT_ASSET_QUOTA_BYTES,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err("TT_ASSET_QUOTA_BYTES is not valid text".to_string())
+        }
+    };
+    Ok(Some(AssetConfig {
+        dir,
+        public_url,
+        quota_bytes,
+    }))
 }
 
 #[tokio::main]
@@ -118,17 +158,23 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let dev_auth = std::env::var("TT_DEV_AUTH").is_ok_and(|v| v == "1");
-    if dev_auth {
-        eprintln!(
+    let auth = match load_auth(&seed) {
+        Ok(a) => a,
+        Err(message) => {
+            eprintln!("tt-server: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match &auth {
+        AuthMode::Dev => eprintln!(
             "tt-server: WARNING dev auth is ON: anyone who can reach the socket can sign in \
              as any member with a `dev:<user_id>` token. This is NOT security."
-        );
-    } else {
-        eprintln!(
-            "tt-server: no login method is enabled (set TT_DEV_AUTH=1 for dev auth); \
-             every connection will be refused"
-        );
+        ),
+        AuthMode::Invite(_) => eprintln!("tt-server: invite sign-in ON (TT_MEMBERS_FILE loaded)"),
+        AuthMode::Disabled => eprintln!(
+            "tt-server: sign-in is OFF (set TT_MEMBERS_FILE for invite links, or TT_DEV_AUTH=1 \
+             for dev auth); every connection will be refused"
+        ),
     }
     let media = match load_media() {
         Ok(m) => m,
@@ -152,6 +198,29 @@ async fn main() -> ExitCode {
         Some(a) => eprintln!("tt-server: asset upload ON (dir {})", a.dir.display()),
         None => eprintln!("tt-server: asset upload OFF (TT_ASSET_DIR not set)"),
     }
+    let bind = std::env::var("TT_BIND")
+        .ok()
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let settings = StartupSettings {
+        dev_auth: matches!(auth, AuthMode::Dev),
+        dev_auth_allow_remote: std::env::var("TT_DEV_AUTH_ALLOW_REMOTE").is_ok_and(|v| v == "1"),
+        public_url: std::env::var("TT_PUBLIC_URL")
+            .ok()
+            .map(|u| u.trim().to_string()),
+        bind: bind.clone(),
+    };
+    match check_startup(&settings) {
+        Ok(warnings) => {
+            for w in warnings {
+                eprintln!("tt-server: {w}");
+            }
+        }
+        Err(message) => {
+            eprintln!("tt-server: {message}");
+            return ExitCode::FAILURE;
+        }
+    }
     let port = match std::env::var("TT_PORT") {
         Ok(p) => match p.parse::<u16>() {
             Ok(p) => p,
@@ -162,7 +231,6 @@ async fn main() -> ExitCode {
         },
         Err(_) => 8788,
     };
-    let bind = std::env::var("TT_BIND").unwrap_or_else(|_| "127.0.0.1".to_string());
     let listener = match tokio::net::TcpListener::bind((bind.as_str(), port)).await {
         Ok(l) => l,
         Err(e) => {
@@ -175,7 +243,7 @@ async fn main() -> ExitCode {
         listener,
         Config {
             seed,
-            dev_auth,
+            auth,
             media,
             assets,
             rolls: None,

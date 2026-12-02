@@ -17,7 +17,7 @@
     {
       "sceneId": "scene-demo",
       "campaignId": "campaign-demo",
-      "name": "Demo encounter (map pending, see seed README)",
+      "name": "The Hollowvale Hexer's ruined chapel",
       "grid": {
         "kind": "GRID_KIND_SQUARE",
         "cellSize": 70,
@@ -27,7 +27,13 @@
       "levels": [
         {
           "levelId": "level-ground",
-          "name": "Ground level"
+          "name": "Ground level",
+          "background": {
+            "assetId": "c359f97c41e0a84599f56e1990d8c934108fd4ff0d98ac9dc64e7ab9c2e5147e",
+            "mediaType": "image/png",
+            "width": 1680,
+            "height": 1260
+          }
         }
       ]
     }
@@ -39,6 +45,12 @@
       "levelId": "level-ground",
       "creatureId": "creature-aldric",
       "name": "Aldric Thorne",
+      "image": {
+        "assetId": "b00630a87e7f7b167882ec3d2f81af27f3bd761ba4929e13b011884b4f65c699",
+        "mediaType": "image/png",
+        "width": 512,
+        "height": 512
+      },
       "position": { "x": 105, "y": 175 },
       "size": "CREATURE_SIZE_MEDIUM",
       "healthState": "HEALTH_STATE_HEALTHY",
@@ -52,6 +64,12 @@
       "levelId": "level-ground",
       "creatureId": "creature-borin",
       "name": "Borin Stonehelm",
+      "image": {
+        "assetId": "1415f4467604c380e2777886af9ccec386d988093ff32bd0c9d948f2d8ae6403",
+        "mediaType": "image/png",
+        "width": 512,
+        "height": 512
+      },
       "position": { "x": 175, "y": 175 },
       "size": "CREATURE_SIZE_MEDIUM",
       "healthState": "HEALTH_STATE_HEALTHY",
@@ -65,6 +83,12 @@
       "levelId": "level-ground",
       "creatureId": "creature-bronna",
       "name": "Bronna Ironhearth",
+      "image": {
+        "assetId": "df4ebdd3d3b8aa491d077a5a9624fc3a6295be331e91482dc3f06ae694c7a7c9",
+        "mediaType": "image/png",
+        "width": 512,
+        "height": 512
+      },
       "position": { "x": 105, "y": 245 },
       "size": "CREATURE_SIZE_MEDIUM",
       "healthState": "HEALTH_STATE_HEALTHY",
@@ -78,6 +102,12 @@
       "levelId": "level-ground",
       "creatureId": "creature-kael",
       "name": "Kael Wren",
+      "image": {
+        "assetId": "dfd9c67be12eb01c1489b223283bfb0bff2c8243c9355d983a3b09e8f27cfd6e",
+        "mediaType": "image/png",
+        "width": 512,
+        "height": 512
+      },
       "position": { "x": 245, "y": 175 },
       "size": "CREATURE_SIZE_MEDIUM",
       "healthState": "HEALTH_STATE_HEALTHY",
@@ -91,12 +121,79 @@
       "levelId": "level-ground",
       "creatureId": "creature-mordecai",
       "name": "Mordecai Ash",
+      "image": {
+        "assetId": "6f4ddb50b709fad3e52367015442f2a03e0d67bfbbff1bc88deedfd1d211923c",
+        "mediaType": "image/png",
+        "width": 512,
+        "height": 512
+      },
       "position": { "x": 105, "y": 315 },
       "size": "CREATURE_SIZE_MEDIUM",
       "healthState": "HEALTH_STATE_HEALTHY",
       "hpCurrent": 21,
       "hpMax": 21,
       "controllerUserIds": ["mock-player"]
+    },
+    {
+      "tokenId": "token-hexer",
+      "sceneId": "scene-demo",
+      "levelId": "level-ground",
+      "creatureId": "creature-hexer",
+      "name": "Hollowvale Hexer",
+      "position": {
+        "x": 1435,
+        "y": 385
+      },
+      "size": "CREATURE_SIZE_MEDIUM",
+      "healthState": "HEALTH_STATE_HEALTHY",
+      "hpCurrent": 38,
+      "hpMax": 38
+    },
+    {
+      "tokenId": "token-cinderkite-1",
+      "sceneId": "scene-demo",
+      "levelId": "level-ground",
+      "creatureId": "creature-cinderkite",
+      "name": "Cinderkite 1",
+      "position": {
+        "x": 735,
+        "y": 105
+      },
+      "size": "CREATURE_SIZE_SMALL",
+      "healthState": "HEALTH_STATE_HEALTHY",
+      "hpCurrent": 7,
+      "hpMax": 7
+    },
+    {
+      "tokenId": "token-cinderkite-2",
+      "sceneId": "scene-demo",
+      "levelId": "level-ground",
+      "creatureId": "creature-cinderkite",
+      "name": "Cinderkite 2",
+      "position": {
+        "x": 1155,
+        "y": 525
+      },
+      "size": "CREATURE_SIZE_SMALL",
+      "healthState": "HEALTH_STATE_HEALTHY",
+      "hpCurrent": 7,
+      "hpMax": 7
+    },
+    {
+      "tokenId": "token-voidbloom",
+      "sceneId": "scene-demo",
+      "levelId": "level-ground",
+      "creatureId": "creature-voidbloom",
+      "name": "Voidbloom Seer",
+      "position": {
+        "x": 1050,
+        "y": 1050
+      },
+      "size": "CREATURE_SIZE_LARGE",
+      "healthState": "HEALTH_STATE_HEALTHY",
+      "hpCurrent": 114,
+      "hpMax": 114,
+      "hidden": true
     }
   ],
   "creatures": [
@@ -1930,7 +2027,423 @@
       }
     ],
     "passivePerception": 11
-  }
+  },
+    {
+      "kind": "CREATURE_KIND_MONSTER",
+      "name": "Hollowvale Hexer",
+      "edition": "RULES_EDITION_2014",
+      "size": "CREATURE_SIZE_MEDIUM",
+      "scores": {
+        "strength": 9,
+        "dexterity": 12,
+        "constitution": 12,
+        "intelligence": 14,
+        "wisdom": 12,
+        "charisma": 16
+      },
+      "proficiencyBonus": 2,
+      "armorClass": 12,
+      "hpCurrent": 38,
+      "hpMax": 38,
+      "speedFeet": 30.0,
+      "resources": [
+        {
+          "key": "spell_slot_1",
+          "label": "Level 1 Slots",
+          "current": 4,
+          "max": 4
+        },
+        {
+          "key": "spell_slot_2",
+          "label": "Level 2 Slots",
+          "current": 3,
+          "max": 3
+        }
+      ],
+      "abilities": [
+        {
+          "abilityId": "dagger",
+          "name": "Dagger",
+          "cost": "ACTION_COST_ACTION",
+          "targeting": {
+            "shape": "TARGET_SHAPE_CREATURES",
+            "rangeFeet": 5.0,
+            "maxTargets": 1
+          },
+          "steps": [
+            {
+              "attack": {
+                "toHitBonus": 3,
+                "damage": [
+                  {
+                    "dice": "1d4+1",
+                    "type": "DAMAGE_TYPE_PIERCING"
+                  }
+                ]
+              }
+            }
+          ],
+          "provenance": {
+            "source": "creature-cauldron"
+          }
+        },
+        {
+          "abilityId": "hex-bolt",
+          "name": "Hex Bolt",
+          "cost": "ACTION_COST_ACTION",
+          "targeting": {
+            "shape": "TARGET_SHAPE_CREATURES",
+            "rangeFeet": 120.0,
+            "longRangeFeet": 120.0,
+            "maxTargets": 1
+          },
+          "steps": [
+            {
+              "attack": {
+                "toHitBonus": 5,
+                "damage": [
+                  {
+                    "dice": "2d8",
+                    "type": "DAMAGE_TYPE_FORCE"
+                  }
+                ]
+              }
+            }
+          ],
+          "provenance": {
+            "source": "creature-cauldron"
+          }
+        },
+        {
+          "abilityId": "spellcasting",
+          "name": "Spellcasting",
+          "description": "The hexer is a 4th-level spellcaster. Its spellcasting ability is Charisma (spell save DC 13, +5 to hit with spell attacks).",
+          "cost": "ACTION_COST_PASSIVE",
+          "provenance": {
+            "source": "creature-cauldron"
+          }
+        },
+        {
+          "abilityId": "minor-illusion",
+          "name": "minor illusion",
+          "cost": "ACTION_COST_ACTION",
+          "provenance": {
+            "source": "creature-cauldron"
+          }
+        },
+        {
+          "abilityId": "poison-spray",
+          "name": "poison spray",
+          "cost": "ACTION_COST_ACTION",
+          "provenance": {
+            "source": "creature-cauldron"
+          }
+        },
+        {
+          "abilityId": "charm-person",
+          "name": "charm person",
+          "cost": "ACTION_COST_ACTION",
+          "resourceKey": "spell_slot_1",
+          "resourceAmount": 1,
+          "provenance": {
+            "source": "creature-cauldron"
+          }
+        },
+        {
+          "abilityId": "ray-of-sickness",
+          "name": "ray of sickness",
+          "cost": "ACTION_COST_ACTION",
+          "resourceKey": "spell_slot_1",
+          "resourceAmount": 1,
+          "provenance": {
+            "source": "creature-cauldron"
+          }
+        },
+        {
+          "abilityId": "hold-person",
+          "name": "hold person",
+          "cost": "ACTION_COST_ACTION",
+          "resourceKey": "spell_slot_2",
+          "resourceAmount": 1,
+          "provenance": {
+            "source": "creature-cauldron"
+          }
+        },
+        {
+          "abilityId": "misty-step",
+          "name": "misty step",
+          "cost": "ACTION_COST_ACTION",
+          "resourceKey": "spell_slot_2",
+          "resourceAmount": 1,
+          "provenance": {
+            "source": "creature-cauldron"
+          }
+        }
+      ],
+      "summary": "Medium humanoid, CR 2 (450 XP)",
+      "provenance": {
+        "source": "creature-cauldron",
+        "externalId": "hollowvale-hexer-2a3b"
+      },
+      "passivePerception": 11,
+      "creatureId": "creature-hexer"
+    },
+    {
+      "kind": "CREATURE_KIND_MONSTER",
+      "name": "Cinderkite",
+      "edition": "RULES_EDITION_2014",
+      "size": "CREATURE_SIZE_SMALL",
+      "scores": {
+        "strength": 6,
+        "dexterity": 16,
+        "constitution": 10,
+        "intelligence": 2,
+        "wisdom": 14,
+        "charisma": 6
+      },
+      "proficiencyBonus": 2,
+      "armorClass": 13,
+      "hpCurrent": 7,
+      "hpMax": 7,
+      "speedFeet": 10.0,
+      "abilities": [
+        {
+          "abilityId": "keen-sight",
+          "name": "Keen Sight",
+          "description": "The cinderkite has advantage on Wisdom (Perception) checks that rely on sight.",
+          "cost": "ACTION_COST_PASSIVE",
+          "provenance": {
+            "source": "creature-cauldron"
+          }
+        },
+        {
+          "abilityId": "talons",
+          "name": "Talons",
+          "cost": "ACTION_COST_ACTION",
+          "targeting": {
+            "shape": "TARGET_SHAPE_CREATURES",
+            "rangeFeet": 5.0,
+            "maxTargets": 1
+          },
+          "steps": [
+            {
+              "attack": {
+                "toHitBonus": 5,
+                "damage": [
+                  {
+                    "dice": "1d4+3",
+                    "type": "DAMAGE_TYPE_PIERCING"
+                  }
+                ]
+              }
+            }
+          ],
+          "provenance": {
+            "source": "creature-cauldron"
+          }
+        }
+      ],
+      "summary": "Small beast, CR 1/8 (25 XP)",
+      "provenance": {
+        "source": "creature-cauldron",
+        "externalId": "cinderkite-3a1f"
+      },
+      "flySpeedFeet": 50.0,
+      "skills": [
+        {
+          "skill": "perception",
+          "bonus": 4
+        }
+      ],
+      "passivePerception": 14,
+      "creatureId": "creature-cinderkite"
+    },
+    {
+      "kind": "CREATURE_KIND_MONSTER",
+      "name": "Voidbloom Seer",
+      "edition": "RULES_EDITION_2014",
+      "size": "CREATURE_SIZE_LARGE",
+      "scores": {
+        "strength": 10,
+        "dexterity": 12,
+        "constitution": 18,
+        "intelligence": 20,
+        "wisdom": 16,
+        "charisma": 18
+      },
+      "proficiencyBonus": 3,
+      "armorClass": 15,
+      "hpCurrent": 114,
+      "hpMax": 114,
+      "saveProficiencies": [
+        "ABILITY_SCORE_INTELLIGENCE",
+        "ABILITY_SCORE_WISDOM"
+      ],
+      "resistances": [
+        "DAMAGE_TYPE_PSYCHIC"
+      ],
+      "resources": [
+        {
+          "key": "legendary_actions",
+          "label": "Legendary Actions",
+          "current": 3,
+          "max": 3
+        },
+        {
+          "key": "confusion_per_day",
+          "label": "confusion",
+          "current": 1,
+          "max": 1
+        }
+      ],
+      "abilities": [
+        {
+          "abilityId": "multiattack",
+          "name": "Multiattack",
+          "description": "Mind Lash twice",
+          "cost": "ACTION_COST_ACTION",
+          "provenance": {
+            "source": "creature-cauldron"
+          }
+        },
+        {
+          "abilityId": "mind-lash",
+          "name": "Mind Lash",
+          "cost": "ACTION_COST_ACTION",
+          "targeting": {
+            "shape": "TARGET_SHAPE_CREATURES",
+            "rangeFeet": 60.0,
+            "longRangeFeet": 60.0
+          },
+          "steps": [
+            {
+              "attack": {
+                "toHitBonus": 8,
+                "damage": [
+                  {
+                    "dice": "3d8+5",
+                    "type": "DAMAGE_TYPE_PSYCHIC"
+                  }
+                ]
+              }
+            }
+          ],
+          "provenance": {
+            "source": "creature-cauldron"
+          }
+        },
+        {
+          "abilityId": "dread-pulse",
+          "name": "Dread Pulse",
+          "cost": "ACTION_COST_ACTION",
+          "targeting": {
+            "shape": "TARGET_SHAPE_CONE",
+            "sizeFeet": 30.0
+          },
+          "steps": [
+            {
+              "save": {
+                "ability": "ABILITY_SCORE_WISDOM",
+                "dc": 16,
+                "damage": [
+                  {
+                    "dice": "8d6",
+                    "type": "DAMAGE_TYPE_PSYCHIC"
+                  }
+                ],
+                "halfOnSuccess": true
+              }
+            }
+          ],
+          "provenance": {
+            "source": "creature-cauldron"
+          },
+          "recharge": {
+            "minRoll": 5
+          }
+        },
+        {
+          "abilityId": "mind-lash-2",
+          "name": "Mind Lash",
+          "description": "The seer makes one Mind Lash attack.",
+          "cost": "ACTION_COST_LEGENDARY",
+          "resourceKey": "legendary_actions",
+          "resourceAmount": 1,
+          "provenance": {
+            "source": "creature-cauldron"
+          }
+        },
+        {
+          "abilityId": "drift",
+          "name": "Drift",
+          "description": "The seer moves up to its flying speed without provoking opportunity attacks.",
+          "cost": "ACTION_COST_LEGENDARY",
+          "resourceKey": "legendary_actions",
+          "resourceAmount": 1,
+          "provenance": {
+            "source": "creature-cauldron"
+          }
+        },
+        {
+          "abilityId": "unsettling-gaze",
+          "name": "Unsettling Gaze",
+          "description": "One creature the seer can see within 60 feet must succeed on a DC 16 Wisdom saving throw or be frightened until the end of its next turn.",
+          "cost": "ACTION_COST_LEGENDARY",
+          "resourceKey": "legendary_actions",
+          "resourceAmount": 2,
+          "provenance": {
+            "source": "creature-cauldron"
+          }
+        },
+        {
+          "abilityId": "spellcasting",
+          "name": "Spellcasting",
+          "description": "The seer's innate spellcasting ability is Intelligence (spell save DC 16). It can innately cast the following spells, requiring no components.",
+          "cost": "ACTION_COST_PASSIVE",
+          "provenance": {
+            "source": "creature-cauldron"
+          }
+        },
+        {
+          "abilityId": "detect-thoughts",
+          "name": "detect thoughts",
+          "cost": "ACTION_COST_ACTION",
+          "provenance": {
+            "source": "creature-cauldron"
+          }
+        },
+        {
+          "abilityId": "mage-hand",
+          "name": "mage hand",
+          "cost": "ACTION_COST_ACTION",
+          "provenance": {
+            "source": "creature-cauldron"
+          }
+        },
+        {
+          "abilityId": "confusion",
+          "name": "confusion",
+          "cost": "ACTION_COST_ACTION",
+          "resourceKey": "confusion_per_day",
+          "resourceAmount": 1,
+          "provenance": {
+            "source": "creature-cauldron"
+          }
+        }
+      ],
+      "summary": "Large aberration, CR 7 (2,900 XP)",
+      "provenance": {
+        "source": "creature-cauldron",
+        "externalId": "voidbloom-seer-4b5c"
+      },
+      "flySpeedFeet": 20.0,
+      "canHover": true,
+      "passivePerception": 13,
+      "conditionImmunities": [
+        "prone"
+      ],
+      "creatureId": "creature-voidbloom"
+    }
   ],
   "activeSceneId": "scene-demo"
 }

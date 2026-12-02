@@ -12,12 +12,14 @@ use std::collections::{HashMap, HashSet};
 
 use prost::Message as _;
 use tt_contracts::v1::{
-    client_message, event, intent, server_message, ClientMessage, CreatureSize, Event, GridKind,
-    HealthState, Intent, Level, MoveTokenIntent, Role, Scene, ServerMessage, Snapshot, Token, Vec2,
+    client_message, effect_step, event, intent, server_message, ClientMessage, Creature,
+    CreatureSize, Event, GridKind, HealthState, Intent, Level, MoveTokenIntent, Resolution, Role,
+    Scene, ServerMessage, Snapshot, Token, Vec2,
 };
 
 use crate::camera::{clamp_coord, Camera, Pt};
 use crate::draw::{color_for_id, DrawItem, DrawList};
+use crate::effects::{Effects, Placement, PlanInput};
 
 /// Cell size used when a scene's grid size is missing or nonsense.
 pub const DEFAULT_CELL: f64 = 70.0;
@@ -169,6 +171,14 @@ pub struct Model {
     labels: HashMap<String, ImageState>,
     /// Creature id -> name, from snapshots and `CreatureUpserted`.
     creature_names: HashMap<String, String>,
+    /// Creature id -> ability id -> the first damage type of each step (0 for
+    /// a step without damage), from the sheets this viewer received. Colours
+    /// effects when a resolution's applied damage is withheld.
+    ability_types: HashMap<String, HashMap<String, Vec<i32>>>,
+    /// Spell and attack animations playing (see `effects`).
+    effects: Effects,
+    /// The host clock (ms) as of the last `set_time`. Never goes backwards.
+    clock_ms: f64,
     /// Device pixel ratio, for label bitmap sizes. Always finite and positive.
     dpr: f64,
     selected: Option<String>,
@@ -201,6 +211,9 @@ impl Model {
             images: HashMap::new(),
             labels: HashMap::new(),
             creature_names: HashMap::new(),
+            ability_types: HashMap::new(),
+            effects: Effects::default(),
+            clock_ms: 0.0,
             dpr: 1.0,
             selected: None,
             interaction: Interaction::Idle,
@@ -260,12 +273,14 @@ impl Model {
             .collect();
         self.active_scene_id = s.active_scene_id;
         self.tokens = s.tokens.into_iter().filter_map(sanitize_token).collect();
-        self.creature_names = s
-            .creatures
-            .into_iter()
-            .filter(|c| !c.creature_id.is_empty())
-            .map(|c| (c.creature_id, c.name))
-            .collect();
+        self.creature_names.clear();
+        self.ability_types.clear();
+        for c in s.creatures {
+            self.remember_creature(c);
+        }
+        // Effects play only for live events; `history` (the chat log) is never
+        // animated, and whatever was playing belongs to the replaced world.
+        self.effects.clear();
         self.last_seq = s.seq;
         self.selected = None;
         self.interaction = Interaction::Idle;
@@ -289,6 +304,7 @@ impl Model {
     /// reconnect starts from a fresh snapshot. `seq` is only recorded.
     pub fn apply_event(&mut self, e: Event) {
         self.last_seq = self.last_seq.max(e.seq);
+        let live = self.effects.observe(e.at_ms, self.clock_ms);
         match e.kind {
             Some(event::Kind::TokenUpserted(u)) => {
                 if let Some(t) = u.token.and_then(sanitize_token) {
@@ -324,9 +340,17 @@ impl Model {
                 }
             }
             Some(event::Kind::CreatureUpserted(u)) => {
-                if let Some(c) = u.creature.filter(|c| !c.creature_id.is_empty()) {
-                    self.creature_names.insert(c.creature_id, c.name);
+                if let Some(c) = u.creature {
+                    self.remember_creature(c);
                 }
+            }
+            Some(event::Kind::ResolutionUpdated(u)) => {
+                if let Some(r) = u.resolution {
+                    self.start_effects(&r, e.seq, live);
+                }
+            }
+            Some(event::Kind::EventUndone(u)) => {
+                self.effects.on_undone(u.undone_seq, self.clock_ms);
             }
             Some(event::Kind::SceneUpserted(u)) => {
                 if let Some(sc) = u.scene.filter(|s| !s.scene_id.is_empty()) {
@@ -338,6 +362,66 @@ impl Model {
             }
             _ => {}
         }
+    }
+
+    fn remember_creature(&mut self, c: Creature) {
+        if c.creature_id.is_empty() {
+            return;
+        }
+        let types = c
+            .abilities
+            .iter()
+            .filter(|a| !a.ability_id.is_empty())
+            .map(|a| {
+                let steps = a
+                    .steps
+                    .iter()
+                    .map(|s| {
+                        let parts = match &s.step {
+                            Some(effect_step::Step::Attack(x)) => x.damage.as_slice(),
+                            Some(effect_step::Step::Save(x)) => x.damage.as_slice(),
+                            Some(effect_step::Step::Flat(x)) => x.damage.as_slice(),
+                            _ => &[],
+                        };
+                        parts.first().map_or(0, |p| p.r#type)
+                    })
+                    .collect();
+                (a.ability_id.clone(), steps)
+            })
+            .collect();
+        self.ability_types.insert(c.creature_id.clone(), types);
+        self.creature_names.insert(c.creature_id, c.name);
+    }
+
+    /// Plan the effects of a resolution from what this viewer can see: tokens
+    /// on the current view, where they are drawn, and the source's sheet if the
+    /// viewer has it.
+    fn start_effects(&mut self, r: &Resolution, seq: u64, live: bool) {
+        let mut effects = std::mem::take(&mut self.effects);
+        {
+            let place = |id: &str| -> Option<Placement> {
+                let t = self.tokens.iter().find(|t| t.token_id == id)?;
+                self.on_view(t).then(|| Placement {
+                    center: self.display_pos(t),
+                    radius: self.token_diameter(t) * 0.5,
+                })
+            };
+            let steps = self
+                .token(&r.source_token_id)
+                .and_then(|t| self.ability_types.get(&t.creature_id))
+                .and_then(|abilities| abilities.get(&r.ability_id));
+            let sheet_type =
+                |step: u32| -> Option<i32> { steps.and_then(|s| s.get(step as usize).copied()) };
+            let input = PlanInput {
+                place: &place,
+                sheet_type: &sheet_type,
+                cell: self.grid().cell,
+                now_ms: self.clock_ms,
+                seq,
+            };
+            effects.on_resolution(r, live, &input);
+        }
+        self.effects = effects;
     }
 
     /// An intent was refused: drop its preview and remember why. Returns true if the
@@ -354,6 +438,36 @@ impl Model {
     pub fn expire_pending(&mut self, now_ms: f64) {
         self.pending
             .retain(|p| now_ms - p.sent_ms <= PENDING_TIMEOUT_MS);
+    }
+
+    /// Advance the host clock (ms; `Date.now()` in the browser) and drop
+    /// finished effects. Call before applying server messages, so effects
+    /// start when they arrive, and once per frame before `draw_list`.
+    pub fn set_time(&mut self, now_ms: f64) {
+        if now_ms.is_finite() && now_ms > self.clock_ms {
+            self.clock_ms = now_ms;
+        }
+        self.effects.prune(self.clock_ms);
+    }
+
+    /// Spell and attack effects on or off (off for reduced motion). Off also
+    /// stops the ones playing. On by default.
+    pub fn set_effects_enabled(&mut self, enabled: bool) {
+        self.effects.set_enabled(enabled);
+    }
+
+    pub fn effects_enabled(&self) -> bool {
+        self.effects.enabled()
+    }
+
+    /// True while an effect is playing or waiting to start: the host must keep
+    /// drawing frames until it turns false.
+    pub fn is_animating(&self) -> bool {
+        self.effects.is_active()
+    }
+
+    pub fn effects(&self) -> &Effects {
+        &self.effects
     }
 
     // ------------------------------------------------------------- queries
@@ -1021,6 +1135,8 @@ impl Model {
             }
             self.push_token(&mut items, t);
         }
+        // Effects above the tokens, below the labels.
+        self.push_effects(&mut items);
         // Name labels last, so they stay readable over every token and ring.
         // Same order as the tokens: the dragged one, and so its label, last.
         for t in visible
@@ -1038,6 +1154,30 @@ impl Model {
         DrawList {
             background: BACKGROUND,
             items,
+        }
+    }
+
+    fn push_effects(&self, items: &mut Vec<DrawItem>) {
+        let cam = &self.camera;
+        for q in self.effects.quads_at(self.clock_ms) {
+            if q.color[3] <= 0.0 {
+                continue;
+            }
+            let c = cam.world_to_screen(q.center);
+            // Never smaller than a couple of pixels, so far zoom still shows a spark.
+            let half_width = (q.half_width * cam.zoom).max(2.0);
+            let half_len = (q.half_len * cam.zoom).max(half_width);
+            items.push(DrawItem::Glow {
+                shape: q.shape,
+                cx: c.x as f32,
+                cy: c.y as f32,
+                half_len: half_len as f32,
+                half_width: half_width as f32,
+                angle: q.angle as f32,
+                color: q.color,
+                param: q.param,
+                additive: q.additive,
+            });
         }
     }
 
@@ -1074,10 +1214,11 @@ impl Model {
             let sx = cam
                 .world_to_screen(Pt::new(g.offset.x + kx * g.cell, 0.0))
                 .x;
+            let (x0, x1) = grid_line_span(sx, self.dpr);
             items.push(DrawItem::Rect {
-                x0: (sx - 0.5) as f32,
+                x0,
                 y0: a.y as f32,
-                x1: (sx + 0.5) as f32,
+                x1,
                 y1: b.y as f32,
                 color,
             });
@@ -1088,11 +1229,12 @@ impl Model {
             let sy = cam
                 .world_to_screen(Pt::new(0.0, g.offset.y + ky * g.cell))
                 .y;
+            let (y0, y1) = grid_line_span(sy, self.dpr);
             items.push(DrawItem::Rect {
                 x0: a.x as f32,
-                y0: (sy - 0.5) as f32,
+                y0,
                 x1: b.x as f32,
-                y1: (sy + 0.5) as f32,
+                y1,
                 color,
             });
             ky += 1.0;
@@ -1180,6 +1322,18 @@ impl Model {
 }
 
 // ------------------------------------------------------------------ helpers
+
+/// The CSS-px span of a grid line centred at `center` (CSS px), snapped to
+/// whole device pixels: always `round(dpr)` device pixels wide (at least 1),
+/// starting on a device-pixel edge. Without the snap, a 1-CSS-px line on a
+/// scaled display (125 %, 150 %) covers one or two device pixels depending on
+/// where it falls, so neighbouring cells look different sizes and shimmer as
+/// the map zooms.
+fn grid_line_span(center: f64, dpr: f64) -> (f32, f32) {
+    let width = dpr.round().max(1.0);
+    let start = (center * dpr - width / 2.0).round();
+    ((start / dpr) as f32, ((start + width) / dpr) as f32)
+}
 
 /// Token width in grid cells for a creature size. `Unspecified` and unknown
 /// values count as one cell; Tiny is half a cell.
