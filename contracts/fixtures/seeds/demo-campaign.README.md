@@ -16,21 +16,23 @@ built (no Rust toolchain was available in that session to add the usual
 - **Party tokens:** one round 512 px portrait per party member, made with Effigy Engine (the team's bust designer).
 - **Files:** in `demo-assets/`, each named `<sha-256>.png`, which is its `assetId`. The seed names them by `assetId` only; copy the folder's files into `TT_ASSET_DIR` and the server fills in their links at start-up. Without the files the map and portraits are simply blank.
 
+## Monsters
+
+Converted from the Creature Cauldron samples in `integrations/cauldron-import/tests/samples/` by the real `tt-cauldron-import` (with #131's actions), copied unchanged except for the added `creatureId`. The importer's notes (spells whose effects aren't in the export, multiattack resolved by hand, darkvision) are expected.
+
+| Token | Sheet | Where |
+|---|---|---|
+| `token-hexer` | `creature-hexer` (Hollowvale Hexer) | before the altar, cell (20,5) |
+| `token-cinderkite-1`, `token-cinderkite-2` | `creature-cinderkite` (one sheet, two tokens) | on the rubble at (10,1) and (16,7) |
+| `token-voidbloom` | `creature-voidbloom` (Voidbloom Seer, large) | **hidden**, on the crypt's arcane circle, for the GM to reveal |
+
+## Tests
+
+`crates/server/tests/demo_seed.rs` checks that the party matches `anvil/`, that the monsters are exactly the importer's output (re-run the importer if it changes), that every sheet passes the server's import checks, that tokens are linked and on the map, that only the Seer is hidden, and that every picture is in `demo-assets/` under its own hash. It lives with the server because it needs the importer and the server's checks.
+
 ## Open items (not yet in this seed)
 
-- **Monsters:** none yet. The issue asks for two or three converted from
-  Creature Cauldron files (`integrations/cauldron-import/tests/samples/`)
-  through the real `tt-cauldron-import` importer, with one hidden
-  (`Token.hidden`) for the GM to reveal. Converting them by hand without
-  running the importer would mean guessing field values the importer itself
-  is supposed to produce and validate -- against `integrations/CLAUDE.md`'s
-  "never guess a missing field" rule -- so this needs an actual `cargo run`
-  against the importer, which this session didn't have.
-- **Story:** no description note yet; add one once the map and monsters are
-  in, so it can reference both.
-- **Seed test:** `contracts/rust/tests/` is @Henry-theBinaryBuddies's area
-  (see root `CLAUDE.md`); a `seeds.rs`-style test for this file should be
-  added there, by him or with his sign-off.
+- **Story:** no description note yet; the demo script (#162) can follow the map: the party enters from the west, the Cinderkites harry them in the nave, the Hexer holds the altar, and the Seer waits below.
 
 ## Credits
 
