@@ -39,6 +39,34 @@ pub enum DrawItem {
         thickness: f32,
         color: Color,
     },
+    /// A soft procedural glow for spell and attack effects (see `effects`).
+    /// The quad is centred at `(cx, cy)`, `half_len` along `angle` (radians,
+    /// clockwise on screen) and `half_width` across it. `param` is per shape.
+    /// Additive glows add light; others are drawn over (alpha blended).
+    Glow {
+        shape: GlowShape,
+        cx: f32,
+        cy: f32,
+        half_len: f32,
+        half_width: f32,
+        angle: f32,
+        color: Color,
+        param: f32,
+        additive: bool,
+    },
+}
+
+/// The procedural shapes a `DrawItem::Glow` can take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlowShape {
+    /// A soft round glow, brightest in the middle.
+    Glow,
+    /// A soft ring; `param` is its radius as a fraction of the quad.
+    Ring,
+    /// A soft streak along the quad, brighter towards its head (+angle end).
+    Streak,
+    /// A slash arc swept across the quad; `param` is the sweep progress 0..1.
+    Arc,
 }
 
 #[derive(Clone, Debug, PartialEq)]
