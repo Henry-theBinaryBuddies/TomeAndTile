@@ -1,7 +1,7 @@
 import { create } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
 import { CombatantSchema, EncounterSchema, HealthState } from '@tomeandtile/contracts';
-import { currentEncounter, initiativeView, nameFor, turnAnnouncement } from './view';
+import { currentEncounter, initiativeView, nameFor, rowKeys, turnAnnouncement } from './view';
 
 const named = (m: Record<string, string>) =>
 	Object.fromEntries(Object.entries(m).map(([id, name]) => [id, { name }]));
@@ -128,5 +128,22 @@ describe('initiative rows show health', () => {
 	it('says health is unknown when the token has no state', () => {
 		const rows = initiativeView(encounter(), names).rows;
 		expect(rows[0].health.short).toBe('Health unknown');
+	});
+});
+
+describe('rowKeys', () => {
+	it('uses the token id, so a row keeps its key when the order changes', () => {
+		expect(rowKeys([{ tokenId: 'a' }, { tokenId: 'b' }, { tokenId: 'c' }])).toEqual(['a', 'b', 'c']);
+		expect(rowKeys([{ tokenId: 'b' }, { tokenId: 'a' }, { tokenId: 'c' }])).toEqual(['b', 'a', 'c']);
+	});
+
+	it('gives a token that acts twice a second, different key', () => {
+		const keys = rowKeys([{ tokenId: 'a' }, { tokenId: 'b' }, { tokenId: 'a' }, { tokenId: 'a' }]);
+		expect(keys).toEqual(['a', 'b', 'a#2', 'a#3']);
+		expect(new Set(keys).size).toBe(keys.length);
+	});
+
+	it('has no keys for no rows', () => {
+		expect(rowKeys([])).toEqual([]);
 	});
 });

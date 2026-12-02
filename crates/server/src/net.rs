@@ -24,7 +24,7 @@ use tt_contracts::v1::{
 };
 
 use crate::assets::{scan_dir, AssetConfig, DiskStore, UploadGate, MAX_CONCURRENT_UPLOADS};
-use crate::auth::authenticate;
+use crate::auth::{authenticate, AuthMode};
 use crate::campaign::{Campaign, Rejection};
 use crate::ids::Uuid7Ids;
 use crate::import::{self, MAX_CONCURRENT_IMPORTS};
@@ -44,8 +44,9 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct Config {
     /// Full, unfiltered starting state of the one campaign.
     pub seed: Snapshot,
-    /// DEV ONLY, not security: accept `dev:<user_id>` tokens. See `auth`.
-    pub dev_auth: bool,
+    /// How Hellos are authenticated (`auth`): invite secrets, DEV ONLY
+    /// `dev:<user_id>` tokens, or off.
+    pub auth: AuthMode,
     /// LiveKit settings (ADR 0007); None turns video and voice off.
     pub media: Option<MediaConfig>,
     /// Asset upload (ADR 0014); None turns uploads off.
@@ -68,12 +69,33 @@ pub(crate) struct State {
 pub(crate) struct Shared {
     // A std mutex is enough: it is never held across an await.
     state: Mutex<State>,
-    pub(crate) dev_auth: bool,
+    pub(crate) auth: AuthMode,
     media: Option<MediaConfig>,
     pub(crate) assets: Option<AssetState>,
     /// Caps concurrent imports (own gate, separate from uploads).
     pub(crate) import_gate: UploadGate,
     pub(crate) local_addr: Option<SocketAddr>,
+    /// Random id of this run (`Snapshot.server_instance`); the log and `seq`
+    /// restart with the process, so a resume is only valid within it.
+    instance: String,
+}
+
+/// 16 random bytes as hex. If the OS gives no entropy, falls back to the
+/// start time (an id, not a secret: it only has to differ between runs).
+fn new_instance_id() -> String {
+    let mut bytes = [0_u8; 16];
+    if getrandom::fill(&mut bytes).is_err() {
+        bytes[8..].copy_from_slice(&now_ms().to_be_bytes());
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What `join` decided to send first.
+enum Joined {
+    /// A full Snapshot (fresh join, or a resume that is not possible).
+    Snapshot(Bytes),
+    /// A resume (#126): the missed events, already filtered and encoded.
+    Resume(Vec<Bytes>),
 }
 
 impl Shared {
@@ -104,11 +126,12 @@ pub async fn serve(listener: TcpListener, config: Config) -> std::io::Result<()>
             tx,
             provisional_assets,
         }),
-        dev_auth: config.dev_auth,
+        auth: config.auth,
         media: config.media,
         assets,
         import_gate: UploadGate::new(MAX_CONCURRENT_IMPORTS),
         local_addr,
+        instance: new_instance_id(),
     });
     let app = Router::new()
         .route(
@@ -217,11 +240,22 @@ async fn connection(mut socket: WebSocket, shared: Arc<Shared>) {
         Ok(Some(hello)) => hello,
         _ => return close(socket).await,
     };
-    let Some((viewer, snapshot, mut rx)) = join(&shared, &hello) else {
+    let Some((viewer, joined, floor, mut rx)) = join(&shared, &hello) else {
         return close(socket).await;
     };
-    if socket.send(Message::Binary(snapshot)).await.is_err() {
-        return;
+    match joined {
+        Joined::Snapshot(snapshot) => {
+            if socket.send(Message::Binary(snapshot)).await.is_err() {
+                return;
+            }
+        }
+        Joined::Resume(events) => {
+            for bytes in events {
+                if socket.send(Message::Binary(bytes)).await.is_err() {
+                    return;
+                }
+            }
+        }
     }
 
     // Phase 2: intents up, filtered events down.
@@ -254,6 +288,11 @@ async fn connection(mut socket: WebSocket, shared: Arc<Shared>) {
             }
             outgoing = rx.recv() => match outgoing {
                 Ok(event) => {
+                    // Already covered by the Snapshot or the replay (cannot
+                    // happen while join holds the lock; kept as a guard).
+                    if event.seq <= floor {
+                        continue;
+                    }
                     // NOTE(#133): this filters against the campaign state NOW, not the state
                     // when the event was applied. Harmless while `hidden` never changes; a
                     // reveal/hide feature must filter at apply time (see the issue).
@@ -273,17 +312,43 @@ async fn connection(mut socket: WebSocket, shared: Arc<Shared>) {
     }
 }
 
-/// Authenticate, then build this viewer's Snapshot and subscribe to events
+/// Authenticate, then decide the first reply and subscribe to events, all
 /// under one lock so the client sees neither a gap nor a duplicate.
+///
+/// Resume rule (#126): `hello.last_seq > 0`, `hello.server_instance` is this
+/// run's id, and the campaign can replay everything after `last_seq`
+/// ([`Campaign::replay_since`]) gives the missed events for this viewer and
+/// NO Snapshot. Anything else gives a Snapshot (with the instance id and the
+/// chat history). Every broadcast happens under this same lock, so an event
+/// is either already in the log (replayed or in the Snapshot) or is sent
+/// after we subscribed (arrives on `rx`); none is lost, none twice. The
+/// returned floor is the newest seq the first reply covers; live events at
+/// or below it are dropped as a guard.
 fn join(
     shared: &Shared,
     hello: &Hello,
-) -> Option<(Viewer, Bytes, broadcast::Receiver<Arc<Event>>)> {
+) -> Option<(Viewer, Joined, u64, broadcast::Receiver<Arc<Event>>)> {
     let state = shared.lock();
-    let viewer = authenticate(&state.campaign, shared.dev_auth, hello).ok()?;
+    let viewer = authenticate(&state.campaign, &shared.auth, hello).ok()?;
     let rx = state.tx.subscribe();
-    let snapshot = state.campaign.snapshot_for(&viewer);
-    Some((viewer, encode(server_message::Kind::Snapshot(snapshot)), rx))
+    let floor = state.campaign.seq;
+    let resumed = (hello.server_instance == shared.instance)
+        .then(|| state.campaign.replay_since(hello.last_seq, &viewer))
+        .flatten();
+    let joined = match resumed {
+        Some(events) => Joined::Resume(
+            events
+                .into_iter()
+                .map(|e| encode(server_message::Kind::Event(e)))
+                .collect(),
+        ),
+        None => {
+            let mut snapshot = state.campaign.snapshot_for(&viewer);
+            snapshot.server_instance = shared.instance.clone();
+            Joined::Snapshot(encode(server_message::Kind::Snapshot(snapshot)))
+        }
+    };
+    Some((viewer, joined, floor, rx))
 }
 
 /// Answer a MediaTokenRequest for the requester alone. No seq, no

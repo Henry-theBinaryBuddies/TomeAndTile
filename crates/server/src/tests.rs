@@ -10,7 +10,7 @@ use tt_contracts::v1::{
 use tt_contracts::v1::{ChatIntent, MoveTokenIntent};
 use tt_rules::dice::Rng;
 
-use crate::auth::{authenticate, parse_dev_token, AuthError};
+use crate::auth::{authenticate, parse_dev_token, AuthError, AuthMode};
 use crate::campaign::{Campaign, Rejection, MAX_CHAT_CHARS, MAX_PATH_POINTS};
 use crate::ids::{IdSource as _, SequentialIds};
 use crate::net::{encode, rejection_message};
@@ -830,6 +830,7 @@ fn hello(token: &str, campaign_id: &str) -> Hello {
         campaign_id: campaign_id.into(),
         session_token: token.into(),
         last_seq: 0,
+        server_instance: String::new(),
     }
 }
 
@@ -847,18 +848,18 @@ fn dev_token_parsing() {
 #[test]
 fn dev_auth_signs_in_members_with_their_role() {
     let c = campaign();
-    let v = authenticate(&c, true, &hello("dev:gm", "")).unwrap();
+    let v = authenticate(&c, &AuthMode::Dev, &hello("dev:gm", "")).unwrap();
     assert_eq!((v.user_id.as_str(), v.role), ("gm", Role::Gm));
-    let v = authenticate(&c, true, &hello("dev:alice", "camp")).unwrap();
+    let v = authenticate(&c, &AuthMode::Dev, &hello("dev:alice", "camp")).unwrap();
     assert_eq!(v.role, Role::Player);
-    let v = authenticate(&c, true, &hello("dev:spec", "")).unwrap();
+    let v = authenticate(&c, &AuthMode::Dev, &hello("dev:spec", "")).unwrap();
     assert_eq!(v.role, Role::Spectator);
 }
 
 #[test]
 fn dev_auth_refuses_everyone_else() {
     let c = campaign();
-    let err = |t: &str, id: &str| authenticate(&c, true, &hello(t, id)).unwrap_err();
+    let err = |t: &str, id: &str| authenticate(&c, &AuthMode::Dev, &hello(t, id)).unwrap_err();
     assert_eq!(err("dev:mallory", ""), AuthError::UnknownMember);
     assert_eq!(err("", ""), AuthError::BadToken);
     assert_eq!(err("dev:", ""), AuthError::BadToken);
@@ -871,7 +872,7 @@ fn dev_auth_refuses_everyone_else() {
         ..Default::default()
     });
     assert_eq!(
-        authenticate(&odd, true, &hello("dev:odd", "")).unwrap_err(),
+        authenticate(&odd, &AuthMode::Dev, &hello("dev:odd", "")).unwrap_err(),
         AuthError::UnknownMember
     );
 }
@@ -881,10 +882,168 @@ fn disabled_dev_auth_refuses_every_hello() {
     let c = campaign();
     for token in ["dev:gm", "dev:alice", "dev:mallory", "", "gm"] {
         assert_eq!(
-            authenticate(&c, false, &hello(token, "")).unwrap_err(),
+            authenticate(&c, &AuthMode::Disabled, &hello(token, "")).unwrap_err(),
             AuthError::Disabled
         );
     }
+}
+
+// ------------------------------------------------------------- invite auth
+
+use crate::auth::{choose_mode, digest_to_hex, hash_secret, new_secret, Members};
+
+/// Members for gm, alice and spec with fresh secrets: (members, secrets).
+fn invite_members(c: &Campaign) -> (Members, Vec<(String, String)>) {
+    let secrets: Vec<(String, String)> = ["gm", "alice", "spec"]
+        .iter()
+        .map(|id| (id.to_string(), new_secret().unwrap()))
+        .collect();
+    let entries = secrets
+        .iter()
+        .map(|(id, s)| (id.clone(), hash_secret(s)))
+        .collect();
+    (Members::from_entries(entries, &c.members).unwrap(), secrets)
+}
+
+#[test]
+fn invite_secret_signs_in_with_the_campaign_role() {
+    let c = campaign();
+    let (members, secrets) = invite_members(&c);
+    let mode = AuthMode::Invite(members);
+    let roles = [Role::Gm, Role::Player, Role::Spectator];
+    for ((id, secret), role) in secrets.iter().zip(roles) {
+        let v = authenticate(&c, &mode, &hello(secret, "camp")).unwrap();
+        assert_eq!((v.user_id.as_str(), v.role), (id.as_str(), role));
+    }
+}
+
+#[test]
+fn invite_refuses_wrong_short_long_and_empty_tokens() {
+    let c = campaign();
+    let (members, secrets) = invite_members(&c);
+    let mode = AuthMode::Invite(members);
+    let good = &secrets[0].1;
+    let almost = format!("{}x", &good[..good.len() - 1]);
+    let longer = format!("{good}A");
+    let shorter = good[..good.len() - 1].to_string();
+    for token in [
+        "",
+        "x",
+        almost.as_str(),
+        longer.as_str(),
+        shorter.as_str(),
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    ] {
+        assert_eq!(
+            authenticate(&c, &mode, &hello(token, "")).unwrap_err(),
+            AuthError::BadToken,
+            "{token:?}"
+        );
+    }
+    // The digest itself is not a secret that signs in.
+    let digest_hex = digest_to_hex(&hash_secret(good));
+    assert_eq!(
+        authenticate(&c, &mode, &hello(&digest_hex, "")).unwrap_err(),
+        AuthError::BadToken
+    );
+}
+
+#[test]
+fn invite_mode_refuses_dev_tokens_and_wrong_campaign() {
+    let c = campaign();
+    let (members, secrets) = invite_members(&c);
+    let mode = AuthMode::Invite(members);
+    for token in ["dev:gm", "dev:alice", "gm"] {
+        assert_eq!(
+            authenticate(&c, &mode, &hello(token, "")).unwrap_err(),
+            AuthError::BadToken
+        );
+    }
+    assert_eq!(
+        authenticate(&c, &mode, &hello(&secrets[0].1, "other-campaign")).unwrap_err(),
+        AuthError::WrongCampaign
+    );
+}
+
+#[test]
+fn members_file_parses_and_matches() {
+    let c = campaign();
+    let secret = new_secret().unwrap();
+    assert_eq!(secret.len(), 43);
+    let json = format!(
+        r#"{{ "members": [ {{ "user_id": "alice", "secret_sha256": "{}" }} ] }}"#,
+        digest_to_hex(&hash_secret(&secret))
+    );
+    let members = Members::parse(&json, &c.members).unwrap();
+    assert_eq!(members.lookup(&secret), Some("alice"));
+    assert_eq!(members.lookup("nope"), None);
+    assert!(!format!("{members:?}").contains(&digest_to_hex(&hash_secret(&secret))));
+}
+
+#[test]
+fn members_file_refuses_bad_shapes() {
+    let c = campaign();
+    let d1 = digest_to_hex(&hash_secret("one"));
+    let d2 = digest_to_hex(&hash_secret("two"));
+    let entry = |id: &str, d: &str| format!(r#"{{"user_id":"{id}","secret_sha256":"{d}"}}"#);
+    let file = |entries: &[String]| format!(r#"{{"members":[{}]}}"#, entries.join(","));
+    let upper = d1.to_uppercase();
+    let cases: Vec<(String, &str)> = vec![
+        ("not json".into(), "not valid JSON"),
+        ("[]".into(), "\"members\" array"),
+        (r#"{"members":[]}"#.into(), "no members"),
+        (file(&[entry("mallory", &d1)]), "not a member"),
+        (
+            file(&[entry("alice", &d1), entry("alice", &d2)]),
+            "appears twice",
+        ),
+        (
+            file(&[entry("alice", &d1), entry("gm", &d1)]),
+            "same secret_sha256",
+        ),
+        (file(&[entry("alice", "abc")]), "64 lowercase hex"),
+        (file(&[entry("alice", &upper)]), "64 lowercase hex"),
+        (
+            file(&[entry("alice", &format!("{d1}00"))]),
+            "64 lowercase hex",
+        ),
+        (file(&[entry("", &d1)]), "non-empty"),
+        (
+            r#"{"members":[{"user_id":"alice"}]}"#.into(),
+            "64 lowercase hex",
+        ),
+    ];
+    for (json, expect) in cases {
+        let err = Members::parse(&json, &c.members).unwrap_err();
+        assert!(err.contains(expect), "{err:?} should mention {expect:?}");
+        assert!(
+            !err.contains(&d1) && !err.contains(&d2),
+            "error leaks a digest"
+        );
+    }
+}
+
+#[test]
+fn both_auth_modes_at_once_are_refused() {
+    let c = campaign();
+    let json = format!(
+        r#"{{"members":[{{"user_id":"gm","secret_sha256":"{}"}}]}}"#,
+        digest_to_hex(&hash_secret("s"))
+    );
+    let err = choose_mode(true, Some(&json), &c.members).unwrap_err();
+    assert!(err.contains("TT_DEV_AUTH") && err.contains("TT_MEMBERS_FILE"));
+    assert!(matches!(
+        choose_mode(true, None, &c.members),
+        Ok(AuthMode::Dev)
+    ));
+    assert!(matches!(
+        choose_mode(false, Some(&json), &c.members),
+        Ok(AuthMode::Invite(_))
+    ));
+    assert!(matches!(
+        choose_mode(false, None, &c.members),
+        Ok(AuthMode::Disabled)
+    ));
 }
 
 // --------------------------------------------------------------------- wire
@@ -5639,4 +5798,78 @@ mod per_token_state {
         assert!(tok(&c, "t-prop").resources.is_empty());
         assert_eq!(tok(&c, "t-prop").hp_max, props.hp_max);
     }
+}
+
+// ------------------------------------------------- history and replay (#126)
+
+/// seq 1 chat, 2 public roll, 3 GM_ONLY roll, 4 chat.
+fn campaign_with_chat_log() -> Campaign {
+    let mut c = campaign();
+    run(&mut c, "gm", chat("one")).unwrap();
+    run(
+        &mut c,
+        "gm",
+        roll("1d20", RollMode::Normal, RollVisibility::Public, "a"),
+    )
+    .unwrap();
+    run(
+        &mut c,
+        "gm",
+        roll("1d20", RollMode::Normal, RollVisibility::GmOnly, "b"),
+    )
+    .unwrap();
+    run(&mut c, "gm", chat("two")).unwrap();
+    c
+}
+
+fn seqs(events: &[Event]) -> Vec<u64> {
+    events.iter().map(|e| e.seq).collect()
+}
+
+#[test]
+fn history_is_filtered_like_live_events_and_capped() {
+    let c = campaign_with_chat_log();
+    assert_eq!(seqs(&c.history_for(&viewer(&c, "gm"))), [1, 2, 3, 4]);
+    assert_eq!(seqs(&c.history_for(&viewer(&c, "alice"))), [1, 2, 4]);
+    assert_eq!(c.snapshot_for(&viewer(&c, "spec")).history.len(), 3);
+
+    let mut big = campaign();
+    for n in 0..(crate::view::HISTORY_LIMIT + 25) {
+        run(&mut big, "gm", chat(&format!("m{n}"))).unwrap();
+    }
+    let h = big.history_for(&viewer(&big, "alice"));
+    assert_eq!(h.len(), crate::view::HISTORY_LIMIT);
+    assert_eq!(h[0].seq, 26);
+    assert_eq!(h.last().unwrap().seq, big.seq);
+}
+
+#[test]
+fn replay_since_gives_the_missed_events_for_that_viewer() {
+    let c = campaign_with_chat_log();
+    let gm = viewer(&c, "gm");
+    let alice = viewer(&c, "alice");
+    assert_eq!(seqs(&c.replay_since(1, &gm).unwrap()), [2, 3, 4]);
+    assert_eq!(seqs(&c.replay_since(1, &alice).unwrap()), [2, 4]);
+    // Caught up: nothing to send, and a resume is still right.
+    assert_eq!(c.replay_since(4, &alice), Some(vec![]));
+}
+
+#[test]
+fn replay_since_refuses_what_it_cannot_prove() {
+    let c = campaign_with_chat_log();
+    let gm = viewer(&c, "gm");
+    assert_eq!(c.replay_since(0, &gm), None, "a fresh join");
+    assert_eq!(c.replay_since(5, &gm), None, "ahead of the server");
+
+    // A log that no longer holds the start (a future bounded log).
+    let mut trimmed = c.clone();
+    trimmed.log.drain(..2);
+    assert_eq!(trimmed.replay_since(1, &gm), None);
+    assert_eq!(seqs(&trimmed.replay_since(2, &gm).unwrap()), [3, 4]);
+
+    // A seeded campaign starts above 0 with an empty log.
+    let mut seeded = campaign();
+    seeded.seq = 10;
+    assert_eq!(seeded.replay_since(5, &gm), None);
+    assert_eq!(seeded.replay_since(10, &gm), Some(vec![]));
 }

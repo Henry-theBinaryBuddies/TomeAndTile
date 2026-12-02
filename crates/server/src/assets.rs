@@ -18,7 +18,8 @@
 //! * CORS: every response allows any origin.
 //!
 //! NOT SECURITY: with `TT_DEV_AUTH=1` anyone who can reach the server can
-//! claim to be the GM and upload. Do not expose it to the internet.
+//! claim to be the GM and upload. Do not expose it to the internet; use
+//! invite sign-in (`TT_MEMBERS_FILE`, docs/adr/0017-invite-link-sign-in.md).
 
 use std::fs;
 use std::io;

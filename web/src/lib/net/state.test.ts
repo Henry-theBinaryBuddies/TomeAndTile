@@ -2,16 +2,20 @@ import { describe, expect, it } from 'vitest';
 import { create } from '@bufbuild/protobuf';
 import {
 	CreatureSchema,
+	EventSchema,
+	GridKind,
+	GridSchema,
 	HitOutcome,
 	ResolutionSchema,
 	ResolutionState,
 	Role,
+	ServerMessageSchema,
 	TargetOutcomeSchema,
 	TokenSchema,
 	Vec2Schema,
 	WarningSchema
 } from '@tomeandtile/contracts';
-import { applyEvent, emptyState, foldMessage, MAX_LOG_ENTRIES } from './state';
+import { applyEvent, emptyState, foldMessage, MAX_LOG_ENTRIES, MAX_TOKEN_UPDATE_IDS } from './state';
 import {
 	abilityEventMessage,
 	chatKind,
@@ -143,8 +147,27 @@ describe('map target (where a map image goes)', () => {
 			campaignId: 'camp-1',
 			sceneId: 'scene-1',
 			levelId: 'level-a',
-			backgroundAssetId: 'asset-1'
+			backgroundAssetId: 'asset-1',
+			cellSize: 0,
+			gridOffset: { x: 0, y: 0 },
+			gridKind: GridKind.UNSPECIFIED
 		});
+	});
+
+	it('carries the grid kind, so a hex or gridless map can be told from a square one', () => {
+		for (const kind of [GridKind.SQUARE, GridKind.HEX_ROWS, GridKind.HEX_COLUMNS, GridKind.NONE]) {
+			const scene = sceneOf('scene-1', 'camp-1');
+			scene.grid = create(GridSchema, { kind, cellSize: 70 });
+			expect(withScene(scene).mapTarget?.gridKind).toBe(kind);
+		}
+	});
+
+	it('carries the grid cell size and offset, for placing a token on a cell', () => {
+		const scene = sceneOf('scene-1', 'camp-1');
+		scene.grid = create(GridSchema, { cellSize: 70, offset: create(Vec2Schema, { x: 10, y: 20 }) });
+		const s = withScene(scene);
+		expect(s.mapTarget?.cellSize).toBe(70);
+		expect(s.mapTarget?.gridOffset).toEqual({ x: 10, y: 20 });
 	});
 
 	it('has an empty background id when the level has none, and is null for a scene with no level', () => {
@@ -368,5 +391,55 @@ describe('resolutions', () => {
 		s = foldMessage(s, snapshotMessage(30n));
 		expect(s.resolutions).toEqual({});
 		expect(s.log).toEqual([]);
+	});
+});
+
+describe('warnings on a token update', () => {
+	const withWarning = (seq: bigint, intentId: string, warnings: string[]) =>
+		create(ServerMessageSchema, {
+			kind: {
+				case: 'event',
+				value: create(EventSchema, {
+					seq,
+					atMs: 1000n + seq,
+					clientIntentId: intentId,
+					warnings: warnings.map((code) => create(WarningSchema, { code })),
+					kind: tokenUpsertedKind('t1', 'Brannoch the Bold')
+				})
+			}
+		});
+
+	it('keeps the server warnings with the intent that caused them', () => {
+		const s = foldMessage(joined(), withWarning(6n, 'i-1', ['condition_immune']));
+		expect(s.tokenWarnings?.clientIntentId).toBe('i-1');
+		expect(s.tokenWarnings?.warnings.map((w) => w.code)).toEqual(['condition_immune']);
+	});
+
+	it('has none to begin with, and a plain update leaves the last ones alone', () => {
+		expect(joined().tokenWarnings).toBeNull();
+		let s = foldMessage(joined(), withWarning(6n, 'i-1', ['condition_immune']));
+		s = fold(s, 7n, tokenUpsertedKind('t1', 'Brannoch the Bold'));
+		expect(s.tokenWarnings?.clientIntentId).toBe('i-1');
+	});
+
+	it('lists the intents the server answered with a token update, and only those', () => {
+		expect(joined().tokenUpdateIds).toEqual([]);
+		let s = foldMessage(joined(), withWarning(6n, 'i-1', []));
+		s = foldMessage(s, withWarning(7n, 'i-2', ['condition_immune']));
+		expect(s.tokenUpdateIds).toEqual(['i-1', 'i-2']);
+		// An update nobody asked for (another user, a timer) has no id.
+		s = fold(s, 8n, tokenUpsertedKind('t1', 'Brannoch the Bold'));
+		expect(s.tokenUpdateIds).toEqual(['i-1', 'i-2']);
+	});
+
+	it('keeps only the newest ids, and a Snapshot starts the list again', () => {
+		let s = joined();
+		for (let i = 0; i < MAX_TOKEN_UPDATE_IDS + 5; i++) {
+			s = foldMessage(s, withWarning(6n + BigInt(i), `i-${i}`, []));
+		}
+		expect(s.tokenUpdateIds).toHaveLength(MAX_TOKEN_UPDATE_IDS);
+		expect(s.tokenUpdateIds.at(-1)).toBe(`i-${MAX_TOKEN_UPDATE_IDS + 4}`);
+		expect(s.tokenUpdateIds).not.toContain('i-0');
+		expect(foldMessage(s, snapshotMessage(900n)).tokenUpdateIds).toEqual([]);
 	});
 });

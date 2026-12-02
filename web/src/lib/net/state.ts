@@ -4,7 +4,7 @@
 // kept by id, because the initiative bar, the chat log and the character sheet read
 // them. Scenes are not kept here (apart from the map target for the map image
 // control); the map renderer takes scenes and token positions from the raw frames.
-import { Role } from '@tomeandtile/contracts';
+import { GridKind, Role } from '@tomeandtile/contracts';
 import type {
 	Creature,
 	Encounter,
@@ -53,6 +53,12 @@ export interface MapTarget {
 	levelId: string;
 	/** The asset id of that level's background now, or '' if it has none. */
 	backgroundAssetId: string;
+	/** Size of one grid cell in scene units, or 0 if the server did not say. */
+	cellSize: number;
+	/** Where the grid starts, in scene units. */
+	gridOffset: { x: number; y: number };
+	/** Square, hex or none. Unspecified is read as square. */
+	gridKind: GridKind;
 }
 
 /** The first level of a scene. Single-level maps, the only kind in M1, have exactly one. */
@@ -63,7 +69,10 @@ export function mapTargetOf(scene: Scene | undefined): MapTarget | null {
 		campaignId: scene.campaignId,
 		sceneId: scene.sceneId,
 		levelId: level.levelId,
-		backgroundAssetId: level.background?.assetId ?? ''
+		backgroundAssetId: level.background?.assetId ?? '',
+		cellSize: scene.grid?.cellSize ?? 0,
+		gridOffset: { x: scene.grid?.offset?.x ?? 0, y: scene.grid?.offset?.y ?? 0 },
+		gridKind: scene.grid?.kind ?? GridKind.UNSPECIFIED
 	};
 }
 
@@ -87,7 +96,22 @@ export interface PanelState {
 	creatures: Record<string, Creature>;
 	/** The latest state of each ability resolution, by resolution id. */
 	resolutions: Record<string, Resolution>;
+	/**
+	 * Warnings the server put on the last token update, with the intent that caused it (for
+	 * example `condition_immune` on a SetConditionsIntent). Null if there were none. They never
+	 * block anything.
+	 */
+	tokenWarnings: { clientIntentId: string; warnings: Warning[] } | null;
+	/**
+	 * Ids of the intents the server has answered with a TokenUpserted, newest last (the last 50).
+	 * An editor that sent an intent waits for its own id here before it says "Saved". An update
+	 * that nobody asked for (another user, a timer) has no id and is not listed.
+	 */
+	tokenUpdateIds: string[];
 }
+
+/** How many answered intent ids `tokenUpdateIds` keeps. */
+export const MAX_TOKEN_UPDATE_IDS = 50;
 
 export function emptyState(): PanelState {
 	return {
@@ -102,7 +126,9 @@ export function emptyState(): PanelState {
 		encounters: [],
 		tokens: {},
 		creatures: {},
-		resolutions: {}
+		resolutions: {},
+		tokenWarnings: null,
+		tokenUpdateIds: []
 	};
 }
 
@@ -120,7 +146,9 @@ export function applySnapshot(snapshot: Snapshot): PanelState {
 		encounters: [...snapshot.encounters],
 		tokens: Object.fromEntries(snapshot.tokens.map((t) => [t.tokenId, t])),
 		creatures: Object.fromEntries(snapshot.creatures.map((c) => [c.creatureId, c])),
-		resolutions: {}
+		resolutions: {},
+		tokenWarnings: null,
+		tokenUpdateIds: []
 	};
 }
 
@@ -206,7 +234,18 @@ export function applyEvent(state: PanelState, event: Event): PanelState {
 		case 'tokenUpserted': {
 			const token = kind.value.token;
 			if (!token) return base;
-			return { ...base, tokens: { ...state.tokens, [token.tokenId]: token } };
+			return {
+				...base,
+				tokens: { ...state.tokens, [token.tokenId]: token },
+				tokenWarnings:
+					event.warnings.length > 0
+						? { clientIntentId: event.clientIntentId, warnings: [...event.warnings] }
+						: state.tokenWarnings,
+				tokenUpdateIds:
+					event.clientIntentId !== ''
+						? [...state.tokenUpdateIds, event.clientIntentId].slice(-MAX_TOKEN_UPDATE_IDS)
+						: state.tokenUpdateIds
+			};
 		}
 		case 'tokenMoved': {
 			const { tokenId, path, levelId } = kind.value;

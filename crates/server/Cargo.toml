@@ -4,6 +4,9 @@ description = "Authoritative game server: sessions, permissions, event log, filt
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+# Two binaries since #167 (`tt-server` and `mint-invites`); `cargo run -p tt-server`
+# (tools/run-server.*, play.bat) must start the server.
+default-run = "tt-server"
 
 [lints]
 workspace = true
@@ -16,10 +19,15 @@ path = "src/lib.rs"
 name = "tt-server"
 path = "src/main.rs"
 
+[[bin]]
+name = "mint-invites"
+path = "src/bin/mint-invites.rs"
+
 [dependencies]
 tt-contracts = { path = "../../contracts/rust" }
 tt-rules = { path = "../rules" }
 tt-asset-pipeline = { path = "../../integrations/asset-pipeline" }
+tt-cauldron-import = { path = "../../integrations/cauldron-import" }
 prost = "0.14.6"
 serde_json = "1"
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "macros", "net", "sync", "time"] }

@@ -19,6 +19,7 @@ use tt_contracts::v1::{
     IntentRejected, Level, Member, Role, Scene, ServerMessage, SetLevelBackgroundIntent, Snapshot,
 };
 use tt_server::assets::AssetConfig;
+use tt_server::auth::AuthMode;
 use tt_server::{serve, Config};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -104,7 +105,11 @@ async fn start_bound(bind: &str, dev_auth: bool, assets: Option<AssetConfig>) ->
         listener,
         Config {
             seed: seed(),
-            dev_auth,
+            auth: if dev_auth {
+                AuthMode::Dev
+            } else {
+                AuthMode::Disabled
+            },
             media: None,
             assets,
             rolls: None,
@@ -634,6 +639,7 @@ impl Client {
             campaign_id: "camp".into(),
             session_token: token.into(),
             last_seq: 0,
+            server_instance: String::new(),
         }))
         .await;
         match c.recv().await.kind {

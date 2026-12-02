@@ -143,6 +143,15 @@ export function audioParticipants(participants: readonly ParticipantInfo[]): Par
 	return participants.filter((p) => !p.isLocal);
 }
 
+/**
+ * Whether to show the "enable sound" prompt: only while you are in the call. The media module
+ * keeps `audioPlaybackBlocked` set after a call ends, and a prompt for a call that is over would
+ * send someone to click a button that does nothing.
+ */
+export function showAudioPrompt(call: Pick<MediaClientState, 'status' | 'audioPlaybackBlocked'>): boolean {
+	return call.audioPlaybackBlocked && call.status === 'joined';
+}
+
 /** Shown while the browser blocks sound from the call (autoplay policy). */
 export const AUDIO_BLOCKED_TEXT = 'Your browser is blocking sound from the call.';
 export const AUDIO_BLOCKED_BUTTON = 'Tap to enable sound';

@@ -1,8 +1,26 @@
+import { create } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
-import { ActionCost, HealthState, Role, TargetShape, type Token } from '@tomeandtile/contracts';
+import {
+	ActionCost,
+	HealthState,
+	Role,
+	TargetShape,
+	TokenResourceSchema,
+	TokenSchema,
+	type Token
+} from '@tomeandtile/contracts';
 import { applySnapshot } from '../net/state';
 import { CHARACTER_FILES, loadCharacter, loadPregenTable } from './fixtures';
-import { abilityGroups, abilityView, actingTokenId, sheetChoices, signed, statBlockView } from './view';
+import {
+	abilityGroups,
+	abilityView,
+	actingTokenId,
+	liveState,
+	sheetChoices,
+	signed,
+	statBlockView,
+	type LiveState
+} from './view';
 
 // Every case starts from a parsed fixture (contracts/fixtures) and changes only the field it
 // is about, so the tests use the same shapes the server sends.
@@ -10,6 +28,10 @@ const brannoch = () => loadCharacter('brannoch-vale-fighter');
 const ilvaren = () => loadCharacter('ilvaren-quillfeather-wizard');
 const ability = (c: ReturnType<typeof brannoch>, id: string) =>
 	abilityView(c.abilities.find((a) => a.abilityId === id)!, c);
+const live = (pools: [string, string, number, number][], spent: string[] = []): LiveState => ({
+	resources: pools.map(([key, label, current, max]) => create(TokenResourceSchema, { key, label, current, max })),
+	rechargeSpentIds: spent
+});
 const stat = (c: ReturnType<typeof brannoch>, label: string) =>
 	statBlockView(c).stats.find((x) => x.label === label)?.value;
 
@@ -85,8 +107,17 @@ describe('statBlockView', () => {
 		expect(scores[1].value).toBe('Unknown');
 	});
 
-	it('lists resources as current of max', () => {
-		expect(statBlockView(brannoch()).resources).toContainEqual({ label: 'Second Wind', value: '2 of 2' });
+	it('lists the live pools as current of max when it has them', () => {
+		const block = statBlockView(brannoch(), undefined, live([['second_wind', 'Second Wind', 1, 2]]));
+		expect(block.resources).toContainEqual({ label: 'Second Wind', value: '1 of 2' });
+		expect(block.resourcesLive).toBe(true);
+	});
+
+	it('shows only the stat block maximums, never a live-looking count, without live pools', () => {
+		const block = statBlockView(brannoch());
+		expect(block.resources).toContainEqual({ label: 'Second Wind', value: 'up to 2' });
+		expect(block.resourcesLive).toBe(false);
+		expect(JSON.stringify(block.resources)).not.toMatch(/ of /);
 	});
 
 	it('keeps text from the server as plain text', () => {
@@ -146,11 +177,18 @@ describe('abilities', () => {
 		expect(v.targetText).toBe('2 attacks, one target each');
 	});
 
-	it('show the resource and what is left', () => {
+	it('show the resource and what is left on the token', () => {
 		const c = brannoch();
-		expect(ability(c, 'second-wind').resourceText).toBe('Uses 1 Second Wind (2 of 2 left)');
+		const l = live([['second_wind', 'Second Wind', 1, 2]]);
+		expect(abilityView(c.abilities.find((a) => a.abilityId === 'second-wind')!, c, l).resourceText).toBe(
+			'Uses 1 Second Wind (1 of 2 left)'
+		);
 		expect(ability(c, 'second-wind').rangeText).toBe('Self');
 		expect(ability(c, 'longsword').resourceText).toBe('');
+	});
+
+	it('call the stat block count a maximum, not what is left, without live pools', () => {
+		expect(ability(brannoch(), 'second-wind').resourceText).toBe('Uses 1 Second Wind (stat block maximum 2)');
 	});
 
 	it('say the amount left is unknown when the named resource is not on the sheet', () => {
@@ -288,5 +326,111 @@ describe('statBlockView hit points and health from the token', () => {
 		const b = statBlockView(brannoch());
 		expect(stat(b, 'Hit points')).not.toBe('Unknown');
 		expect(stat(b, 'Health')).toBe('Health unknown');
+	});
+});
+
+describe('live pools and recharge from the token', () => {
+	const gm = { userId: 'gm1', isGm: true };
+	const tokenWith = (over: Parameters<typeof create<typeof TokenSchema>>[1] = {}) =>
+		create(TokenSchema, {
+			tokenId: 'g1',
+			controllerUserIds: [],
+			resources: [create(TokenResourceSchema, { key: 'second_wind', label: 'Second Wind', current: 0, max: 2 })],
+			rechargeSpentAbilityIds: ['second-wind'],
+			...over
+		});
+
+	it('shows a count that differs from the template, because the token is what changes in play', () => {
+		const c = brannoch();
+		const l = liveState(tokenWith(), c, gm)!;
+		expect(statBlockView(c, undefined, l).resources).toContainEqual({ label: 'Second Wind', value: '0 of 2' });
+		expect(abilityView(c.abilities.find((a) => a.abilityId === 'second-wind')!, c, l).resourceText).toBe(
+			'Uses 1 Second Wind (0 of 2 left)'
+		);
+	});
+
+	it('shows two tokens of one creature with their own pools and recharge', () => {
+		const c = brannoch();
+		const first = liveState(tokenWith(), c, gm)!;
+		const second = liveState(
+			tokenWith({
+				tokenId: 'g2',
+				resources: [create(TokenResourceSchema, { key: 'second_wind', label: 'Second Wind', current: 2, max: 2 })],
+				rechargeSpentAbilityIds: []
+			}),
+			c,
+			gm
+		)!;
+		const sw = (l: LiveState) => abilityView(c.abilities.find((a) => a.abilityId === 'second-wind')!, c, l);
+		expect(sw(first).resourceText).toContain('0 of 2');
+		expect(sw(second).resourceText).toContain('2 of 2');
+		expect(sw(first).recharging).toBe(true);
+		expect(sw(second).recharging).toBe(false);
+	});
+
+	it('takes "recharging" from the token, not from the creature template', () => {
+		const c = brannoch();
+		c.abilities.find((a) => a.abilityId === 'second-wind')!.rechargeSpent = true;
+		expect(ability(c, 'second-wind').recharging).toBe(false);
+		const l = liveState(tokenWith({ rechargeSpentAbilityIds: [] }), c, gm)!;
+		expect(abilityView(c.abilities.find((a) => a.abilityId === 'second-wind')!, c, l).recharging).toBe(false);
+	});
+
+	it('shows only the spent abilities of this token as recharging', () => {
+		const c = brannoch();
+		const l = liveState(tokenWith({ rechargeSpentAbilityIds: ['longsword'] }), c, gm)!;
+		expect(abilityView(c.abilities.find((a) => a.abilityId === 'longsword')!, c, l).recharging).toBe(true);
+		expect(abilityView(c.abilities.find((a) => a.abilityId === 'second-wind')!, c, l).recharging).toBe(false);
+	});
+
+	it('is live for a controller of the token and for the GM', () => {
+		const c = brannoch();
+		expect(liveState(tokenWith({ controllerUserIds: ['u1'] }), c, { userId: 'u1', isGm: false })).toBeDefined();
+		expect(liveState(tokenWith(), c, gm)).toBeDefined();
+	});
+
+	it('is not live for a viewer who does not control the token', () => {
+		const c = brannoch();
+		expect(liveState(tokenWith({ controllerUserIds: ['u1'] }), c, { userId: 'u2', isGm: false })).toBeUndefined();
+		expect(liveState(tokenWith(), c, { userId: '', isGm: false })).toBeUndefined();
+	});
+
+	it('is not live without a token', () => {
+		expect(liveState(undefined, brannoch(), gm)).toBeUndefined();
+	});
+
+	it('shows no pools but still the recharge marks when the creature has pools and the token sent none', () => {
+		const c = brannoch();
+		const l = liveState(tokenWith({ resources: [] }), c, gm)!;
+		expect(l.resources).toBeUndefined();
+		expect(l.rechargeSpentIds).toEqual(['second-wind']);
+		const block = statBlockView(c, undefined, l);
+		expect(block.resourcesLive).toBe(false);
+		expect(block.resources).toContainEqual({ label: 'Second Wind', value: 'up to 2' });
+		const sw = abilityView(c.abilities.find((a) => a.abilityId === 'second-wind')!, c, l);
+		expect(sw.resourceText).toBe('Uses 1 Second Wind (stat block maximum 2)');
+		expect(sw.recharging).toBe(true);
+	});
+
+	it('is live with no pools at all when the creature has none (recharge still shows)', () => {
+		const c = brannoch();
+		c.resources = [];
+		const l = liveState(tokenWith({ resources: [] }), c, gm);
+		expect(l).toBeDefined();
+		expect(l!.rechargeSpentIds).toEqual(['second-wind']);
+		expect(l!.resources).toEqual([]);
+	});
+
+	it('says the amount is unknown when the token lacks a pool the ability names', () => {
+		const c = brannoch();
+		const l = liveState(tokenWith({ resources: [create(TokenResourceSchema, { key: 'other', label: 'Other', current: 1, max: 1 })] }), c, gm)!;
+		expect(abilityView(c.abilities.find((a) => a.abilityId === 'second-wind')!, c, l).resourceText).toBe(
+			'Uses 1 Second Wind (amount left unknown)'
+		);
+	});
+
+	it('hides recharging from a viewer who cannot see the token state', () => {
+		const c = brannoch();
+		expect(ability(c, 'second-wind').recharging).toBe(false);
 	});
 });

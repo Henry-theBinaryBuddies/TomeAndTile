@@ -100,6 +100,46 @@ export function sheetChoices(state: {
 	return choices;
 }
 
+// ---- live pools and recharge ----
+
+/**
+ * The numbers that change in play, taken from the token (scene.proto): each token keeps its own
+ * pools and recharge marks, so two goblins of one creature can differ. The creature only holds
+ * the template, which is never changed in play, so it is never shown as a live count.
+ */
+export interface LiveState {
+	/** The token's pools, or undefined when the creature has pools but the token has none filled yet. */
+	resources: readonly { key: string; label: string; current: number; max: number }[] | undefined;
+	/** Ids of this token's recharge abilities that are spent and waiting to recharge. */
+	rechargeSpentIds: readonly string[];
+}
+
+/**
+ * The token's live state for this viewer, or undefined when this viewer may not see it. The server
+ * sends the pools and recharge marks to the GM and the token's controllers only (ADR 0016), and an
+ * empty list cannot say "hidden from you" apart from "none", so the sheet checks who is looking.
+ * That rule is copied from the server: if it changes there, change it here.
+ *
+ * The pools and the recharge marks are separate. A token that has none of its pools filled yet
+ * (the creature has pools, the token sent none) is not known to be at its maximum, so `resources`
+ * is undefined and the sheet shows the stat block's maximums for them. The recharge marks are
+ * still the token's, and still shown.
+ */
+export function liveState(
+	token: Pick<Token, 'resources' | 'rechargeSpentAbilityIds' | 'controllerUserIds'> | undefined,
+	creature: Pick<Creature, 'resources'>,
+	viewer: { userId: string; isGm: boolean }
+): LiveState | undefined {
+	if (!token) return undefined;
+	const sees = viewer.isGm || (viewer.userId !== '' && token.controllerUserIds.includes(viewer.userId));
+	if (!sees) return undefined;
+	const poolsFilled = creature.resources.length === 0 || token.resources.length > 0;
+	return {
+		resources: poolsFilled ? token.resources : undefined,
+		rechargeSpentIds: token.rechargeSpentAbilityIds
+	};
+}
+
 // ---- the stat block ----
 
 export interface Labelled {
@@ -114,7 +154,9 @@ export interface StatBlockView {
 	/** Null when the server did not send ability scores. */
 	scores: Labelled[] | null;
 	lists: Labelled[];
+	/** The live pools ("1 of 2") when `resourcesLive`, else the stat block's maximums ("up to 2"). */
 	resources: Labelled[];
+	resourcesLive: boolean;
 }
 
 function score(n: number): string {
@@ -131,9 +173,10 @@ function words(list: readonly DamageType[]): string {
  * token, not on the creature, so when there is a token it decides both the numbers and the
  * health state, even if the creature says something different (scene.proto: several tokens can
  * share one creature). Without a token the creature's own numbers are shown and the health
- * state is unknown.
+ * state is unknown. Pools are the same: `live` (the token's own, see `liveState`) decides them;
+ * without it only the stat block's maximums are shown, never a count that looks live.
  */
-export function statBlockView(c: Creature, token?: HealthInfo): StatBlockView {
+export function statBlockView(c: Creature, token?: HealthInfo, live?: LiveState): StatBlockView {
 	const health = healthView(token);
 	const creatureHp =
 		c.hpMax > 0
@@ -156,8 +199,7 @@ export function statBlockView(c: Creature, token?: HealthInfo): StatBlockView {
 		{ label: 'Skills', value: c.skills.map((s) => `${title(s.skill.replaceAll('_', ' '))} ${signed(s.bonus)}`).join(', ') },
 		{ label: 'Resistances', value: words(c.resistances) },
 		{ label: 'Immunities', value: words(c.immunities) },
-		{ label: 'Vulnerabilities', value: words(c.vulnerabilities) },
-		{ label: 'Conditions', value: c.conditions.join(', ') }
+		{ label: 'Vulnerabilities', value: words(c.vulnerabilities) }
 	].filter((l) => l.value !== '');
 	return {
 		name: c.name.trim() || UNKNOWN,
@@ -174,10 +216,13 @@ export function statBlockView(c: Creature, token?: HealthInfo): StatBlockView {
 				]
 			: null,
 		lists,
-		resources: c.resources.map((r) => ({
-			label: r.label.trim() || UNKNOWN,
-			value: `${r.current} of ${r.max}`
-		}))
+		resources: live?.resources
+			? live.resources.map((r) => ({
+					label: r.label.trim() || UNKNOWN,
+					value: `${r.current} of ${r.max}`
+				}))
+			: c.resources.map((r) => ({ label: r.label.trim() || UNKNOWN, value: `up to ${r.max}` })),
+		resourcesLive: live?.resources !== undefined
 	};
 }
 
@@ -205,7 +250,7 @@ export interface AbilityView {
 	attackSteps: number;
 	/** The most targets the ability normally has; 0 if the server did not say. */
 	maxTargets: number;
-	/** True while a recharge ability is spent. */
+	/** True while this token's recharge ability is spent. False when the viewer cannot see it. */
 	recharging: boolean;
 }
 
@@ -279,16 +324,25 @@ function targetText(shape: TargetShape, attackSteps: number, maxTargets: number)
 	return '';
 }
 
-function resourceText(a: Ability, creature: Creature): string {
+function resourceText(a: Ability, creature: Creature, live: LiveState | undefined): string {
 	if (a.resourceKey === '') return '';
-	const resource = creature.resources.find((r) => r.key === a.resourceKey);
 	const uses = a.resourceAmount > 0 ? `Uses ${a.resourceAmount}` : 'Uses';
-	if (!resource) return `${uses} (amount left unknown)`;
-	const label = resource.label.trim() || 'a resource';
-	return `${uses} ${label} (${resource.current} of ${resource.max} left)`;
+	const template = creature.resources.find((r) => r.key === a.resourceKey);
+	if (live?.resources) {
+		const resource = live.resources.find((r) => r.key === a.resourceKey);
+		if (!resource) {
+			const name = template?.label.trim();
+			return `${uses}${name ? ` ${name}` : ''} (amount left unknown)`;
+		}
+		const label = resource.label.trim() || template?.label.trim() || 'a resource';
+		return `${uses} ${label} (${resource.current} of ${resource.max} left)`;
+	}
+	if (!template) return `${uses} (amount left unknown)`;
+	const label = template.label.trim() || 'a resource';
+	return `${uses} ${label} (stat block maximum ${template.max})`;
 }
 
-export function abilityView(a: Ability, creature: Creature): AbilityView {
+export function abilityView(a: Ability, creature: Creature, live?: LiveState): AbilityView {
 	const shape = a.targeting?.shape ?? TargetShape.UNSPECIFIED;
 	const attackSteps = a.steps.filter((s) => s.step.case === 'attack').length;
 	let kind: AbilityKind = 'usable';
@@ -313,12 +367,12 @@ export function abilityView(a: Ability, creature: Creature): AbilityView {
 		note,
 		rangeText: rangeText(a),
 		targetText: targetText(shape, attackSteps, a.targeting?.maxTargets ?? 0),
-		resourceText: resourceText(a, creature),
+		resourceText: resourceText(a, creature, live),
 		stepLines: a.steps.map(stepLine),
 		shape,
 		attackSteps,
 		maxTargets: a.targeting?.maxTargets ?? 0,
-		recharging: a.rechargeSpent
+		recharging: live?.rechargeSpentIds.includes(a.abilityId) ?? false
 	};
 }
 
@@ -339,10 +393,10 @@ const GROUPS: [ActionCost, string][] = [
 ];
 
 /** Abilities grouped by action cost, in the server's order within each group. Empty groups are left out. */
-export function abilityGroups(creature: Creature): AbilityGroup[] {
+export function abilityGroups(creature: Creature, live?: LiveState): AbilityGroup[] {
 	return GROUPS.map(([cost, label]) => ({
 		cost,
 		label,
-		abilities: creature.abilities.filter((a) => a.cost === cost).map((a) => abilityView(a, creature))
+		abilities: creature.abilities.filter((a) => a.cost === cost).map((a) => abilityView(a, creature, live))
 	})).filter((g) => g.abilities.length > 0);
 }
