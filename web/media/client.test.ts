@@ -1050,6 +1050,66 @@ describe('second review round (PR #187)', () => {
 	});
 });
 
+describe('cross-tab storage safety (follow-up on PR #187)', () => {
+	it('never persists the camera choice -- a reload always joins with the camera off', async () => {
+		const storage = new FakeStorage();
+		const read = () => JSON.parse(storage.getItem('tomeandtile:media') ?? 'null');
+
+		const { client } = setup({ storage });
+		await client.join();
+		await client.enableCamera();
+
+		expect(read().desiredCamera).toBeUndefined(); // nothing camera-related ever written
+
+		// A fresh "reload": a second client built against the same storage, exactly as a real
+		// reload would construct one. It must come back with the camera off even though the
+		// first client's camera is (as far as it's concerned) still on.
+		const { client: reloaded, rooms: reloadedRooms } = setup({ storage });
+		await reloaded.join();
+
+		expect(reloadedRooms[0].cameraEnabled).toBe(false);
+	});
+
+	it('an idle second client sharing storage does not undo the first client\'s mute', async () => {
+		const storage = new FakeStorage();
+		const read = () => JSON.parse(storage.getItem('tomeandtile:media') ?? 'null');
+
+		const clientA = setup({ storage });
+		const clientB = setup({ storage });
+
+		await clientA.client.join();
+		clientA.client.mute();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(read().desiredMic).toBe(false);
+
+		// clientB never joined, muted, or left -- it only picks a device, an unrelated field.
+		// Writing its own (still-default) view of the whole record here would silently undo
+		// clientA's mute; it must touch only selectedDeviceId.
+		await clientB.client.selectDevice('audioinput', 'mic-2');
+
+		expect(read().desiredMic).toBe(false); // still muted
+		expect(read().selectedDeviceId.audioinput).toBe('mic-2');
+	});
+
+	it('a selection made in one client is not erased by an unrelated mute in another', async () => {
+		const storage = new FakeStorage();
+		const read = () => JSON.parse(storage.getItem('tomeandtile:media') ?? 'null');
+
+		const clientA = setup({ storage });
+		const clientB = setup({ storage });
+
+		await clientA.client.selectDevice('audioinput', 'mic-2');
+		expect(read().selectedDeviceId.audioinput).toBe('mic-2');
+
+		await clientB.client.join();
+		clientB.client.mute();
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(read().selectedDeviceId.audioinput).toBe('mic-2'); // untouched by B's mute
+		expect(read().desiredMic).toBe(false);
+	});
+});
+
 describe('the token never leaks', () => {
 	it('never appears in state, console output, or an attach/detach call', async () => {
 		const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
