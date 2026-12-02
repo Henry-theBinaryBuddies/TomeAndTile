@@ -1847,7 +1847,10 @@ mod tests {
         let targeting = import.creature.abilities[0].targeting.as_ref().unwrap();
         assert_eq!(targeting.range_feet, 0.0);
         assert_eq!(targeting.long_range_feet, 0.0);
-        assert!(import.report.iter().any(|r| r.field == "Far Shot.attack.range"));
+        assert!(import
+            .report
+            .iter()
+            .any(|r| r.field == "Far Shot.attack.range"));
         assert!(import
             .report
             .iter()
@@ -1938,7 +1941,11 @@ mod tests {
         let import = import_monster(&bytes).unwrap();
         assert_eq!(import.creature.resources.len(), 50);
         assert!(
-            import.creature.abilities.iter().all(|a| a.name != "spell50"),
+            import
+                .creature
+                .abilities
+                .iter()
+                .all(|a| a.name != "spell50"),
             "the ability tied to the dropped resource must not survive either"
         );
         assert!(import
@@ -2003,7 +2010,10 @@ mod tests {
             Some(effect_step::Step::Attack(s)) => s,
             other => panic!("expected an attack step, got {other:?}"),
         };
-        assert_eq!(step.damage[0].dice, "1d6", "a non-integer bonus is treated as 0");
+        assert_eq!(
+            step.damage[0].dice, "1d6",
+            "a non-integer bonus is treated as 0"
+        );
         assert!(import
             .report
             .iter()
