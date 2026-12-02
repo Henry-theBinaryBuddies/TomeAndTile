@@ -15,6 +15,7 @@ export type {
 	MediaFailure,
 	MediaFailureKind,
 	MediaStatus,
+	MediaStorage,
 	ParticipantInfo,
 	SelectedDeviceIds,
 	TrackAvailability,
