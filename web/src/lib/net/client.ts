@@ -31,6 +31,9 @@ export interface SocketLike {
 
 const SOCKET_OPEN = 1;
 
+/** The server's close code for a Hello that did not authenticate (ADR 0017). */
+export const CLOSE_UNAUTHORIZED = 4401;
+
 export interface GameClientOptions {
 	/** WebSocket URL of the game server, e.g. `ws://localhost:8787/ws`. */
 	url: string;
@@ -38,6 +41,8 @@ export interface GameClientOptions {
 	token?: string;
 	/** Campaign id sent in `Hello`. Empty lets the server use its only campaign. */
 	campaignId?: string;
+	/** Called once when the server refuses the sign-in (close code 4401), so the caller can forget the secret. */
+	onSignInRefused?: () => void;
 	/** Creates the socket. Defaults to `new WebSocket(url)`. */
 	createSocket?: (url: string) => SocketLike;
 	/** Makes the id for each intent. Defaults to a random UUID. */
@@ -88,6 +93,13 @@ function defaultIntentId(): string {
 export interface GameClient {
 	/** Whether the socket is connecting, open or closed. */
 	readonly connection: Readable<ConnectionState>;
+	/**
+	 * True once the server has refused the sign-in (bad, revoked or missing invite). The client
+	 * then stops reconnecting for good; only a reload with a fresh link can change that.
+	 */
+	readonly signInRefused: Readable<boolean>;
+	/** Whether this client was given a token to send. False means there was no invite link. */
+	readonly hadToken: boolean;
 	/** What the panels show. Replaced by each Snapshot, changed only by server messages. */
 	readonly state: Readable<PanelState>;
 	/** The latest refusal of an intent, or null. */
@@ -138,6 +150,7 @@ export function createGameClient(options: GameClientOptions): GameClient {
 	const state = writable<PanelState>(emptyState());
 	const lastRejection = writable<IntentRejected | null>(null);
 	const problem = writable<string | null>(null);
+	const signInRefused = writable<boolean>(false);
 	const frameHandlers = new Set<(frame: Uint8Array) => void>();
 
 	let socket: SocketLike | null = null;
@@ -174,11 +187,18 @@ export function createGameClient(options: GameClientOptions): GameClient {
 		ws.onerror = () => {
 			// A close event always follows; reconnecting is handled there.
 		};
-		ws.onclose = () => {
+		ws.onclose = (event) => {
 			if (socket !== ws) return;
 			socket = null;
 			connection.set('closed');
 			settleMedia((p) => p.reject(new MediaRequestError('The connection closed.')));
+			if ((event as { code?: number } | null)?.code === CLOSE_UNAUTHORIZED) {
+				// Retrying with the same credential cannot work. Stop, and forget it.
+				running = false;
+				signInRefused.set(true);
+				options.onSignInRefused?.();
+				return;
+			}
 			if (running) scheduleReconnect();
 		};
 	}
@@ -242,9 +262,11 @@ export function createGameClient(options: GameClientOptions): GameClient {
 		state: readonly(state),
 		lastRejection: readonly(lastRejection),
 		problem: readonly(problem),
+		signInRefused: readonly(signInRefused),
+		hadToken: Boolean(options.token),
 
 		connect() {
-			if (running) return;
+			if (running || get(signInRefused)) return;
 			running = true;
 			attempt = 0;
 			open();

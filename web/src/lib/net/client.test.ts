@@ -168,6 +168,41 @@ describe('rejections', () => {
 	});
 });
 
+describe('refused sign-in', () => {
+	it('stops reconnecting on close code 4401, clears the secret and says so', () => {
+		const onSignInRefused = vi.fn();
+		const client = make({ onSignInRefused });
+		client.connect();
+		FakeSocket.last().open();
+		expect(get(client.signInRefused)).toBe(false);
+		FakeSocket.last().drop(4401);
+		expect(get(client.signInRefused)).toBe(true);
+		expect(get(client.connection)).toBe('closed');
+		expect(onSignInRefused).toHaveBeenCalledTimes(1);
+		vi.advanceTimersByTime(60_000);
+		expect(FakeSocket.instances).toHaveLength(1);
+		client.connect(); // a later connect() does not retry either
+		expect(FakeSocket.instances).toHaveLength(1);
+	});
+
+	it('a normal close still reconnects and is not a refusal', () => {
+		const onSignInRefused = vi.fn();
+		const client = make({ onSignInRefused });
+		client.connect();
+		FakeSocket.last().open();
+		FakeSocket.last().drop(1006);
+		vi.advanceTimersByTime(500);
+		expect(FakeSocket.instances).toHaveLength(2);
+		expect(get(client.signInRefused)).toBe(false);
+		expect(onSignInRefused).not.toHaveBeenCalled();
+	});
+
+	it('says whether it was given a token', () => {
+		expect(make({ token: 'x' }).hadToken).toBe(true);
+		expect(make({ token: '' }).hadToken).toBe(false);
+	});
+});
+
 describe('reconnecting', () => {
 	it('backs off, reconnects and replaces state with the new Snapshot', () => {
 		const client = join();

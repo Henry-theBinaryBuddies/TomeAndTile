@@ -6,7 +6,7 @@
 	// Says so when the connection is lost or comes back. The text comes from `connectionNotice`;
 	// this only keeps the two facts it needs: has the page joined before, and did a lost
 	// connection just come back (shown for a few seconds, then it goes away on its own).
-	const { connection, state: gameState } = getGameClient();
+	const { connection, state: gameState, signInRefused, hadToken } = getGameClient();
 
 	let everJoined = $state(false);
 	let wasCut = $state(false);
@@ -28,7 +28,14 @@
 	onDestroy(() => clearTimeout(timer));
 
 	const notice = $derived(
-		connectionNotice({ connection: $connection, joined: $gameState.joined, everJoined, welcomeBack })
+		connectionNotice({
+			connection: $connection,
+			joined: $gameState.joined,
+			everJoined,
+			welcomeBack,
+			refused: $signInRefused,
+			hadToken
+		})
 	);
 </script>
 
