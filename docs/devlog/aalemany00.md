@@ -2,6 +2,33 @@
 
 Newest entry first. Format in [README.md](README.md).
 
+## 2026-12-02 — #107: reconnect handling and page-reload resume
+
+**Did:** The stretch issue for the video module, now that #105/#106 are through review. Had
+Claude make a rejoin keep retrying through a failed token request or SFU connect (previously it
+gave up at `token_refused` and left the call dead until a game-socket blip passed and the user
+noticed and rejoined by hand), add a `reconnecting`/`reconnectAttempt` pair to state so a panel
+can show that distinctly from plain `idle`, and fix mic/camera to restore to whatever they were
+right before a drop (previously only the microphone reopened automatically on a rejoin; the
+camera never did, which was a real gap once I looked at it next to the issue's acceptance list).
+Also added a page-reload story: an optional `storage` option (defaults to `localStorage`) keeps
+the chosen device ids and a one-shot "was in a call" flag across a reload, with nothing auto-
+joining or opening a device on its own -- the existing `join()` doubles as the "Rejoin call"
+action, so no new method was needed. Filed issue #186 for Danny listing the three new state
+fields, per the module's own rule that an interface change needs a heads-up first, then opened
+PR #187.
+**Directed Claude to:** Read issue #107 in full and build exactly its acceptance list, without
+touching anything outside `web/media/`.
+**Learned:** This sandbox actually has Node/npm available (unlike the Rust side, which still has
+no toolchain) -- ran `npm run check`, `npm test`, and `npm run build` for real instead of pushing
+blind. All 677 tests across `web/` passed on the first real run after one small test-code mistake
+(an un-mocked `requestToken` override that couldn't be asserted on) caught by the SAME run, not
+by CI days later. The only failure in `check`/`build` is a pre-existing WASM-renderer gap
+(`tt_renderer.js` isn't built in this sandbox) that CI's own job builds before running the same
+checks, so it's not a real signal here.
+**Blocked on / next:** Waiting on review. #159 (demo campaign) is still waiting on Henry for a
+map source; #160 (real-device call check) still needs a live deployment.
+
 ## 2026-11-27 — PR #130/#131 CI, then Henry's review
 
 **Did:** No Rust toolchain exists in this environment, so #105 and #106 went up without a local
