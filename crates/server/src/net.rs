@@ -241,6 +241,9 @@ async fn start_assets(
         }
         campaign.register_asset(asset);
     }
+    for id in campaign.resolve_seed_assets() {
+        eprintln!("tt-server: the seed names asset {id} but it is not in the asset dir");
+    }
     AssetState {
         store: Arc::new(store),
         public_url: cfg.public_url,
