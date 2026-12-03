@@ -2,7 +2,7 @@
 // Write the Cloudflare Pages `_headers` file into the built web app (web/build).
 // Run after `npm run build` in web/. Node built-ins only.
 //
-//   TT_API_ORIGIN=https://api.tt.example.com node tools/make-headers.mjs [build-dir]
+//   TT_API_ORIGIN=https://tt-api.example.com node tools/make-headers.mjs [build-dir]
 //
 // Why a script and not a static file: the policy names the API origin, which differs
 // per deployment, and SvelteKit's built index.html has one inline bootstrap script
@@ -26,7 +26,7 @@ function fail(message) {
 }
 
 const apiRaw = (process.env.TT_API_ORIGIN ?? '').trim();
-if (!apiRaw) fail('set TT_API_ORIGIN to the API origin, e.g. https://api.tt.example.com');
+if (!apiRaw) fail('set TT_API_ORIGIN to the API origin, e.g. https://tt-api.example.com');
 let api;
 try {
 	api = new URL(apiRaw);
