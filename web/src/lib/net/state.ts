@@ -81,6 +81,11 @@ export interface PanelState {
 	joined: boolean;
 	/** Sequence number of the last Snapshot or Event applied. */
 	seq: bigint;
+	/**
+	 * The `server_instance` the last Snapshot named: which run of the server `seq` belongs to. It
+	 * goes back to the server in Hello, so a reconnect can resume instead of starting over.
+	 */
+	serverInstance: string;
 	userId: string;
 	role: Role;
 	members: Member[];
@@ -117,6 +122,7 @@ export function emptyState(): PanelState {
 	return {
 		joined: false,
 		seq: 0n,
+		serverInstance: '',
 		userId: '',
 		role: Role.UNSPECIFIED,
 		members: [],
@@ -132,11 +138,21 @@ export function emptyState(): PanelState {
 	};
 }
 
-/** A Snapshot replaces everything: there is no replay, so earlier chat is gone. */
+/** The event kinds that make the chat log. A Snapshot's history holds only these. */
+const HISTORY_KINDS = new Set(['chatPosted', 'diceRolled', 'resolutionUpdated', 'eventUndone']);
+
+/**
+ * A Snapshot replaces everything. Its `history` is the newest chat, dice, result and undo events
+ * this viewer may see, oldest first, and they become the chat log. Their sequence numbers may be at
+ * or below the Snapshot's, so they are folded in on their own and `seq` is then set to the
+ * Snapshot's. Anything in `history` that is not a chat-log event is ignored: it could be older than
+ * the Snapshot's own tokens and encounters.
+ */
 export function applySnapshot(snapshot: Snapshot): PanelState {
-	return {
+	const start: PanelState = {
 		joined: true,
-		seq: snapshot.seq,
+		seq: 0n,
+		serverInstance: snapshot.serverInstance,
 		userId: snapshot.userId,
 		role: snapshot.role,
 		members: [...snapshot.members],
@@ -150,6 +166,24 @@ export function applySnapshot(snapshot: Snapshot): PanelState {
 		tokenWarnings: null,
 		tokenUpdateIds: []
 	};
+	let state = start;
+	for (const event of snapshot.history) {
+		if (!HISTORY_KINDS.has(event.kind.case ?? '')) continue;
+		state = applyEvent(state, event);
+	}
+	return { ...state, seq: snapshot.seq };
+}
+
+/**
+ * What to send in Hello. A client that has a Snapshot sends the last event it applied and the
+ * server instance, so the server can send only what was missed. A client with none, or from a
+ * server that named no instance, asks for a fresh join.
+ */
+export function resumePoint(state: PanelState): { lastSeq: bigint; serverInstance: string } {
+	if (!state.joined || state.serverInstance === '' || state.seq <= 0n) {
+		return { lastSeq: 0n, serverInstance: '' };
+	}
+	return { lastSeq: state.seq, serverInstance: state.serverInstance };
 }
 
 /** Append to the log, dropping the oldest entries (and their resolutions) past the limit. */
