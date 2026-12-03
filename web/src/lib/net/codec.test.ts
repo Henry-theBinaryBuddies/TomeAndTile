@@ -20,6 +20,16 @@ describe('encoding', () => {
 		expect(msg.kind.value.lastSeq).toBe(7n);
 	});
 
+	it('encodes Hello with the server instance to resume from', () => {
+		const msg = fromBinary(ClientMessageSchema, encodeHello('camp', 'tok', 7n, 'run-a'));
+		if (msg.kind.case !== 'hello') throw new Error('not hello');
+		expect(msg.kind.value.serverInstance).toBe('run-a');
+		const fresh = fromBinary(ClientMessageSchema, encodeHello('camp', 'tok'));
+		if (fresh.kind.case !== 'hello') throw new Error('not hello');
+		expect(fresh.kind.value.lastSeq).toBe(0n);
+		expect(fresh.kind.value.serverInstance).toBe('');
+	});
+
 	it('encodes a chat intent with its id', () => {
 		const kind = {
 			case: 'chat' as const,

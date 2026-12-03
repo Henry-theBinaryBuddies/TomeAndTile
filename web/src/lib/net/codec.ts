@@ -15,8 +15,18 @@ import {
 /** What an intent asks for: one case of `Intent.kind`, with its message. */
 export type IntentKind = Exclude<Intent['kind'], { case: undefined }>;
 
-export function encodeHello(campaignId: string, sessionToken: string, lastSeq = 0n): Uint8Array {
-	const hello = create(HelloSchema, { campaignId, sessionToken, lastSeq });
+/**
+ * The first frame. A fresh join sends `lastSeq` 0 and no `serverInstance`. A client that already
+ * holds a Snapshot sends the last event it applied and the instance that Snapshot named, which asks
+ * the server to resume instead of sending a new Snapshot (#126, #184).
+ */
+export function encodeHello(
+	campaignId: string,
+	sessionToken: string,
+	lastSeq = 0n,
+	serverInstance = ''
+): Uint8Array {
+	const hello = create(HelloSchema, { campaignId, sessionToken, lastSeq, serverInstance });
 	return toBinary(
 		ClientMessageSchema,
 		create(ClientMessageSchema, { kind: { case: 'hello', value: hello } })

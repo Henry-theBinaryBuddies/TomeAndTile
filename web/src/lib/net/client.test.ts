@@ -7,6 +7,7 @@ import {
 	chatKind,
 	eventFrame,
 	FakeSocket,
+	historyEvent,
 	mediaTokenFrame,
 	rejectedFrame,
 	snapshotFrame
@@ -270,6 +271,118 @@ describe('reconnecting', () => {
 		FakeSocket.last().open();
 		old.receive(snapshotFrame(99n));
 		expect(get(client.state).seq).toBe(5n);
+	});
+});
+
+describe('chat across a reconnect (#184)', () => {
+	const hello = (socket: FakeSocket) => {
+		const msg = socket.sentMessages()[0];
+		if (msg.kind.case !== 'hello') throw new Error('first frame was not Hello');
+		return msg.kind.value;
+	};
+	const reconnect = () => {
+		FakeSocket.last().drop();
+		vi.advanceTimersByTime(500);
+		FakeSocket.last().open();
+	};
+
+	it('asks for a fresh join the first time', () => {
+		const client = make();
+		client.connect();
+		FakeSocket.last().open();
+		expect(hello(FakeSocket.last()).lastSeq).toBe(0n);
+		expect(hello(FakeSocket.last()).serverInstance).toBe('');
+	});
+
+	it('asks to resume with the last event it applied and the server instance', () => {
+		const client = make();
+		client.connect();
+		FakeSocket.last().open();
+		FakeSocket.last().receive(snapshotFrame(5n, { serverInstance: 'run-a' }));
+		FakeSocket.last().receive(eventFrame(6n, chatKind('u', 'one')));
+		FakeSocket.last().receive(eventFrame(7n, chatKind('u', 'two')));
+		reconnect();
+		expect(hello(FakeSocket.last()).lastSeq).toBe(7n);
+		expect(hello(FakeSocket.last()).serverInstance).toBe('run-a');
+		expect(get(client.state).log).toHaveLength(2);
+	});
+
+	it('keeps the chat on a resume, where the server sends events and no Snapshot', () => {
+		const client = make();
+		client.connect();
+		FakeSocket.last().open();
+		FakeSocket.last().receive(snapshotFrame(5n, { serverInstance: 'run-a' }));
+		FakeSocket.last().receive(eventFrame(6n, chatKind('u', 'before the drop')));
+		reconnect();
+		FakeSocket.last().receive(eventFrame(7n, chatKind('u', 'missed one')));
+		FakeSocket.last().receive(eventFrame(8n, chatKind('u', 'missed two')));
+		const s = get(client.state);
+		expect(s.log.map((e) => e.seq)).toEqual([6n, 7n, 8n]);
+		expect(s.seq).toBe(8n);
+		expect(s.joined).toBe(true);
+	});
+
+	it('does not show an event twice if the server repeats one', () => {
+		const client = make();
+		client.connect();
+		FakeSocket.last().open();
+		FakeSocket.last().receive(snapshotFrame(5n, { serverInstance: 'run-a' }));
+		FakeSocket.last().receive(eventFrame(6n, chatKind('u', 'once')));
+		reconnect();
+		FakeSocket.last().receive(eventFrame(6n, chatKind('u', 'once')));
+		FakeSocket.last().receive(eventFrame(7n, chatKind('u', 'new')));
+		expect(get(client.state).log.map((e) => e.seq)).toEqual([6n, 7n]);
+	});
+
+	it('uses the Snapshot history as the chat when the server cannot resume', () => {
+		const client = make();
+		client.connect();
+		FakeSocket.last().open();
+		FakeSocket.last().receive(snapshotFrame(5n, { serverInstance: 'run-a' }));
+		FakeSocket.last().receive(eventFrame(6n, chatKind('u', 'old')));
+		reconnect();
+		FakeSocket.last().receive(
+			snapshotFrame(30n, {
+				serverInstance: 'run-a',
+				history: [historyEvent(6n, chatKind('u', 'old')), historyEvent(20n, chatKind('u', 'while away'))]
+			})
+		);
+		const s = get(client.state);
+		expect(s.log.map((e) => e.seq)).toEqual([6n, 20n]);
+		expect(s.seq).toBe(30n);
+	});
+
+	it('forgets the old chat after a server restart, which sends a new instance and no history', () => {
+		const client = make();
+		client.connect();
+		FakeSocket.last().open();
+		FakeSocket.last().receive(snapshotFrame(5n, { serverInstance: 'run-a' }));
+		FakeSocket.last().receive(eventFrame(6n, chatKind('u', 'old run')));
+		reconnect();
+		FakeSocket.last().receive(snapshotFrame(1n, { serverInstance: 'run-b' }));
+		const s = get(client.state);
+		expect(s.log).toEqual([]);
+		expect(s.serverInstance).toBe('run-b');
+		// The next reconnect resumes from the new run.
+		reconnect();
+		expect(hello(FakeSocket.last()).serverInstance).toBe('run-b');
+		expect(hello(FakeSocket.last()).lastSeq).toBe(1n);
+	});
+
+	it('starts the retry delay over once events arrive on a resume', () => {
+		const client = make();
+		client.connect();
+		FakeSocket.last().open();
+		FakeSocket.last().receive(snapshotFrame(5n, { serverInstance: 'run-a' }));
+		FakeSocket.last().drop();
+		vi.advanceTimersByTime(500);
+		FakeSocket.last().drop(); // never opened: second failure, next wait is 1000 ms
+		vi.advanceTimersByTime(1000);
+		FakeSocket.last().open();
+		FakeSocket.last().receive(eventFrame(6n, chatKind('u', 'back')));
+		FakeSocket.last().drop();
+		vi.advanceTimersByTime(500);
+		expect(FakeSocket.instances).toHaveLength(4);
 	});
 });
 

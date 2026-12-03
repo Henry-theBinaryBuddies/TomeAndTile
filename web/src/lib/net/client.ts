@@ -13,7 +13,7 @@ import {
 	encodeMediaTokenRequest,
 	type IntentKind
 } from './codec';
-import { emptyState, foldMessage, type PanelState } from './state';
+import { emptyState, foldMessage, resumePoint, type PanelState } from './state';
 
 export type ConnectionState = 'connecting' | 'open' | 'closed';
 
@@ -179,7 +179,11 @@ export function createGameClient(options: GameClientOptions): GameClient {
 		ws.onopen = () => {
 			if (socket !== ws) return;
 			connection.set('open');
-			ws.send(encodeHello(options.campaignId ?? '', options.token ?? '', 0n));
+			// A first join asks for a Snapshot. After a drop, the last applied event and the server
+			// instance ask for a resume: the server sends only what was missed, and the chat log and
+			// the rest of the state stay as they are (#126, #184).
+			const { lastSeq, serverInstance } = resumePoint(get(state));
+			ws.send(encodeHello(options.campaignId ?? '', options.token ?? '', lastSeq, serverInstance));
 		};
 		ws.onmessage = (event) => {
 			if (socket === ws) handleFrame(event.data);
@@ -237,6 +241,8 @@ export function createGameClient(options: GameClientOptions): GameClient {
 				state.update((s) => foldMessage(s, message));
 				break;
 			case 'event':
+				// A resume has no Snapshot: its first events show the server took the connection.
+				attempt = 0;
 				state.update((s) => foldMessage(s, message));
 				break;
 			case 'intentRejected': {
