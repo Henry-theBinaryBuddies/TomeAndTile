@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { MediaFailureKind, MediaStatus, ParticipantInfo } from '../../../media/index';
 import {
 	audioParticipants,
+	callView,
 	cameraButtonLabel,
 	controlsView,
 	deviceLabel,
@@ -9,7 +10,11 @@ import {
 	joinDisabled,
 	joinLabel,
 	micButtonLabel,
+	reconnectCounter,
+	REJOIN_TEXT,
+	RECONNECTING_TEXT,
 	shownParticipant,
+	showFailure,
 	showAudioPrompt,
 	statusText,
 	tileView
@@ -206,5 +211,86 @@ describe('the "enable sound" prompt', () => {
 	it('goes away after a call ends even though the module keeps the flag set', () => {
 		expect(showAudioPrompt({ status: 'joined', audioPlaybackBlocked: true })).toBe(true);
 		expect(showAudioPrompt({ status: 'idle', audioPlaybackBlocked: true })).toBe(false);
+	});
+});
+
+describe('callView (#186)', () => {
+	const slice = (over: Partial<Parameters<typeof callView>[0]> = {}) => ({
+		status: 'idle' as const,
+		reconnecting: false,
+		reconnectAttempt: 0,
+		wasInCall: false,
+		...over
+	});
+
+	it('is the plain status when nothing special is going on', () => {
+		for (const status of ['idle', 'connecting', 'joined', 'leaving'] as const) {
+			const v = callView(slice({ status }));
+			expect(v.statusLine).toBe(statusText(status));
+			expect(v.joinLabel).toBe(joinLabel(status));
+			expect(v.joinDisabled).toBe(joinDisabled(status));
+			expect(v.showStopTrying).toBe(false);
+			expect(v.offerRejoin).toBe(false);
+		}
+	});
+
+	it('says the call dropped while it retries between tries, and offers Join now and Stop trying', () => {
+		const v = callView(slice({ reconnecting: true, reconnectAttempt: 2 }));
+		expect(v.statusLine).toBe(RECONNECTING_TEXT);
+		expect(v.joinLabel).toBe('Join now');
+		expect(v.joinDisabled).toBe(false);
+		expect(v.showStopTrying).toBe(true);
+	});
+
+	it('disables the button while a retry is in flight', () => {
+		const v = callView(slice({ reconnecting: true, status: 'connecting', reconnectAttempt: 1 }));
+		expect(v.joinLabel).toBe('Joining…');
+		expect(v.joinDisabled).toBe(true);
+		expect(v.showStopTrying).toBe(true);
+	});
+
+	it('keeps the announcement free of the counter, so it is not read out at every try', () => {
+		const a = callView(slice({ reconnecting: true, reconnectAttempt: 3 })).statusLine;
+		const b = callView(slice({ reconnecting: true, reconnectAttempt: 4 })).statusLine;
+		expect(a).toBe(b);
+		expect(a).not.toMatch(/\d/);
+	});
+
+	it('offers a one-tap rejoin after a reload, and says the devices stay off', () => {
+		const v = callView(slice({ wasInCall: true }));
+		expect(v.offerRejoin).toBe(true);
+		expect(v.joinLabel).toBe('Rejoin call');
+		expect(v.joinDisabled).toBe(false);
+		expect(v.statusLine).toBe(REJOIN_TEXT);
+		expect(REJOIN_TEXT).toMatch(/camera and microphone stay off/);
+	});
+
+	it('does not offer the rejoin once a join is under way or the call is joined', () => {
+		expect(callView(slice({ wasInCall: true, status: 'connecting' })).offerRejoin).toBe(false);
+		expect(callView(slice({ wasInCall: true, status: 'joined' })).offerRejoin).toBe(false);
+	});
+
+	it('prefers the reconnecting view when both flags are set', () => {
+		const v = callView(slice({ wasInCall: true, reconnecting: true, reconnectAttempt: 1 }));
+		expect(v.statusLine).toBe(RECONNECTING_TEXT);
+		expect(v.offerRejoin).toBe(false);
+	});
+});
+
+describe('reconnectCounter and showFailure (#186)', () => {
+	it('counts from the second try, only while reconnecting', () => {
+		expect(reconnectCounter({ reconnecting: true, reconnectAttempt: 1 })).toBe('');
+		expect(reconnectCounter({ reconnecting: true, reconnectAttempt: 3 })).toBe('try 3');
+		expect(reconnectCounter({ reconnecting: false, reconnectAttempt: 3 })).toBe('');
+	});
+
+	it('hides a lost connection or refused token while retrying, but not other failures', () => {
+		const fail = (kind: string) => ({ kind, message: 'x' }) as never;
+		expect(showFailure({ failure: null, reconnecting: false })).toBe(false);
+		expect(showFailure({ failure: fail('connection_lost'), reconnecting: false })).toBe(true);
+		expect(showFailure({ failure: fail('connection_lost'), reconnecting: true })).toBe(false);
+		expect(showFailure({ failure: fail('token_refused'), reconnecting: true })).toBe(false);
+		expect(showFailure({ failure: fail('removed'), reconnecting: true })).toBe(true);
+		expect(showFailure({ failure: fail('permission_denied'), reconnecting: true })).toBe(true);
 	});
 });

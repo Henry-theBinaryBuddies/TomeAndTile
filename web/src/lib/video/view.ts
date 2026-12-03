@@ -56,6 +56,74 @@ export function statusText(status: MediaStatus): string {
 	}
 }
 
+/** What the Video panel shows about joining, dropping and getting back in (#107, #186). */
+export interface CallView {
+	/** The line for the status area. Polite for screen readers, so it names no counter. */
+	statusLine: string;
+	/** The label on the main button. */
+	joinLabel: string;
+	joinDisabled: boolean;
+	/** True while the module is retrying on its own: show a way to stop it. */
+	showStopTrying: boolean;
+	/** True for a reload that interrupted a call: say so, and offer the one-tap rejoin. */
+	offerRejoin: boolean;
+}
+
+type CallStateSlice = Pick<MediaClientState, 'status' | 'reconnecting' | 'reconnectAttempt' | 'wasInCall'>;
+
+export const RECONNECTING_TEXT = 'The call dropped. Trying to get back in…';
+export const REJOIN_TEXT = 'You were in a call before this page was closed or reloaded. Your camera and microphone stay off until you rejoin.';
+
+/**
+ * How the panel describes the call. While the module retries on its own (`reconnecting`), the
+ * status is idle between tries, so the plain status would say nothing; here it says the call
+ * dropped and that it is trying. Pressing the main button then is a deliberate new join (the
+ * module clears its retry), and "Stop trying" leaves the call. After a reload that interrupted a
+ * call (`wasInCall`), nothing joins by itself: the panel only says so and offers "Rejoin call".
+ */
+export function callView(state: CallStateSlice): CallView {
+	if (state.reconnecting) {
+		return {
+			statusLine: RECONNECTING_TEXT,
+			joinLabel: state.status === 'connecting' ? 'Joining…' : 'Join now',
+			joinDisabled: state.status === 'connecting',
+			showStopTrying: true,
+			offerRejoin: false
+		};
+	}
+	if (state.wasInCall && state.status === 'idle') {
+		return {
+			statusLine: REJOIN_TEXT,
+			joinLabel: 'Rejoin call',
+			joinDisabled: false,
+			showStopTrying: false,
+			offerRejoin: true
+		};
+	}
+	return {
+		statusLine: statusText(state.status),
+		joinLabel: joinLabel(state.status),
+		joinDisabled: joinDisabled(state.status),
+		showStopTrying: false,
+		offerRejoin: false
+	};
+}
+
+/** "try 3" while reconnecting from the second try on, else an empty string. Not announced. */
+export function reconnectCounter(state: Pick<MediaClientState, 'reconnecting' | 'reconnectAttempt'>): string {
+	return state.reconnecting && state.reconnectAttempt > 1 ? `try ${state.reconnectAttempt}` : '';
+}
+
+/**
+ * Whether to show the call's last failure. While the module is retrying, a lost connection or a
+ * refused token is not news: the status line already says it is trying again.
+ */
+export function showFailure(state: Pick<MediaClientState, 'failure' | 'reconnecting'>): boolean {
+	if (!state.failure) return false;
+	if (!state.reconnecting) return true;
+	return state.failure.kind !== 'connection_lost' && state.failure.kind !== 'token_refused';
+}
+
 export interface ControlView {
 	/** The mic and camera buttons can be pressed. */
 	enabled: boolean;
