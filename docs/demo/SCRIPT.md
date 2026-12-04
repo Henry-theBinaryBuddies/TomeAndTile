@@ -1,0 +1,142 @@
+# Demo script (issue #162)
+
+**Status: DRAFT for Joe, Henry and Adrian to agree on.** Lines marked **[CHECK]** are things nobody has tried yet on the deployed site. Lines marked **[AGREE]** are choices for the three of us. When we agree, delete this line.
+
+## The plan in one table
+
+Target length: **about 15 minutes** [AGREE: the real slot may be shorter].
+
+| Time | Part | Who | What the audience sees |
+|---|---|---|---|
+| 0:00 | Open | Joe | One sentence on what Tome & Tile is |
+| 1:00 | Setup | Joe, Henry, Adrian | Invite sign-in on a laptop and a phone, video on |
+| 3:00 | The map | Henry (GM), Joe | The chapel map, the party, moving a token |
+| 4:30 | Rolls | Joe | Chat, and the 3D dice |
+| 6:00 | An attack | Joe (player), Henry (GM) | Click-to-attack, targeting, the save, damage, the health ring |
+| 8:30 | Conditions and timers | Henry | A condition goes on, then its timer ends |
+| 10:00 | GM tools | Henry | Undo and Re-roll from a result card |
+| 11:00 | Import | Henry | A Creature Cauldron file lands on the map |
+| 12:30 | Phone | Adrian | The same table on a phone |
+| 13:30 | Close | Joe | What is next after the class |
+
+**Proposed roles** [AGREE]: Joe leads and speaks, and plays a player on a laptop. Henry is the GM. Adrian is a player on a phone, and keeps the video call healthy.
+
+## Before the demo (do these in this order)
+
+Do all of it at least 30 minutes before. The server **resets to the seed whenever it restarts**, so restart it once at the end of the setup, then do not restart it again.
+
+1. **Deploy is current.** The latest `main` is built and deployed. Run the smoke test with the GM invite (`docs/DEPLOYMENT.md`, section 7). All steps say PASS.
+2. **Demo campaign is loaded.** `TT_SEED` points at the demo seed, and the six map and portrait pictures are in the asset folder (`docs/DEPLOYMENT.md`, "Use the demo campaign"). If the server printed `the seed names asset ... but it is not in the asset dir`, a picture is missing.
+3. **Invites are fresh and private.** Minted with `--seed` for the same seed. Each person has their own link. Nobody pastes a link in a public channel.
+4. **Restart the server** so the campaign is at the start: the party in the west room, nothing hurt, no encounter.
+5. **Each person opens their own link once**, to check it works. Do it in a clean browser window (not one with an old tab open).
+6. **Video check.** Joe, Henry and Adrian join the call and talk for ten seconds. Then **leave the call**, so the demo shows the join. Allow camera and microphone in the browser now, so no permission box shows up on stage.
+7. **Phone check.** Adrian's phone is on **mobile data**, not the room's Wi-Fi, so it shows a real remote player. The page loads, the tabs at the bottom work.
+8. **Files ready on the GM laptop:** one Creature Cauldron file that is **not** already on the map. Use `integrations/cauldron-import/tests/samples/monster-stormhide-drake.json` (the Hexer, the Cinderkites and the Seer are already in the seed).
+9. **How to play card.** Each person closes it once, before the demo, so it does not cover the map. (To show it on purpose, open it from the "How to play" button.)
+10. **Quiet the screen.** Close other tabs, silence notifications, set the laptop to not sleep, zoom the browser so the back row can read it.
+11. **The fallback is ready.** The recorded video is on the laptop, and the local run is tested (`docs/demo/FALLBACK.md`).
+
+## The script
+
+Each part says who talks, what they do, what they say, and what to do if it goes wrong. Short sentences. Say them in your own words.
+
+### 0:00 Open (Joe)
+
+- **Say:** "Tome and Tile is a virtual tabletop that runs in the browser. The server holds the rules, so everyone sees the same table and the dice cannot be faked."
+- **Show:** the map, already loaded.
+- **If it goes wrong:** see `FALLBACK.md`, "Everything is down".
+
+### 1:00 Setup (Joe, Henry, Adrian)
+
+- **Do:** Henry opens the GM link and Joe and Adrian open theirs. Each person signs in by the link alone, with no password. Adrian does the same on the phone.
+- **Say:** "Sign-in is one private link per person. It goes to the right role: Henry is the GM, we are players."
+- **Do:** everyone joins the video call. Show three tiles.
+- **Say:** "Video and voice are in the same page."
+- **If sign-in fails for one person:** that person re-opens the link. If it still fails, they carry on as a watcher on another device, and say so. Do not re-mint the invites during the demo: it changes everyone's link.
+- **If video fails:** say "Video is optional, the table works without it" and go on. See `FALLBACK.md`, "Video fails".
+
+### 3:00 The map (Henry as GM, Joe)
+
+- **Show:** the chapel map, the party tokens in the west room, the Cinderkites on the rubble, the Hexer at the altar.
+- **Do:** Joe drags his token (Aldric) a few cells east. Everyone sees it move.
+- **Say:** "Moves are checked by the server. Joe can move his own token, and only his."
+- **Do:** Henry scrolls to zoom and drags the background to look around.
+- **Say (one line):** "The hidden monster is in the crypt. Only the GM can see it, and players cannot, even by looking at the page data."
+- **If it goes wrong:** if a token will not move, say "The server turned that move down" and show the message in Chat. That is the feature.
+
+### 4:30 Rolls (Joe)
+
+- **Do:** in Chat, post a line of text. Then open **Roll dice**, type `d20+5`, press **Roll**.
+- **Show:** the 3D dice and the result in Chat.
+- **Say:** "The server rolls. The 3D dice only show what it rolled."
+- **If the 3D dice do not show:** the roll still appears in Chat. Say that, and go on. **[CHECK]** the dice on the deployed site and on the phone.
+
+### 6:00 An attack (Joe as player, Henry as GM)
+
+- **Do:** Joe opens **Sheet**, picks **Aldric Thorne**, and presses **Longsword**.
+- **Do:** he picks a target: clicks a Cinderkite on the map, or chooses it in the list. He presses **Confirm**.
+- **Show:** a result card in Chat: the attack roll, hit or miss, then damage. The Cinderkite's health ring changes.
+- **Say:** "The card says what happened in plain words, and every number is the server's."
+- **Do (the save):** Henry runs a monster ability against the party that asks for a saving throw. **[CHECK]** which ability to use: look at the Hexer's *Hex Bolt* and the Seer's *Mind Lash* and *Dread Pulse* in rehearsal, and write the answer here: `______`.
+- **Show:** the save result on the card, and the health ring on the party token.
+- **If a roll goes strangely:** that is fine to show. Henry uses **Undo** (next part).
+
+### 8:30 Conditions and timers (Henry)
+
+- **Do:** Henry opens a character's **Sheet**, presses **Edit conditions**, and puts on a condition with a **one-round timer** (for example Poisoned). **[CHECK]** the exact steps and wording in rehearsal.
+- **Show:** the condition on the sheet and on the token.
+- **Do:** end turns in **Initiative** until the timer ends. Start the encounter first from **Start an encounter** (choose the party and the monsters). **[CHECK]** how many turns this takes, so the demo does not drag. If it is too slow, start the encounter in the setup step.
+- **Show:** the condition goes away by itself, and Chat says so.
+- **Say:** "Timers run on the server too."
+- **If it goes wrong:** Henry removes the condition by hand from **Edit conditions** and says so.
+
+### 10:00 GM tools (Henry)
+
+- **Do:** on a result card, Henry presses **Undo**. The card shows as undone and the health goes back.
+- **Do:** he presses **Re-roll** on another card.
+- **Say:** "A GM can fix a mistake in one click, and everyone sees what was changed."
+- **If it goes wrong:** skip Re-roll. Undo alone is enough.
+
+### 11:00 Import (Henry)
+
+- **Do:** Henry opens **Tools** and imports `monster-stormhide-drake.json`. Then he puts the creature on the map.
+- **Show:** the new token appears, with a full sheet.
+- **Say:** "This is a monster from Creature Cauldron. Our app reads their file, checks it, and makes a sheet."
+- **If it fails:** the message says why in plain words. Read it out, then go on. This is a good place to show the safe failure.
+- **Do not** import the Hexer, the Cinderkites or the Seer: they are already in the seed.
+
+### 12:30 Phone (Adrian)
+
+- **Do:** hold the phone to the camera or share its screen. Show the tabs at the bottom (Chat, Sheet, Initiative, Video, Tools). Open **Sheet**. Show the **"Your turn"** strip if it is Adrian's turn.
+- **Say:** "Same table, same rules, on a phone."
+- **If the phone cannot connect:** use the browser's phone view on a laptop (F12, then the device toolbar). Say that is what it is. See `FALLBACK.md`.
+
+### 13:30 Close (Joe)
+
+- **Say:** what is next after the class. [AGREE: pick two or three, for example: more of the rules, saving the campaign, layers on the map, drag and drop for images and creature files.]
+- **Say:** "Thank you. Questions?"
+
+## Rehearsal log (acceptance: at least one full, timed run over the deployed site before 2026-12-13)
+
+File every problem as an issue. Put the issue number here.
+
+| Run | Date | Who | Total time | Problems found (issue #) |
+|---|---|---|---|---|
+| 1 | | | | |
+| 2 | | | | |
+
+Timing per part (fill in on each run):
+
+| Part | Planned | Run 1 | Run 2 |
+|---|---|---|---|
+| Open | 1:00 | | |
+| Setup | 2:00 | | |
+| The map | 1:30 | | |
+| Rolls | 1:30 | | |
+| An attack | 2:30 | | |
+| Conditions and timers | 1:30 | | |
+| GM tools | 1:00 | | |
+| Import | 1:30 | | |
+| Phone | 1:00 | | |
+| Close | 1:30 | | |
