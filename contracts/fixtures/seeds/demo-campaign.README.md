@@ -3,7 +3,22 @@
 A `Snapshot` for the issue #159 demo campaign: the five Adventurer's Anvil party
 members from `anvil/*.json` (`creatureId`s `creature-aldric`, `creature-borin`,
 `creature-bronna`, `creature-kael`, `creature-mordecai`), each copied unchanged
-and linked to a token controlled by `mock-player`, on one scene (`scene-demo`).
+and linked to a token, on one scene (`scene-demo`).
+
+## Members
+
+One GM and two players, so two people can each sign in, join the call and move
+only their own characters:
+
+| Member | Role | Controls |
+|---|---|---|
+| `mock-gm` (Mock GM) | GM | everything |
+| `mock-player` (Mock Player) | player | Aldric, Kael, Mordecai |
+| `mock-player-2` (Mock Player 2) | player | Borin, Bronna |
+
+`mint-invites --seed` makes one link per member, so three links. Locally,
+`play.bat -Demo` prints the dev sign-in URLs; the second player is
+`?token=dev:mock-player-2`, opened in a private window.
 
 Each party copy still matches its `anvil/` source exactly except for the added
 `creatureId` -- checked by hand against the source files when this seed was
