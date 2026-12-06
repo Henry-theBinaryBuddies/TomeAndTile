@@ -5,11 +5,13 @@
 	import {
 		buildUndoKind,
 		buildUseAgainKind,
+		noteAfterUndone,
 		rejectionText,
 		rememberedUse,
 		rerollBlockedReason,
 		rerollNext,
 		showOverrides,
+		UNDO_WAITING_NOTE,
 		undoQuestion,
 		type ResultCardView
 	} from '../chat';
@@ -90,7 +92,7 @@
 		}
 		sentIds = [...sentIds, id];
 		undoId = id;
-		note = 'Waiting for the server…';
+		note = UNDO_WAITING_NOTE;
 		return id;
 	}
 
@@ -100,6 +102,15 @@
 		if (!sendUndo()) return;
 		rerolling = was === 'reroll';
 	}
+
+	// A plain Undo: once the server has undone the card, the waiting note goes. Without this it
+	// stayed under the "Undone" card for good.
+	$effect(() => {
+		if (!undone || rerolling) return;
+		untrack(() => {
+			note = noteAfterUndone(note, undone, rerolling);
+		});
+	});
 
 	// Re-roll: once the server has undone the card, send the use again, once.
 	$effect(() => {
