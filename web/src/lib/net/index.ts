@@ -17,6 +17,7 @@ export {
 	applySnapshot,
 	emptyState,
 	foldMessage,
+	resumePoint,
 	mapTargetOf,
 	MAX_LOG_ENTRIES,
 	type LogEntry,

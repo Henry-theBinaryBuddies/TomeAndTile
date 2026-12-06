@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use tt_contracts::v1::{Creature, Snapshot, Token};
+use tt_contracts::v1::{Creature, Role, Snapshot, Token};
 use tt_server::campaign::{validate_import, Campaign};
 
 fn fixtures() -> PathBuf {
@@ -51,6 +51,15 @@ const PARTY: [(&str, &str); 5] = [
     ("kael-wren-ranger-3.json", "creature-kael"),
     ("mordecai-ash-warlock-3.json", "creature-mordecai"),
 ];
+
+/// Which player controls each party member: two players, so two people can
+/// each sign in, join the call and move only their own characters.
+fn player_for(creature_id: &str) -> &'static str {
+    match creature_id {
+        "creature-borin" | "creature-bronna" => "mock-player-2",
+        _ => "mock-player",
+    }
+}
 
 /// (Creature Cauldron sample, creature id in the seed)
 const MONSTERS: [(&str, &str); 3] = [
@@ -126,7 +135,11 @@ fn tokens_are_linked_on_the_scene_and_inside_the_map() {
             .iter()
             .find(|t| t.creature_id == id)
             .unwrap_or_else(|| panic!("no token for {id}"));
-        assert_eq!(t.controller_user_ids, vec!["mock-player".to_string()]);
+        assert_eq!(
+            t.controller_user_ids,
+            vec![player_for(id).to_string()],
+            "{id}"
+        );
         assert!(t.image.is_some(), "{id} has a portrait");
     }
     let kites = seed
@@ -135,6 +148,32 @@ fn tokens_are_linked_on_the_scene_and_inside_the_map() {
         .filter(|t| t.creature_id == "creature-cinderkite")
         .count();
     assert_eq!(kites, 2, "two Cinderkites share one sheet");
+}
+
+#[test]
+fn one_gm_and_two_players_each_with_their_own_characters() {
+    let seed = seed();
+    let members: Vec<(&str, Role)> = seed
+        .members
+        .iter()
+        .map(|m| (m.user_id.as_str(), m.role()))
+        .collect();
+    assert_eq!(
+        members,
+        vec![
+            ("mock-gm", Role::Gm),
+            ("mock-player", Role::Player),
+            ("mock-player-2", Role::Player),
+        ]
+    );
+    for player in ["mock-player", "mock-player-2"] {
+        let own = seed
+            .tokens
+            .iter()
+            .filter(|t| t.controller_user_ids.iter().any(|u| u == player))
+            .count();
+        assert!(own >= 2, "{player} controls {own} party members");
+    }
 }
 
 #[test]
