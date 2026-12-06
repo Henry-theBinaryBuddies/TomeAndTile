@@ -113,17 +113,31 @@ export function sceneOf(
 	});
 }
 
+/** What a Snapshot may also carry: which server run it is from, and the chat history (#126). */
+export interface SnapshotExtras {
+	serverInstance?: string;
+	history?: Event[];
+}
+
+/** An `Event` as the server puts it in a Snapshot's history. */
+export function historyEvent(seq: bigint, kind: Event['kind']): Event {
+	return create(EventSchema, { seq, atMs: 1000n + seq, kind });
+}
+
 export function snapshotMessage(
 	seq = 5n,
 	tokens: (Token | [string, string])[] = [['t-aria', 'Aria'], ['t-gob', 'Goblin']],
 	scenes: Scene[] = [],
-	creatures: Creature[] = []
+	creatures: Creature[] = [],
+	extras: SnapshotExtras = {}
 ) {
 	return create(ServerMessageSchema, {
 		kind: {
 			case: 'snapshot',
 			value: create(SnapshotSchema, {
 				seq,
+				serverInstance: extras.serverInstance ?? '',
+				history: extras.history ?? [],
 				userId: 'mock-player',
 				role: Role.PLAYER,
 				activeSceneId: 'scene-1',
@@ -154,8 +168,8 @@ export function snapshotMessage(
 	});
 }
 
-export function snapshotFrame(seq = 5n): ArrayBuffer {
-	return frame({ kind: snapshotMessage(seq).kind });
+export function snapshotFrame(seq = 5n, extras: SnapshotExtras = {}): ArrayBuffer {
+	return frame({ kind: snapshotMessage(seq, undefined, undefined, undefined, extras).kind });
 }
 
 export function eventMessage(seq: bigint, kind: Event['kind']) {

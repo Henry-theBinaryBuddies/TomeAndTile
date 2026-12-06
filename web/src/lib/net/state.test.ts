@@ -15,7 +15,14 @@ import {
 	Vec2Schema,
 	WarningSchema
 } from '@tomeandtile/contracts';
-import { applyEvent, emptyState, foldMessage, MAX_LOG_ENTRIES, MAX_TOKEN_UPDATE_IDS } from './state';
+import {
+	applyEvent,
+	emptyState,
+	foldMessage,
+	MAX_LOG_ENTRIES,
+	MAX_TOKEN_UPDATE_IDS,
+	resumePoint
+} from './state';
 import {
 	abilityEventMessage,
 	chatKind,
@@ -25,6 +32,7 @@ import {
 	encounterEndedKind,
 	encounterUpdatedKind,
 	eventMessage,
+	historyEvent,
 	rollKind,
 	sceneOf,
 	sceneUpsertedKind,
@@ -441,5 +449,94 @@ describe('warnings on a token update', () => {
 		expect(s.tokenUpdateIds.at(-1)).toBe(`i-${MAX_TOKEN_UPDATE_IDS + 4}`);
 		expect(s.tokenUpdateIds).not.toContain('i-0');
 		expect(foldMessage(s, snapshotMessage(900n)).tokenUpdateIds).toEqual([]);
+	});
+});
+
+describe('chat history in a Snapshot (#184)', () => {
+	const withHistory = (seq: bigint, history: ReturnType<typeof historyEvent>[], serverInstance = 'run-a') =>
+		foldMessage(emptyState(), snapshotMessage(seq, undefined, undefined, undefined, { serverInstance, history }));
+
+	it('makes the history the chat log, oldest first', () => {
+		const state = withHistory(9n, [
+			historyEvent(3n, chatKind('mock-gm', 'welcome')),
+			historyEvent(5n, rollKind('r1', 17)),
+			historyEvent(8n, chatKind('mock-player', 'hello'))
+		]);
+		expect(state.log.map((e) => e.kind)).toEqual(['chat', 'roll', 'chat']);
+		expect(state.log.map((e) => e.seq)).toEqual([3n, 5n, 8n]);
+	});
+
+	it('takes seq from the Snapshot, not from the history', () => {
+		const state = withHistory(9n, [historyEvent(8n, chatKind('u', 'x'))]);
+		expect(state.seq).toBe(9n);
+		// A live event just past the Snapshot is applied, and one at or below it is not.
+		expect(fold(state, 10n, chatKind('u', 'next')).log).toHaveLength(2);
+		expect(fold(state, 9n, chatKind('u', 'old')).log).toHaveLength(1);
+	});
+
+	it('keeps history seq at or below the Snapshot seq, even when they are equal', () => {
+		const state = withHistory(8n, [historyEvent(8n, chatKind('u', 'last'))]);
+		expect(state.seq).toBe(8n);
+		expect(state.log).toHaveLength(1);
+	});
+
+	it('shows an undone card as undone', () => {
+		const state = withHistory(9n, [
+			historyEvent(4n, chatKind('u', 'oops')),
+			historyEvent(6n, undoneKind(4n))
+		]);
+		expect(state.log).toHaveLength(1);
+		expect(state.log[0].undone).toBe(true);
+	});
+
+	it('rebuilds a result card and its resolution', () => {
+		const resolution = create(ResolutionSchema, { resolutionId: 'res-1', state: ResolutionState.DONE });
+		const state = withHistory(9n, [historyEvent(4n, resolutionKind(resolution))]);
+		expect(state.log.map((e) => e.kind)).toEqual(['result']);
+		expect(state.resolutions['res-1']).toBeDefined();
+	});
+
+	it('ignores history that is not chat: it could be older than the Snapshot own state', () => {
+		const state = withHistory(9n, [
+			historyEvent(2n, tokenUpsertedKind('t-aria', 'Old Name')),
+			historyEvent(3n, encounterEndedKind('enc-1')),
+			historyEvent(4n, chatKind('u', 'kept'))
+		]);
+		expect(state.tokens['t-aria'].name).toBe('Aria');
+		expect(state.encounters).toHaveLength(1);
+		expect(state.log).toHaveLength(1);
+	});
+
+	it('has an empty log when the Snapshot has no history, and does not keep the old chat', () => {
+		let state = withHistory(9n, [historyEvent(8n, chatKind('u', 'before'))]);
+		state = foldMessage(state, snapshotMessage(40n, undefined, undefined, undefined, { serverInstance: 'run-b' }));
+		expect(state.log).toEqual([]);
+		expect(state.serverInstance).toBe('run-b');
+		expect(state.seq).toBe(40n);
+	});
+
+	it('never ends with more than MAX_LOG_ENTRIES', () => {
+		const many = Array.from({ length: MAX_LOG_ENTRIES + 20 }, (_, i) =>
+			historyEvent(BigInt(i + 1), chatKind('u', `m${i}`))
+		);
+		const state = withHistory(BigInt(many.length), many);
+		expect(state.log).toHaveLength(MAX_LOG_ENTRIES);
+		expect(state.log[state.log.length - 1].seq).toBe(BigInt(many.length));
+	});
+});
+
+describe('resumePoint', () => {
+	it('is a fresh join before any Snapshot', () => {
+		expect(resumePoint(emptyState())).toEqual({ lastSeq: 0n, serverInstance: '' });
+	});
+
+	it('is the last applied event and the instance after a Snapshot and events', () => {
+		let state = foldMessage(emptyState(), snapshotMessage(5n, undefined, undefined, undefined, { serverInstance: 'run-a' }));
+		state = fold(state, 6n, chatKind('u', 'x'));
+		expect(resumePoint(state)).toEqual({ lastSeq: 6n, serverInstance: 'run-a' });
+	});
+
+	it('is a fresh join when the server named no instance', () => {
+		expect(resumePoint(foldMessage(emptyState(), snapshotMessage(5n)))).toEqual({ lastSeq: 0n, serverInstance: '' });
 	});
 });
