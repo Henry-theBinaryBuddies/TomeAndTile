@@ -83,7 +83,9 @@ body {
    refused move is never hidden behind one. */
 .map-refusal-region {
 	position: fixed;
-	top: 0.75rem;
+	/* On a phone the turn strip is fixed at the top; it publishes where it ends (TurnBanner), so this
+	   notice sits just below it instead of over it. */
+	top: max(0.75rem, calc(var(--turn-banner-bottom, 0px) + 0.4rem));
 	left: 50%;
 	transform: translateX(-50%);
 	z-index: 40;

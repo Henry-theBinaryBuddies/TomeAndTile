@@ -1,29 +1,28 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
+	import { get } from 'svelte/store';
 	import { getGameClient } from '../net';
-	import { howToPlay, howToRequests, markHowToSeen, shouldShowHowTo } from '../guide';
+	import { howToPlay, howToRequests, howToSession } from '../guide';
 	import { isPhone } from '../layout/viewport';
 
 	// A short card for a first visit, and a button to bring it back. It is closed with the button or
 	// Escape. It is not a modal: the table behind it keeps working. Once it has been closed it is
-	// not opened again by itself, only by the button.
+	// not opened again by itself, only by the button. What opens and closes it is in
+	// `howToSession`, which has its own tests.
 	const { state: gameState } = getGameClient();
+	const session = howToSession;
+	const open = session.open;
 
 	const card = $derived(howToPlay($gameState.role));
-	let open = $state(false);
-	let decided = $state(false);
 	let closeButton = $state<HTMLButtonElement>();
 	let openButton = $state<HTMLButtonElement>();
-	const storage = () => (typeof localStorage === 'undefined' ? undefined : localStorage);
 
-	// Decided once, when the role is first known: show the card if it was never closed before.
+	// When the role is first known, the session opens the card if that role's card was never closed.
 	$effect(() => {
-		if (decided || !card) return;
-		decided = true;
-		if (shouldShowHowTo(storage())) {
-			open = true;
-			tick().then(() => closeButton?.focus());
-		}
+		if (!card) return;
+		const wasOpen = get(open);
+		session.roleKnown($gameState.role);
+		if (!wasOpen && get(open)) tick().then(() => closeButton?.focus());
 	});
 
 	// The How to play button in the layout menu asks for the card again.
@@ -35,33 +34,33 @@
 		if (card) void reopen();
 	});
 
-	async function close() {
-		open = false;
-		markHowToSeen(storage());
+	async function afterClose() {
 		await tick();
 		// On a desktop the button is in the layout menu: put focus back there.
 		(openButton ?? document.querySelector<HTMLButtonElement>('.howto-menu-button'))?.focus();
 	}
+	function close() {
+		session.close();
+		void afterClose();
+	}
 	async function reopen() {
-		open = true;
+		session.reopen();
 		await tick();
 		closeButton?.focus();
 	}
 	function onKey(e: KeyboardEvent) {
-		if (open && e.key === 'Escape') {
-			e.stopPropagation();
-			void close();
-		}
+		if (session.escape(e)) void afterClose();
 	}
 	onMount(() => {
-		// Capture, so the first Escape closes the card before a phone sheet or targeting sees it.
+		// Capture, so Escape reaches the card before a phone sheet sees it. The map listens in the
+		// same phase, so it also checks `howToOpen` and leaves the key to the card.
 		window.addEventListener('keydown', onKey, true);
 		return () => window.removeEventListener('keydown', onKey, true);
 	});
 </script>
 
 {#if card}
-	{#if open}
+	{#if $open}
 		<div class="howto" role="dialog" aria-modal="false" aria-labelledby="howto-title">
 			<h2 id="howto-title">{card.title}</h2>
 			<ul>
@@ -75,7 +74,7 @@
 	{/if}
 	<!-- On a desktop the button is in the layout menu. On a phone the shell has no layout menu, so
 	     there it sits just above the tabs. -->
-	{#if !open && $isPhone}
+	{#if !$open && $isPhone}
 		<button type="button" class="howto-open" bind:this={openButton} onclick={reopen}
 			>How to play</button
 		>
@@ -91,6 +90,8 @@
 		transform: translateX(-50%);
 		width: min(32rem, calc(100vw - 1rem));
 		max-height: calc(100vh - 5rem);
+		/* dvh follows the browser bars on a phone, so the bottom is not hidden. */
+		max-height: calc(100dvh - 5rem);
 		overflow-y: auto;
 		box-sizing: border-box;
 		padding: 0.8rem 1rem;

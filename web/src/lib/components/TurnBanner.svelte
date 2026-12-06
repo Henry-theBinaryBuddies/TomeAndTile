@@ -1,11 +1,13 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { getGameClient } from '../net';
 	import { currentEncounter } from '../initiative';
 	import { turnNotice } from '../guide';
 
 	// A strip at the top of the map that says whose turn it is and what to do next. Its text comes
 	// from `turnNotice`, which only reads what the server sent. The live region is always in the
-	// page, so a screen reader announces the text when the turn changes.
+	// page and holds the only spoken announcement of a turn (round and name, in an sr-only span);
+	// the visible words are hidden from screen readers so nothing is said twice.
 	// `grid`: in the shell grid, at the top of the map area, below the docks. `screen`: fixed across the
 	// top of a phone screen, where there is no grid.
 	let { placement }: { placement: 'grid' | 'screen' } = $props();
@@ -15,13 +17,41 @@
 	const notice = $derived(
 		turnNotice(encounter, $gameState.tokens, $gameState.role, $gameState.userId)
 	);
+
+	// On a phone the strip is fixed over the top of the screen, where a refused move or "Picking
+	// targets" would also sit. Publish where the strip ends, so that notice can sit below it.
+	let region = $state<HTMLDivElement>();
+	onMount(() => {
+		if (placement !== 'screen' || !region || typeof ResizeObserver === 'undefined') return;
+		const root = document.documentElement.style;
+		const publish = () => {
+			const bottom = region ? region.getBoundingClientRect().bottom : 0;
+			root.setProperty('--turn-banner-bottom', `${Math.max(0, Math.ceil(bottom))}px`);
+		};
+		const observer = new ResizeObserver(publish);
+		observer.observe(region);
+		publish();
+		return () => {
+			observer.disconnect();
+			root.removeProperty('--turn-banner-bottom');
+		};
+	});
 </script>
 
-<div class="turn-region {placement}" role="status" aria-live="polite" aria-atomic="true">
+<div
+	class="turn-region {placement}"
+	role="status"
+	aria-live="polite"
+	aria-atomic="true"
+	bind:this={region}
+>
 	{#if notice}
-		<p class="turn {notice.kind}" aria-label={notice.announcement}>
-			<strong class="heading">{notice.heading}</strong>
-			<span class="text">{notice.text}</span>
+		<p class="turn {notice.kind}">
+			<span class="sr-only">{notice.announcement}</span>
+			<span class="words" aria-hidden="true">
+				<strong class="heading">{notice.heading}</strong>
+				<span class="text">{notice.text}</span>
+			</span>
 		</p>
 	{/if}
 </div>
@@ -45,14 +75,16 @@
 		right: max(0.5rem, var(--safe-right));
 		z-index: 40;
 	}
-	.turn {
-		margin: 0;
-		padding: 0.35rem 0.8rem;
+	.words {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 0.15rem 0.6rem;
 		align-items: baseline;
 		justify-content: center;
+	}
+	.turn {
+		margin: 0;
+		padding: 0.35rem 0.8rem;
 		font-size: 0.9rem;
 		color: var(--text);
 		background: var(--panel-head);

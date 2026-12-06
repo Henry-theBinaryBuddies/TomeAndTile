@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { Role } from '@tomeandtile/contracts';
-import { HOWTO_STORAGE_KEY, howToPlay, markHowToSeen, shouldShowHowTo } from './howto';
+import { howToPlay, howToStorageKey, markHowToSeen, shouldShowHowTo } from './howto';
 
 function store(initial?: string) {
 	const data = new Map<string, string>();
-	if (initial !== undefined) data.set(HOWTO_STORAGE_KEY, initial);
+	if (initial !== undefined) data.set(howToStorageKey(Role.PLAYER), initial);
 	return {
 		data,
 		getItem: (k: string) => data.get(k) ?? null,
@@ -52,14 +52,23 @@ describe('howToPlay', () => {
 describe('showing it once', () => {
 	it('shows on a first visit and not after it was closed', () => {
 		const s = store();
-		expect(shouldShowHowTo(s)).toBe(true);
-		markHowToSeen(s);
-		expect(shouldShowHowTo(s)).toBe(false);
-		expect(s.data.get(HOWTO_STORAGE_KEY)).toBe('seen');
+		expect(shouldShowHowTo(s, Role.PLAYER)).toBe(true);
+		markHowToSeen(s, Role.PLAYER);
+		expect(shouldShowHowTo(s, Role.PLAYER)).toBe(false);
+		expect(s.data.get(howToStorageKey(Role.PLAYER))).toBe('seen');
+	});
+
+	it('keeps a separate flag for each role', () => {
+		const s = store();
+		markHowToSeen(s, Role.PLAYER);
+		// Someone who first visited as a player still sees the GM card when they join as GM.
+		expect(shouldShowHowTo(s, Role.GM)).toBe(true);
+		expect(shouldShowHowTo(s, Role.SPECTATOR)).toBe(true);
+		expect(howToStorageKey(Role.GM)).not.toBe(howToStorageKey(Role.PLAYER));
 	});
 
 	it('shows when storage is missing or throws', () => {
-		expect(shouldShowHowTo(undefined)).toBe(true);
+		expect(shouldShowHowTo(undefined, Role.PLAYER)).toBe(true);
 		const broken = {
 			getItem: () => {
 				throw new Error('blocked');
@@ -68,12 +77,12 @@ describe('showing it once', () => {
 				throw new Error('blocked');
 			}
 		};
-		expect(shouldShowHowTo(broken)).toBe(true);
-		expect(() => markHowToSeen(broken)).not.toThrow();
-		expect(() => markHowToSeen(undefined)).not.toThrow();
+		expect(shouldShowHowTo(broken, Role.PLAYER)).toBe(true);
+		expect(() => markHowToSeen(broken, Role.PLAYER)).not.toThrow();
+		expect(() => markHowToSeen(undefined, Role.PLAYER)).not.toThrow();
 	});
 
 	it('ignores any other saved value', () => {
-		expect(shouldShowHowTo(store('1'))).toBe(true);
+		expect(shouldShowHowTo(store('1'), Role.PLAYER)).toBe(true);
 	});
 });

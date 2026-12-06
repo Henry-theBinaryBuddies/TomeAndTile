@@ -4,8 +4,16 @@
 // Initiative, Tools, Video.
 import { Role } from '@tomeandtile/contracts';
 
-/** Saved once the card has been closed, so it is not shown again. Bump the number to show it again. */
-export const HOWTO_STORAGE_KEY = 'tt:howto:v1';
+/**
+ * Saved once the card has been closed, so it is not shown again. The key ends with the role, so
+ * someone who first visited as a player still sees "How to run the table" when they join as GM.
+ * Bump the number to show the cards again.
+ */
+export const HOWTO_STORAGE_PREFIX = 'tt:howto:v1:';
+
+export function howToStorageKey(role: Role): string {
+	return `${HOWTO_STORAGE_PREFIX}${Role[role] ?? role}`;
+}
 
 type Storage = Pick<globalThis.Storage, 'getItem' | 'setItem'>;
 
@@ -89,18 +97,18 @@ export function howToPlay(role: Role): HowTo | null {
 	return null;
 }
 
-/** True until the card has been closed once. Private mode or a blocked store shows it each visit. */
-export function shouldShowHowTo(storage: Storage | undefined): boolean {
+/** True until this role's card has been closed once. Private mode or a blocked store shows it each visit. */
+export function shouldShowHowTo(storage: Storage | undefined, role: Role): boolean {
 	try {
-		return storage?.getItem(HOWTO_STORAGE_KEY) !== 'seen';
+		return storage?.getItem(howToStorageKey(role)) !== 'seen';
 	} catch {
 		return true;
 	}
 }
 
-export function markHowToSeen(storage: Storage | undefined): void {
+export function markHowToSeen(storage: Storage | undefined, role: Role): void {
 	try {
-		storage?.setItem(HOWTO_STORAGE_KEY, 'seen');
+		storage?.setItem(howToStorageKey(role), 'seen');
 	} catch {
 		// Not remembered: the card shows again next visit, which is harmless.
 	}

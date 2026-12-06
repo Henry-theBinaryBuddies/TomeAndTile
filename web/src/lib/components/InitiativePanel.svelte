@@ -178,8 +178,9 @@
 {#if view}
 	<div class="initiative">
 		<p class="round">Round <strong>{view.round}</strong></p>
-		<!-- Spoken when the turn or the round changes. -->
-		<p class="sr-only" aria-live="polite" aria-atomic="true">{turnAnnouncement(view)}</p>
+		<!-- The turn and the round are spoken by the strip over the map (TurnBanner), which is always in
+		     the page. This text is only for reading the panel, so it is not a live region (one voice). -->
+		<p class="sr-only">{turnAnnouncement(view)}</p>
 		<ol class="order" aria-label="Turn order">
 			{#each view.rows as row, i (keys[i])}
 				{@const key = keys[i]}
