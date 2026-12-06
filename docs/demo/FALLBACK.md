@@ -6,7 +6,9 @@
 
 Decide fast and say it out loud. If something fails, spend **at most 30 seconds** on it. Then go to the step below. Never debug on stage.
 
-Who calls it: **Joe** (the leader). Henry fixes the server side while Joe keeps talking.
+Who calls it: **Joe** (the leader).
+
+Who fixes the server: **Henry is the GM on stage, so he cannot also fix the server.** Proposed: **Adrian** does server fixes on a laptop with Tailscale, while Joe keeps talking and Henry keeps the table going [AGREE]. The server is reached over Tailscale, not through the tunnel, so this should work from the room's network. **[CHECK]** that in the rehearsal.
 
 ## What can fail, and what to do
 
@@ -16,6 +18,7 @@ Who calls it: **Joe** (the leader). Henry fixes the server side while Joe keeps 
 | Video fails | No tiles, or the join is refused | Go on without video (below) | 10 s |
 | One person cannot sign in | Their page stays empty | They re-open their link. If it still fails, skip their part. Do not re-mint invites. | 20 s |
 | The page loads but is blank, or the socket will not connect | A blank page or "connecting" | Check the server and tunnel (below). If it is not back in 30 s, run it locally. | 30 s |
+| The room's network blocks the site | The page will not load, or the socket resets | Switch the laptop to a **phone hotspot** and reload. If that fails, run it locally. | 1 min |
 | The network is down | Everything stops | Run it locally, or play the video | 1 min |
 | Everything is down | Nothing works | Play the recorded video | 20 s |
 
@@ -27,7 +30,7 @@ Who calls it: **Joe** (the leader). Henry fixes the server side while Joe keeps 
 
 ## The server or the tunnel fails
 
-Henry, on the server (`docs/DEPLOYMENT.md`, section 10):
+Adrian, on the server (`docs/DEPLOYMENT.md`, section 10):
 
 1. Is the server up? `curl -s http://127.0.0.1:8788/healthz` should print `ok`.
 2. Is the tunnel up? `systemctl status cloudflared --no-pager`
@@ -35,17 +38,25 @@ Henry, on the server (`docs/DEPLOYMENT.md`, section 10):
 
 If it is not back in 30 seconds, go to "Run it locally".
 
+## Check the room's network before the demo
+
+On deploy day one network reset every `creaturecauldron.com` name (#197). So **before the demo**, open the deployed site from the room's own network, on the laptop you will use on stage:
+
+1. Open the site and sign in. The map must load and the chat must connect.
+2. Join the video call for ten seconds.
+3. If either fails, switch the laptop to a **phone hotspot**, and check again. Use the hotspot on stage. Write the result here: ______
+
 ## Run it locally (no internet, no tunnel)
 
 Needs one laptop with the repository, the tools set up (`docs/SETUP-WINDOWS.md`), and a **tested** build. Do this once before the demo and write the date: ______ (**tried**).
 
 1. Open a terminal in the repository folder.
-2. Run `play.bat -Demo`. It builds what is stale, starts the server and the web app, and opens the GM and player pages with the demo campaign and its pictures. (It takes a few minutes the first time. Run it the day before so the build is done.)
-3. The GM page is `http://localhost:5173/?token=dev:mock-gm` and a player page is `http://localhost:5173/?token=dev:mock-player`. Open each in its own browser window, side by side. These links are for the laptop only: they never work on the real server.
+2. Run `play.bat -Demo`. It builds what is stale, starts the server and the web app, and opens the GM and player pages with the demo campaign and its pictures. It also prints a second player address. (It takes a few minutes the first time. Run it the day before so the build is done.)
+3. The GM page is `http://localhost:5173/?token=dev:mock-gm` and the player pages are `http://localhost:5173/?token=dev:mock-player` and `http://localhost:5173/?token=dev:mock-player-2`. Open each in its own browser window, side by side, and open the second player in a **private window** so the two do not share a sign-in. These links are for the laptop only: they never work on the real server.
 4. Run the script from the top. What changes:
    - **Video does not work** without the internet. Skip it, or show the recorded video for that part.
    - **The phone cannot reach `localhost`.** Use the browser's phone view instead (F12, then the device toolbar).
-   - There is **one player login** (`mock-player`) in this mode, so the two players share one view. Say so.
+   - There are **two player logins** here, like the real demo: `mock-player` (Aldric, Kael, Mordecai) and `mock-player-2` (Borin, Bronna). Adrian plays the second one in a private window.
 5. Close with the same ending.
 
 ## Play the recorded video (the last resort)

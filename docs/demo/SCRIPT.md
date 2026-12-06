@@ -13,27 +13,39 @@ Target length: **about 15 minutes** [AGREE: the real slot may be shorter].
 | 3:00 | The map | Henry (GM), Joe | The chapel map, the party, moving a token |
 | 4:30 | Rolls | Joe | Chat, and the 3D dice |
 | 6:00 | An attack | Joe (player), Henry (GM) | Click-to-attack, targeting, the save, damage, the health ring |
-| 8:30 | Conditions and timers | Henry | A condition goes on, then its timer ends |
+| 8:30 | Conditions | Henry | A condition goes on and comes off by hand |
 | 10:00 | GM tools | Henry | Undo and Re-roll from a result card |
 | 11:00 | Import | Henry | A Creature Cauldron file lands on the map |
 | 12:30 | Phone | Adrian | The same table on a phone |
 | 13:30 | Close | Joe | What is next after the class |
 
-**Proposed roles** [AGREE]: Joe leads and speaks, and plays a player on a laptop. Henry is the GM. Adrian is a player on a phone, and keeps the video call healthy.
+**Proposed roles** [AGREE]: Joe leads and speaks, and plays Player 1 on a laptop. Henry is the GM. Adrian is Player 2 on a phone, and keeps the video call healthy.
+
+**Who controls what** (the demo seed has three logins since #202):
+
+| Link | Plays |
+|---|---|
+| Mock GM | everything (Henry) |
+| Mock Player | Aldric, Kael, Mordecai (Joe) |
+| Mock Player 2 | Borin, Bronna (Adrian) |
+
+Each person uses their **own** link. Two people on one link share one video identity, and the second join kicks the first.
 
 ## Before the demo (do these in this order)
 
 Do all of it at least 30 minutes before. The server **resets to the seed whenever it restarts**, so restart it once at the end of the setup, then do not restart it again.
 
-1. **Deploy is current.** The latest `main` is built and deployed. Run the smoke test with the GM invite (`docs/DEPLOYMENT.md`, section 7). All steps say PASS.
+1. **Deploy is current.** The latest `main` is built and deployed. Run the smoke test with the GM invite (`docs/DEPLOYMENT.md`, section 7). All steps say PASS. Run it **off-screen**: it reads the invite from an environment variable, so the link is never printed, but do not paste the link on a shared screen.
 2. **Demo campaign is loaded.** `TT_SEED` points at the demo seed, and the six map and portrait pictures are in the asset folder (`docs/DEPLOYMENT.md`, "Use the demo campaign"). If the server printed `the seed names asset ... but it is not in the asset dir`, a picture is missing.
-3. **Invites are fresh and private.** Minted with `--seed` for the same seed. Each person has their own link. Nobody pastes a link in a public channel.
-4. **Restart the server** so the campaign is at the start: the party in the west room, nothing hurt, no encounter.
-5. **Each person opens their own link once**, to check it works. Do it in a clean browser window (not one with an old tab open).
+3. **Invites are fresh and private.** Minted with `--seed` for the same seed (three links: GM, Player, Player 2). The old links stopped working when the seed changed. Henry sends each person their new link privately. Nobody pastes a link in a public channel.
+4. **Restart the server** so the campaign is at the start: the party in the west room, nothing hurt.
+5. **Each person opens their own link once**, to check it works, in the browser they will use on stage. **Keep that tab.** Sign-in lasts per tab, so a new tab on stage is signed out. The app removes `#invite=` from the address bar, but the URL bar before the page loads, the history dropdown, or the chat the link came from can still show it. So sign in **before** you share your screen, and do not open the link from a chat on stage.
+5a. **Start the encounter now (Henry).** Initiative, then Start an encounter, with the party and the monsters (nine tokens). It is slow to do live, so do it here, after the restart and before the demo. Do not restart the server after this.
 6. **Video check.** Joe, Henry and Adrian join the call and talk for ten seconds. Then **leave the call**, so the demo shows the join. Allow camera and microphone in the browser now, so no permission box shows up on stage.
+6a. **Room network check.** Open the site from the room's own network on the stage laptop (`FALLBACK.md`, "Check the room's network before the demo"). If it fails, use a phone hotspot.
 7. **Phone check.** Adrian's phone is on **mobile data**, not the room's Wi-Fi, so it shows a real remote player. The page loads, the tabs at the bottom work.
 8. **Files ready on the GM laptop:** one Creature Cauldron file that is **not** already on the map. Use `integrations/cauldron-import/tests/samples/monster-stormhide-drake.json` (the Hexer, the Cinderkites and the Seer are already in the seed).
-9. **How to play card.** Each person closes it once, before the demo, so it does not cover the map. (To show it on purpose, open it from the "How to play" button.)
+9. **How to play card** (needs #199 to be merged; skip this step until it is). Each person closes it once, before the demo, so it does not cover the map. To show it on purpose, open it from the "How to play" button.
 10. **Quiet the screen.** Close other tabs, silence notifications, set the laptop to not sleep, zoom the browser so the back row can read it.
 11. **The fallback is ready.** The recorded video is on the laptop, and the local run is tested (`docs/demo/FALLBACK.md`).
 
@@ -49,7 +61,8 @@ Each part says who talks, what they do, what they say, and what to do if it goes
 
 ### 1:00 Setup (Joe, Henry, Adrian)
 
-- **Do:** Henry opens the GM link and Joe and Adrian open theirs. Each person signs in by the link alone, with no password. Adrian does the same on the phone.
+- **Do:** each person is already signed in from the checklist (their own tab, kept open). Say that sign-in is one private link, with no password. Adrian does the same on the phone.
+- **Do not** open a link on stage, and do not show the address bar before sign-in. Sign-in is per tab, so a fresh tab would be signed out.
 - **Say:** "Sign-in is one private link per person. It goes to the right role: Henry is the GM, we are players."
 - **Do:** everyone joins the video call. Show three tiles.
 - **Say:** "Video and voice are in the same page."
@@ -59,8 +72,8 @@ Each part says who talks, what they do, what they say, and what to do if it goes
 ### 3:00 The map (Henry as GM, Joe)
 
 - **Show:** the chapel map, the party tokens in the west room, the Cinderkites on the rubble, the Hexer at the altar.
-- **Do:** Joe drags his token (Aldric) a few cells east. Everyone sees it move.
-- **Say:** "Moves are checked by the server. Joe can move his own token, and only his."
+- **Do:** Joe drags Aldric across the room and up to cell (9,2), next to Cinderkite 1 on the rubble at (10,1). (A shorter move leaves the Longsword out of reach, and the attack card says `out_of_range`.) Everyone sees it move.
+- **Say:** "Moves are checked by the server. Joe can move his own tokens, Aldric, Kael and Mordecai, and nobody else's."
 - **Do:** Henry scrolls to zoom and drags the background to look around.
 - **Say (one line):** "The hidden monster is in the crypt. Only the GM can see it, and players cannot, even by looking at the page data."
 - **If it goes wrong:** if a token will not move, say "The server turned that move down" and show the message in Chat. That is the feature.
@@ -74,22 +87,23 @@ Each part says who talks, what they do, what they say, and what to do if it goes
 
 ### 6:00 An attack (Joe as player, Henry as GM)
 
-- **Do:** Joe opens **Sheet**, picks **Aldric Thorne**, and presses **Longsword**.
-- **Do:** he picks a target: clicks a Cinderkite on the map, or chooses it in the list. He presses **Confirm**.
+- **Do:** Aldric is already next to Cinderkite 1 from the map part. Joe opens **Sheet**, picks **Aldric Thorne**, and presses **Longsword**.
+- **Do:** he picks Cinderkite 1 as the target: clicks it on the map, or chooses it in the list. He presses **Confirm**.
 - **Show:** a result card in Chat: the attack roll, hit or miss, then damage. The Cinderkite's health ring changes.
 - **Say:** "The card says what happened in plain words, and every number is the server's."
-- **Do (the save):** Henry runs a monster ability against the party that asks for a saving throw. **[CHECK]** which ability to use: look at the Hexer's *Hex Bolt* and the Seer's *Mind Lash* and *Dread Pulse* in rehearsal, and write the answer here: `______`.
-- **Show:** the save result on the card, and the health ring on the party token.
+- **Do (the save):** Adrian casts **Sacred Flame** with **Bronna** on a Cinderkite (a DEX save, 60 feet). Bronna is Adrian's token. The Cinderkite makes the saving throw.
+- **Do not** use the Hexer's *Hex Bolt* or the Seer's *Mind Lash* for the save: they are attack rolls, not saves. And do not use the Seer's *Dread Pulse*: it is a real save, but a DC 16, 8d6 cone that would likely drop the party.
+- **Show:** the save result on the card, and the health ring on the Cinderkite.
 - **If a roll goes strangely:** that is fine to show. Henry uses **Undo** (next part).
 
-### 8:30 Conditions and timers (Henry)
+### 8:30 Conditions (Henry)
 
-- **Do:** Henry opens a character's **Sheet**, presses **Edit conditions**, and puts on a condition with a **one-round timer** (for example Poisoned). **[CHECK]** the exact steps and wording in rehearsal.
+- **Do:** Henry opens a character's **Sheet**, presses **Edit conditions**, and turns a condition on (for example Poisoned). **[CHECK]** the exact steps and wording in rehearsal.
 - **Show:** the condition on the sheet and on the token.
-- **Do:** end turns in **Initiative** until the timer ends. Start the encounter first from **Start an encounter** (choose the party and the monsters). **[CHECK]** how many turns this takes, so the demo does not drag. If it is too slow, start the encounter in the setup step.
-- **Show:** the condition goes away by itself, and Chat says so.
-- **Say:** "Timers run on the server too."
-- **If it goes wrong:** Henry removes the condition by hand from **Edit conditions** and says so.
+- **Do:** Henry turns it off again from **Edit conditions**.
+- **Say:** "The GM sets conditions, and everyone sees them at once."
+- **Do not** promise a timer. Edit conditions only turns a condition on or off. A timed condition comes only from an ability's apply-effect step during an encounter, and no ability in the demo seed has one. (If we want to show a timer, someone first adds a timed effect to one seed ability. That is a contracts or seed change and needs its own issue.)
+- **If it goes wrong:** Henry removes the condition by hand and says so.
 
 ### 10:00 GM tools (Henry)
 
@@ -108,7 +122,7 @@ Each part says who talks, what they do, what they say, and what to do if it goes
 
 ### 12:30 Phone (Adrian)
 
-- **Do:** hold the phone to the camera or share its screen. Show the tabs at the bottom (Chat, Sheet, Initiative, Video, Tools). Open **Sheet**. Show the **"Your turn"** strip if it is Adrian's turn.
+- **Do:** hold the phone to the camera or share its screen. Show the tabs at the bottom (Chat, Sheet, Initiative, Video, Tools). Open **Sheet**. The **"Your turn"** strip shows only if it is Adrian's turn, and only once #199 is merged. Do not count on it.
 - **Say:** "Same table, same rules, on a phone."
 - **If the phone cannot connect:** use the browser's phone view on a laptop (F12, then the device toolbar). Say that is what it is. See `FALLBACK.md`.
 
@@ -135,7 +149,7 @@ Timing per part (fill in on each run):
 | The map | 1:30 | | |
 | Rolls | 1:30 | | |
 | An attack | 2:30 | | |
-| Conditions and timers | 1:30 | | |
+| Conditions | 1:30 | | |
 | GM tools | 1:00 | | |
 | Import | 1:30 | | |
 | Phone | 1:00 | | |
