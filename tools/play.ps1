@@ -28,6 +28,7 @@ $serverPort = 8788
 $webPort = $WebPort
 $gmUrl = "http://localhost:$webPort/?token=dev:mock-gm"
 $playerUrl = "http://localhost:$webPort/?token=dev:mock-player"
+$player2Url = "http://localhost:$webPort/?token=dev:mock-player-2"   # the demo seed's second player
 $total = 7
 $demoSeed = Join-Path $root 'contracts\fixtures\seeds\demo-campaign.json'
 $demoAssets = Join-Path $root 'contracts\fixtures\seeds\demo-assets'
@@ -345,6 +346,9 @@ Write-Host ''
 Write-Host 'Ready to play test.' -ForegroundColor Green
 Write-Host "  GM:     $gmUrl"
 Write-Host "  Player: $playerUrl"
+if ($Demo) {
+    Write-Host "  Player 2: $player2Url (open it in a private window)"
+}
 Write-Host ''
 Write-Host 'To stop: close the "Tome & Tile server" and "Tome & Tile web" windows.'
 exit 0

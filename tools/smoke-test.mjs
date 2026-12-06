@@ -4,7 +4,7 @@
 // (it uses web/'s @bufbuild/protobuf and TypeScript). Nothing is added to any
 // package.json.
 //
-//   node tools/smoke-test.mjs --socket wss://api.tt.example.com/ws --invite <link-or-secret>
+//   node tools/smoke-test.mjs --socket wss://tt-api.example.com/ws --invite <link-or-secret>
 //   node tools/smoke-test.mjs --socket ws://127.0.0.1:8788/ws --token dev:mock-gm   # local, TT_DEV_AUTH=1
 //
 // The invite can also come from the TT_SMOKE_INVITE environment variable, which keeps
@@ -101,8 +101,19 @@ let credential = args.get('token') ?? '';
 const inviteArg = args.get('invite') ?? process.env.TT_SMOKE_INVITE ?? '';
 if (!credential && inviteArg) {
 	// A pasted link is `https://site/#invite=<secret>`; a bare secret works too.
-	const at = inviteArg.indexOf('#invite=');
-	credential = at >= 0 ? inviteArg.slice(at + '#invite='.length) : inviteArg;
+	// Some terminals (Git Bash's mintty, for one) wrap pasted text in bracketed-paste
+	// markers (ESC[200~ ... ESC[201~) that `read` keeps, so drop those, then keep only
+	// the secret's own characters (base64url) so nothing trailing is sent with it.
+	const cleaned = inviteArg.replace(/\x1b\[20[01]~/g, '').trim();
+	const at = cleaned.indexOf('#invite=');
+	const tail = at >= 0 ? cleaned.slice(at + '#invite='.length) : cleaned;
+	credential = tail.match(/^[A-Za-z0-9_-]*/)[0];
+	if (credential.length !== 43) {
+		console.error(
+			`smoke-test: warning: the invite secret is ${credential.length} characters; a minted secret is 43. ` +
+				'Check the pasted link (the secret itself is not printed).'
+		);
+	}
 }
 if (!credential) usage('give --invite (or --token for dev sign-in)');
 credential = credential.trim();

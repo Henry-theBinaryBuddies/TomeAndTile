@@ -2,6 +2,10 @@
 # (or merge the ingress rule into the one the other app already uses) and replace
 # the placeholders. See docs/DEPLOYMENT.md.
 #
+# Only for a tunnel configured on the server. If /etc/cloudflared holds just a `token`
+# file, the tunnel is managed in the Cloudflare dashboard: add the hostname there
+# instead (docs/DEPLOYMENT.md section 5) and do not create this file.
+#
 # WebSockets pass through a Cloudflare Tunnel by default: there is nothing to enable
 # for /ws, and no extra header settings are needed.
 tunnel: <TUNNEL-ID>
@@ -9,7 +13,7 @@ credentials-file: /etc/cloudflared/<TUNNEL-ID>.json
 
 ingress:
   # The API hostname (the same one as TT_PUBLIC_URL in server.env).
-  - hostname: api.tt.example.com
+  - hostname: tt-api.example.com
     service: http://127.0.0.1:8788   # TT_PORT in server.env
   # Required last rule: anything else gets a 404.
   - service: http_status:404

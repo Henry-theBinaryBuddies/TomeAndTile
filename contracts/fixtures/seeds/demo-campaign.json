@@ -11,6 +11,12 @@
       "displayName": "Mock Player",
       "role": "ROLE_PLAYER",
       "online": true
+    },
+    {
+      "userId": "mock-player-2",
+      "displayName": "Mock Player 2",
+      "role": "ROLE_PLAYER",
+      "online": true
     }
   ],
   "scenes": [
@@ -75,7 +81,7 @@
       "healthState": "HEALTH_STATE_HEALTHY",
       "hpCurrent": 52,
       "hpMax": 52,
-      "controllerUserIds": ["mock-player"]
+      "controllerUserIds": ["mock-player-2"]
     },
     {
       "tokenId": "token-bronna",
@@ -94,7 +100,7 @@
       "healthState": "HEALTH_STATE_HEALTHY",
       "hpCurrent": 27,
       "hpMax": 27,
-      "controllerUserIds": ["mock-player"]
+      "controllerUserIds": ["mock-player-2"]
     },
     {
       "tokenId": "token-kael",
