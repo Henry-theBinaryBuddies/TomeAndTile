@@ -11,8 +11,11 @@ import {
 	joinLabel,
 	micButtonLabel,
 	reconnectCounter,
+	JOIN_NOW_AFTER_TRIES,
+	JOIN_NOW_TEXT,
 	REJOIN_TEXT,
 	RECONNECTING_TEXT,
+	STOP_TRYING_NOTE,
 	shownParticipant,
 	showFailure,
 	showAudioPrompt,
@@ -230,23 +233,51 @@ describe('callView (#186)', () => {
 			expect(v.joinLabel).toBe(joinLabel(status));
 			expect(v.joinDisabled).toBe(joinDisabled(status));
 			expect(v.showStopTrying).toBe(false);
-			expect(v.offerRejoin).toBe(false);
+			expect(v.stopNote).toBe('');
 		}
 	});
 
-	it('says the call dropped while it retries between tries, and offers Join now and Stop trying', () => {
-		const v = callView(slice({ reconnecting: true, reconnectAttempt: 2 }));
-		expect(v.statusLine).toBe(RECONNECTING_TEXT);
+	it('does not offer Join now in the first tries, so a press cannot end the retries early', () => {
+		for (let attempt = 1; attempt < JOIN_NOW_AFTER_TRIES; attempt++) {
+			const v = callView(slice({ reconnecting: true, reconnectAttempt: attempt }));
+			expect(v.statusLine).toBe(RECONNECTING_TEXT);
+			expect(v.joinLabel).not.toBe('Join now');
+			expect(v.joinDisabled).toBe(true);
+			expect(v.showStopTrying).toBe(true);
+		}
+	});
+
+	it('offers Join now after a few tries, and says it tries only once', () => {
+		const v = callView(slice({ reconnecting: true, reconnectAttempt: JOIN_NOW_AFTER_TRIES }));
+		expect(v.statusLine).toBe(RECONNECTING_TEXT + JOIN_NOW_TEXT);
+		expect(v.statusLine).toMatch(/tries once/);
 		expect(v.joinLabel).toBe('Join now');
 		expect(v.joinDisabled).toBe(false);
 		expect(v.showStopTrying).toBe(true);
 	});
 
-	it('disables the button while a retry is in flight', () => {
-		const v = callView(slice({ reconnecting: true, status: 'connecting', reconnectAttempt: 1 }));
-		expect(v.joinLabel).toBe('Joining…');
+	it('disables the button while a retry is in flight, however many tries there were', () => {
+		for (const attempt of [1, 5]) {
+			const v = callView(slice({ reconnecting: true, status: 'connecting', reconnectAttempt: attempt }));
+			expect(v.joinLabel).toBe('Joining…');
+			expect(v.joinDisabled).toBe(true);
+			expect(v.showStopTrying).toBe(true);
+		}
+	});
+
+	it('says what Stop trying does to the microphone', () => {
+		const v = callView(slice({ reconnecting: true, reconnectAttempt: 1 }));
+		expect(v.stopNote).toBe(STOP_TRYING_NOTE);
+		expect(v.stopNote).toMatch(/microphone starts on/);
+	});
+
+	it('does not say it is trying while the call is being left', () => {
+		const v = callView(slice({ reconnecting: true, status: 'leaving', reconnectAttempt: 2 }));
+		expect(v.statusLine).toBe(statusText('leaving'));
+		expect(v.statusLine).not.toMatch(/trying/i);
+		expect(v.joinLabel).toBe('Leaving…');
 		expect(v.joinDisabled).toBe(true);
-		expect(v.showStopTrying).toBe(true);
+		expect(v.showStopTrying).toBe(false);
 	});
 
 	it('keeps the announcement free of the counter, so it is not read out at every try', () => {
@@ -256,24 +287,29 @@ describe('callView (#186)', () => {
 		expect(a).not.toMatch(/\d/);
 	});
 
-	it('offers a one-tap rejoin after a reload, and says the devices stay off', () => {
+	it('offers a one-tap rejoin after a reload, without claiming the call was certainly open', () => {
 		const v = callView(slice({ wasInCall: true }));
-		expect(v.offerRejoin).toBe(true);
 		expect(v.joinLabel).toBe('Rejoin call');
 		expect(v.joinDisabled).toBe(false);
 		expect(v.statusLine).toBe(REJOIN_TEXT);
-		expect(REJOIN_TEXT).toMatch(/camera and microphone stay off/);
+		expect(REJOIN_TEXT).toMatch(/^You may have been in a call/);
+	});
+
+	it('says the camera stays off and the microphone follows the last choice', () => {
+		expect(REJOIN_TEXT).toMatch(/camera stays off/);
+		expect(REJOIN_TEXT).toMatch(/microphone follows your last choice/);
+		expect(REJOIN_TEXT).not.toMatch(/until you rejoin/);
 	});
 
 	it('does not offer the rejoin once a join is under way or the call is joined', () => {
-		expect(callView(slice({ wasInCall: true, status: 'connecting' })).offerRejoin).toBe(false);
-		expect(callView(slice({ wasInCall: true, status: 'joined' })).offerRejoin).toBe(false);
+		expect(callView(slice({ wasInCall: true, status: 'connecting' })).joinLabel).toBe('Joining…');
+		expect(callView(slice({ wasInCall: true, status: 'joined' })).joinLabel).toBe('Leave call');
 	});
 
 	it('prefers the reconnecting view when both flags are set', () => {
 		const v = callView(slice({ wasInCall: true, reconnecting: true, reconnectAttempt: 1 }));
 		expect(v.statusLine).toBe(RECONNECTING_TEXT);
-		expect(v.offerRejoin).toBe(false);
+		expect(v.joinLabel).not.toBe('Rejoin call');
 	});
 });
 

@@ -92,7 +92,12 @@
 			{call.joinLabel}
 		</button>
 		{#if call.showStopTrying}
-			<button type="button" disabled={busyAction} onclick={onStopTrying}>Stop trying</button>
+			<button
+				type="button"
+				aria-describedby="video-stop-note"
+				disabled={busyAction}
+				onclick={onStopTrying}>Stop trying</button
+			>
 		{/if}
 		<button
 			type="button"
@@ -112,6 +117,7 @@
 
 	<p class="note" id="video-controls-note">{inCall && controls.enabled ? '' : controls.reason}</p>
 	<p class="status" role="status" aria-live="polite">{call.statusLine}</p>
+	{#if call.stopNote}<p class="note" id="video-stop-note">{call.stopNote}</p>{/if}
 	{#if counter}<p class="counter">{counter}</p>{/if}
 	{#if showFailure($callState) && $callState.failure}
 		<p class="error" role="alert">{failureText($callState.failure.kind)}</p>

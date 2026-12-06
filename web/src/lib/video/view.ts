@@ -65,30 +65,46 @@ export interface CallView {
 	joinDisabled: boolean;
 	/** True while the module is retrying on its own: show a way to stop it. */
 	showStopTrying: boolean;
-	/** True for a reload that interrupted a call: say so, and offer the one-tap rejoin. */
-	offerRejoin: boolean;
+	/** What Stop trying does to the microphone. Empty unless Stop trying is shown. */
+	stopNote: string;
 }
 
 type CallStateSlice = Pick<MediaClientState, 'status' | 'reconnecting' | 'reconnectAttempt' | 'wasInCall'>;
 
+/**
+ * "Join now" is hidden until this many tries have been scheduled. A press there is a new first
+ * join, which does not retry: if the game socket is still down it fails once and the retries
+ * stop for good. Early on, the automatic tries are the better bet.
+ */
+export const JOIN_NOW_AFTER_TRIES = 3;
+
 export const RECONNECTING_TEXT = 'The call dropped. Trying to get back in…';
-export const REJOIN_TEXT = 'You were in a call before this page was closed or reloaded. Your camera and microphone stay off until you rejoin.';
+export const JOIN_NOW_TEXT = ' Join now tries once. If that fails, it stops trying.';
+export const STOP_TRYING_NOTE =
+	'Stop trying ends the call. When you join again, your microphone starts on.';
+// "May", because the flag is shared by every tab and campaign in this browser, so it can be stale.
+export const REJOIN_TEXT =
+	'You may have been in a call before this page was closed or reloaded. If you rejoin, your camera stays off and your microphone follows your last choice.';
 
 /**
  * How the panel describes the call. While the module retries on its own (`reconnecting`), the
  * status is idle between tries, so the plain status would say nothing; here it says the call
- * dropped and that it is trying. Pressing the main button then is a deliberate new join (the
- * module clears its retry), and "Stop trying" leaves the call. After a reload that interrupted a
- * call (`wasInCall`), nothing joins by itself: the panel only says so and offers "Rejoin call".
+ * dropped and that it is trying. "Join now" comes only after a few tries (a press there is a
+ * deliberate new join that does not retry), and "Stop trying" leaves the call. While the call is
+ * being left the plain status wins, so it never says "trying" about a call that is ending. After a
+ * reload that interrupted a call (`wasInCall`), nothing joins by itself: the panel says the call
+ * may have been open and offers "Rejoin call".
  */
 export function callView(state: CallStateSlice): CallView {
-	if (state.reconnecting) {
+	if (state.reconnecting && state.status !== 'leaving') {
+		const joining = state.status === 'connecting';
+		const canJoinNow = !joining && state.reconnectAttempt >= JOIN_NOW_AFTER_TRIES;
 		return {
-			statusLine: RECONNECTING_TEXT,
-			joinLabel: state.status === 'connecting' ? 'Joining…' : 'Join now',
-			joinDisabled: state.status === 'connecting',
+			statusLine: canJoinNow ? RECONNECTING_TEXT + JOIN_NOW_TEXT : RECONNECTING_TEXT,
+			joinLabel: joining ? 'Joining…' : canJoinNow ? 'Join now' : 'Trying to rejoin…',
+			joinDisabled: !canJoinNow,
 			showStopTrying: true,
-			offerRejoin: false
+			stopNote: STOP_TRYING_NOTE
 		};
 	}
 	if (state.wasInCall && state.status === 'idle') {
@@ -97,7 +113,7 @@ export function callView(state: CallStateSlice): CallView {
 			joinLabel: 'Rejoin call',
 			joinDisabled: false,
 			showStopTrying: false,
-			offerRejoin: true
+			stopNote: ''
 		};
 	}
 	return {
@@ -105,7 +121,7 @@ export function callView(state: CallStateSlice): CallView {
 		joinLabel: joinLabel(state.status),
 		joinDisabled: joinDisabled(state.status),
 		showStopTrying: false,
-		offerRejoin: false
+		stopNote: ''
 	};
 }
 
