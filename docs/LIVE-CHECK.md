@@ -27,7 +27,7 @@ Tick each one, and note anything odd next to it.
 
 ### 2. Moving tokens
 - [ ] **P1** drags Aldric a few cells: everyone sees him move.
-- [ ] **P1** tries to drag Borin (P2's): refused, with a "Move refused" notice. If there's no P2, try a Cinderkite instead.
+- [ ] **P1** tries to drag Borin (P2's): Borin stays put and the map pans instead, because a player can't pick up a token they don't control. If there's no P2, try a Cinderkite instead.
 - [ ] **P2** drags Bronna: everyone sees it.
 - [ ] **GM** moves a Cinderkite: everyone sees it.
 
@@ -42,11 +42,11 @@ Tick each one, and note anything odd next to it.
 
 ### 5. An attack
 - [ ] **P1** moves Aldric next to Cinderkite 1 (on the rubble at the top of the nave).
-- [ ] **P1**: **Sheet** → Aldric → **Longsword** → tap Cinderkite 1. A result card appears for everyone, and the Cinderkite's health ring changes on a hit. If the card asks for a **Confirm**, whoever it names presses it.
-- [ ] **GM** presses **Undo** on that card: the hit is taken back for everyone.
+- [ ] **P1**: **Sheet** → Aldric → **Longsword** → tap Cinderkite 1 → **Confirm** (in the Sheet). A result card appears for everyone, and the Cinderkite's health ring changes on a hit. If the card asks for a **Confirm**, whoever it names presses it.
+- [ ] **GM** presses **Undo** on that card, then **Yes**: the card says "Undone" and the hit is taken back for everyone.
 
 ### 6. An encounter
-- [ ] **GM**: **Initiative** → **Start an encounter** with the party and the two Cinderkites. Everyone sees the turn order.
+- [ ] **GM**: **Initiative** → **Start an encounter**, tick the party and the two Cinderkites, then **Start encounter**. Everyone sees the turn order. Players see exact hit points only for their own characters.
 - [ ] Whoever's turn it is presses **End turn**, twice or so: the turn moves on for everyone.
 - [ ] **GM**: **End encounter** → **Yes, end it**.
 
