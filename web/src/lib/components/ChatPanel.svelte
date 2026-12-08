@@ -19,9 +19,11 @@
 	import { showOverrides } from '../chat';
 	import RollCard from './RollCard.svelte';
 	import { getAnimateDiceSetting } from '../dice3d';
+	import { getSoundEffectsSetting } from '../sound';
 
 	const client = getGameClient();
 	const animateDice = getAnimateDiceSetting();
+	const soundEffects = getSoundEffectsSetting();
 	const { state: panelState, connection, lastRejection, signInRefused } = client;
 
 	const isGm = $derived($panelState.role === Role.GM);
@@ -251,6 +253,14 @@
 					<span>Animate dice</span>
 				</label>
 			{/if}
+			<label class="check sound">
+				<input
+					type="checkbox"
+					checked={$soundEffects}
+					onchange={(e) => soundEffects.set(e.currentTarget.checked)}
+				/>
+				<span>Sound effects</span>
+			</label>
 			<button type="submit">Roll</button>
 		</form>
 	</details>
@@ -334,7 +344,8 @@
 			'dice dice go'
 			'mode label label'
 			'hide hide hide'
-			'anim anim anim';
+			'anim anim anim'
+			'sound sound sound';
 		gap: 0.6rem;
 		align-items: end;
 	}
@@ -363,6 +374,9 @@
 	}
 	.roll-form label.animate {
 		grid-area: anim;
+	}
+	.roll-form label.sound {
+		grid-area: sound;
 	}
 	.roll-form button {
 		grid-area: go;
