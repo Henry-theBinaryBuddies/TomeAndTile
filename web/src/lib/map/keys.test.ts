@@ -3,6 +3,7 @@ import {
 	createStepThrottle,
 	focusIsOnMap,
 	NUDGE_INTERVAL_MS,
+	shouldBlurOnMapPress,
 	stepForKeyEvent,
 	type KeyLike
 } from './keys';
@@ -163,5 +164,22 @@ describe('createStepThrottle', () => {
 		t.accept(true);
 		expect(t.step({ dx: 1, dy: 0 })).toBe('sent');
 		expect(t.sent).toEqual([[1, 0]]);
+	});
+});
+
+describe('shouldBlurOnMapPress', () => {
+	it('releases focus held by any element outside the map', () => {
+		for (const tag of ['INPUT', 'TEXTAREA', 'BUTTON', 'A', 'DIV']) {
+			expect(shouldBlurOnMapPress(el(tag))).toBe(true);
+		}
+		// The Splitter and panel grips are tabindex elements, not form controls.
+		expect(shouldBlurOnMapPress(el('DIV'))).toBe(true);
+	});
+
+	it('leaves the page and anything inside the map alone', () => {
+		expect(shouldBlurOnMapPress(el('BODY'))).toBe(false);
+		expect(shouldBlurOnMapPress(el('HTML'))).toBe(false);
+		expect(shouldBlurOnMapPress(el('CANVAS', ['#map']))).toBe(false);
+		expect(shouldBlurOnMapPress(null)).toBe(false);
 	});
 });

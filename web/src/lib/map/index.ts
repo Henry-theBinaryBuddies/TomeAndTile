@@ -13,6 +13,7 @@ export {
 	createStepThrottle,
 	focusIsOnMap,
 	NUDGE_INTERVAL_MS,
+	shouldBlurOnMapPress,
 	stepForKeyEvent,
 	type KeyLike,
 	type Step,

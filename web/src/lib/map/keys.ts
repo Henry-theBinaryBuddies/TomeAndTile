@@ -60,6 +60,22 @@ export function focusIsOnMap(target: unknown): boolean {
 	return el.closest(OWN_KEYS) === null;
 }
 
+/**
+ * Whether a press on the map should take focus off the element that has it. Anything outside
+ * the map goes (a text box, a button, a link, a panel grip, the Splitter), so focus returns to
+ * the page and `focusIsOnMap` accepts the next key. The renderer stops the default on
+ * pointerdown, so the browser would otherwise leave focus where it was. Focus already on the
+ * page or inside the map stays put.
+ */
+export function shouldBlurOnMapPress(active: unknown): boolean {
+	if (active === null || typeof active !== 'object') return false;
+	const el = active as ElementLike;
+	const tag = (el.tagName ?? '').toLowerCase();
+	if (tag === 'body' || tag === 'html' || tag === '') return false;
+	if (typeof el.closest !== 'function') return false;
+	return el.closest('#map') === null;
+}
+
 /** The step a key press asks for, or null if it is not for the map. */
 export function stepForKeyEvent(e: KeyLike): Step | null {
 	if (e.defaultPrevented || e.isComposing) return null;

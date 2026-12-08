@@ -10,6 +10,7 @@
 	import {
 		createMapController,
 		createStepThrottle,
+		shouldBlurOnMapPress,
 		startRenderer,
 		stepForKeyEvent,
 		type Step,
@@ -69,14 +70,12 @@
 		if (stepToken(step) !== 'refused') e.preventDefault();
 	}
 
-	// The renderer stops the default on pointerdown, so the browser would leave focus in the chat
-	// box after a click on the map and the next W would be typed there. Move focus off any text
-	// control outside the map so the keys reach the token.
-	function leaveTextFocus(): void {
+	// The renderer stops the default on pointerdown, so the browser would leave focus where it was
+	// after a click on the map (a chat box, a button, a link, a panel grip, the Splitter) and the
+	// next W would go there. Move focus off anything outside the map so the keys reach the token.
+	function leaveOtherFocus(): void {
 		const active = document.activeElement;
-		if (!(active instanceof HTMLElement) || active === document.body) return;
-		if (active.closest('#map') !== null) return;
-		if (active.matches('input, textarea, select, [contenteditable]')) active.blur();
+		if (active instanceof HTMLElement && shouldBlurOnMapPress(active)) active.blur();
 	}
 
 	onMount(() => {
@@ -113,7 +112,7 @@
 			(dx, dy) => controller.nudgeSelected(dx, dy),
 			() => performance.now()
 		);
-		target.addEventListener('pointerdown', leaveTextFocus);
+		target.addEventListener('pointerdown', leaveOtherFocus);
 		const stopPicking = followTargeting(controller);
 		const stopWatching = endTargetingWhenGone(getGameClient().state);
 		const observer = new ResizeObserver(() => controller.resize());
@@ -123,7 +122,7 @@
 		window.addEventListener('resize', onWindowResize);
 		return () => {
 			stepToken = null;
-			target.removeEventListener('pointerdown', leaveTextFocus);
+			target.removeEventListener('pointerdown', leaveOtherFocus);
 			stopPicking();
 			stopWatching();
 			window.removeEventListener('resize', onWindowResize);
