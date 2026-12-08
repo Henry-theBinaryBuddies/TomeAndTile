@@ -127,4 +127,40 @@ describe('watchFacing', () => {
 		expect(el.count('loadedmetadata')).toBe(0);
 		expect(el.count('resize')).toBe(0);
 	});
+
+	it('picks up a camera switch that lands long after the queued frames', () => {
+		vi.useFakeTimers();
+		try {
+			const queue: Array<() => void> = [];
+			vi.stubGlobal('requestAnimationFrame', (cb: () => void) => queue.push(cb));
+			vi.stubGlobal('cancelAnimationFrame', () => {});
+			const el = fakeElement('user');
+			const seen: boolean[] = [];
+			const action = watchFacing(el as unknown as HTMLMediaElement, {
+				version: 1,
+				onChange: (b) => seen.push(b)
+			});
+			action.update({ version: 2, onChange: (b) => seen.push(b) });
+			while (queue.length) queue.shift()!();
+			expect(seen.at(-1)).toBe(false);
+			// The new track lands hundreds of ms later, with no media event.
+			vi.advanceTimersByTime(600);
+			el.srcObject = streamWith('environment');
+			expect(seen.at(-1)).toBe(false);
+			vi.advanceTimersByTime(250);
+			expect(seen.at(-1)).toBe(true);
+			// Polling stops after about 3 s and on destroy.
+			vi.advanceTimersByTime(5000);
+			const n = seen.length;
+			vi.advanceTimersByTime(1000);
+			expect(seen.length).toBe(n);
+			action.update({ version: 3, onChange: (b) => seen.push(b) });
+			action.destroy();
+			const m = seen.length;
+			vi.advanceTimersByTime(1000);
+			expect(seen.length).toBe(m);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });

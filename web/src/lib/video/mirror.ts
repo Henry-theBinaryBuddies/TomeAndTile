@@ -6,6 +6,9 @@
 type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 const KEY_PREFIX = 'tt:video-flip:v1:';
+// After an update, look again every 250 ms for 3 s: a camera switch finishes after the selection changes.
+const POLL_MS = 250;
+const POLL_COUNT = 12;
 
 /** The back camera of a phone (`facingMode` 'environment'). A missing value counts as front. */
 export function isBackCamera(element: { srcObject?: unknown }): boolean {
@@ -63,7 +66,8 @@ export function flipButtonLabel(name: string): string {
  * Svelte action: tells `onChange` whether the element is showing a back camera, now and whenever
  * the stream's metadata loads (the track is attached by the `track` action just before this runs).
  * Change `version` to check again. A camera switch mid-call swaps the track inside the same stream
- * without a metadata event, so each update also re-checks on the next two animation frames, and
+ * without a metadata event, and a real device switch takes far longer than two frames, so each
+ * update also re-checks on the next two animation frames and then every 250 ms for about 3 s;
  * 'playing' re-checks too.
  */
 export function watchFacing(
@@ -85,17 +89,33 @@ export function watchFacing(
 			})
 		);
 	}
+	let timer: ReturnType<typeof setInterval> | undefined;
+	function stopPolling() {
+		if (timer !== undefined) clearInterval(timer);
+		timer = undefined;
+	}
+	function poll() {
+		stopPolling();
+		let left = POLL_COUNT;
+		timer = setInterval(() => {
+			check();
+			if (--left <= 0) stopPolling();
+		}, POLL_MS);
+	}
 	const events = ['loadedmetadata', 'resize', 'playing'];
 	for (const name of events) element.addEventListener(name, check);
 	check();
 	checkSoon();
+	poll();
 	return {
 		update(next: typeof params) {
 			current = next;
 			check();
 			checkSoon();
+			poll();
 		},
 		destroy() {
+			stopPolling();
 			for (const name of events) element.removeEventListener(name, check);
 			if (typeof caf === 'function') for (const id of frames) caf(id);
 		}
