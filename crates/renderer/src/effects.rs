@@ -385,6 +385,12 @@ impl Instance {
                         1.0 - (u - SLASH_MS) / (self.duration_ms - SLASH_MS).max(1.0)
                     };
                     let r = self.radius * SLASH_RADIUS_FACTOR;
+                    // A hot core under the arc makes the strike brighter.
+                    q.push(glow(
+                        at,
+                        r * 0.45,
+                        with_alpha(whiter(self.color, 0.6), dim * fade * 0.8),
+                    ));
                     q.push(Quad {
                         shape: GlowShape::Arc,
                         center: at,
@@ -488,9 +494,9 @@ fn push_bolt(q: &mut Vec<Quad>, from: Pt, to: Pt, p: f64, width: f64, color: Col
 fn push_impact(q: &mut Vec<Quad>, at: Pt, v: f64, inst: &Instance, impact: Impact) {
     let v = v.clamp(0.0, 1.0);
     let (scale, dim) = match impact {
-        Impact::Critical => (1.5, 1.0),
+        Impact::Critical => (2.0, 1.0),
         Impact::Resisted => (0.6, 0.55),
-        Impact::Hit | Impact::Miss => (1.0, 1.0),
+        Impact::Hit | Impact::Miss => (1.35, 1.0),
     };
     let r = inst.radius.max(inst.cell * 0.3) * scale;
     let fade = (1.0 - v).powf(1.5) * dim;
@@ -502,7 +508,7 @@ fn push_impact(q: &mut Vec<Quad>, at: Pt, v: f64, inst: &Instance, impact: Impac
     if v < 0.35 {
         q.push(glow(
             at,
-            r * 0.4,
+            r * 0.5,
             with_alpha(whiter(inst.color, 0.7), dim * (1.0 - v / 0.35)),
         ));
     }

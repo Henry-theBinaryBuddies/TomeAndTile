@@ -495,7 +495,7 @@ fn every_effect_is_short() {
     o.dropped_to_zero = true;
     let res = resolution("r", "src", vec![o, outcome("near", HitOutcome::Hit, None)]);
     for i in plan_on(&board(), &res) {
-        assert!((250.0..=1500.0).contains(&i.duration_ms), "{i:?}");
+        assert!((250.0..=1420.0).contains(&i.duration_ms), "{i:?}");
     }
 }
 
@@ -618,10 +618,11 @@ fn late_events_count_as_replays() {
 #[test]
 fn the_replay_base_rises_slowly_and_resets() {
     let mut fx = Effects::default();
-    assert!(fx.observe(50_000, 51_000.0)); // base lag 1 s
-                                           // The lag jumps by 10 s (a clock step): first a replay...
+    // Base lag 1 s.
+    assert!(fx.observe(50_000, 51_000.0));
+    // The lag jumps by 10 s (a clock step): first a replay...
     assert!(!fx.observe(60_000, 71_000.0));
-    // ...but after a few minutes of live events the base has caught up.
+    // ...but after several minutes of idle host time the base has caught up.
     assert!(fx.observe(600_000, 611_000.0));
     // A replay burst right after still counts as old.
     assert!(!fx.observe(550_000, 611_100.0));
@@ -720,4 +721,32 @@ fn hostile_numbers_do_not_panic_or_leak_nan() {
             }
         }
     }
+}
+
+#[test]
+fn the_impact_burst_is_bigger_than_the_old_one() {
+    let res = resolution(
+        "r",
+        "src",
+        vec![outcome("far", HitOutcome::Hit, Some(DamageType::Fire))],
+    );
+    let out = plan_on(&board(), &res);
+    let (radius, _) = peak_glow(&out[0]);
+    // The old burst peaked at 1.3 x the larger of token radius and 0.3 cell.
+    assert!(radius > CELL * 0.3 * 1.3 * 1.2, "{radius}");
+}
+
+#[test]
+fn the_slash_has_a_hot_core() {
+    let out = plan_on(
+        &board(),
+        &resolution(
+            "r",
+            "src",
+            vec![outcome("near", HitOutcome::Hit, Some(DamageType::Slashing))],
+        ),
+    );
+    let quads = out[0].quads_at(out[0].start_ms + 50.0);
+    assert!(quads.iter().any(|q| q.shape == GlowShape::Glow));
+    assert!(quads.iter().any(|q| q.shape == GlowShape::Arc));
 }
