@@ -968,6 +968,21 @@ fn scenarios() -> Vec<Scenario> {
                 (PL, end_turn("$ENC")),
             ],
         ),
+        s(
+            "Q13 hidden goblin first: the players' copy is renumbered",
+            &c0,
+            |_, t| hide(t, "token-goblin"),
+            vec![
+                // All roll 1: goblin 3 (before brannoch by list order),
+                // brannoch 3, aria 1. Full order goblin 0, brannoch 1, aria 2;
+                // the player's copy is brannoch 0, aria 1, turn past the end.
+                (GM, start(&["token-goblin", "token-brannoch", "token-aria"])),
+                // Goblin to brannoch: full turn 1, the player's turn 0.
+                (GM, end_turn("$ENC")),
+                // Brannoch to aria: full turn 2, the player's turn 1.
+                (GM, end_turn("$ENC")),
+            ],
+        ),
         // ---- MoveTokenIntent
         s(
             "M01 player moves an uncontrolled token",
@@ -2006,6 +2021,24 @@ fn the_scenarios_cover_the_items_of_the_issue() {
         player.contains("encounter $ENC scenescene-mock round1 turn1 [(\"token-brannoch\", 3, 0)]"),
         "{t}"
     );
+    // #207: a visible combatant after a hidden one is renumbered in the
+    // player's copy, and the turn index is remapped to its place there.
+    let t = run("Q13 ");
+    let gm_enc = |turn: u32| {
+        format!("GM seq{} by mock-gm intent'step{}' scene'scene-mock' W[] | encounter $ENC scenescene-mock round1 turn{turn} [(\"token-goblin\", 3, 0), (\"token-brannoch\", 3, 1), (\"token-aria\", 1, 2)]", turn + 4, turn + 1)
+    };
+    let pl_enc = |seq: u32, turn: u32| {
+        format!("PL seq{seq} by mock-gm intent'step{}' scene'scene-mock' W[] | encounter $ENC scenescene-mock round1 turn{turn} [(\"token-brannoch\", 3, 0), (\"token-aria\", 1, 1)]", seq - 3)
+    };
+    // The goblin's turn: past the end of the player's copy.
+    assert!(t.contains(&gm_enc(0)), "{t}");
+    assert!(t.contains(&pl_enc(4, 2)), "{t}");
+    // Brannoch's turn: full order 1 and turn 1, the player's order 0 and turn 0.
+    assert!(t.contains(&gm_enc(1)), "{t}");
+    assert!(t.contains(&pl_enc(5, 0)), "{t}");
+    // Aria's turn: full turn 2, the player's turn 1.
+    assert!(t.contains(&gm_enc(2)), "{t}");
+    assert!(t.contains(&pl_enc(6, 1)), "{t}");
 }
 
 // ------------------------------------------------------- the wire, both sides
