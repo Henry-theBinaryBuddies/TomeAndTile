@@ -495,7 +495,7 @@ fn every_effect_is_short() {
     o.dropped_to_zero = true;
     let res = resolution("r", "src", vec![o, outcome("near", HitOutcome::Hit, None)]);
     for i in plan_on(&board(), &res) {
-        assert!((250.0..=1200.0).contains(&i.duration_ms), "{i:?}");
+        assert!((250.0..=1500.0).contains(&i.duration_ms), "{i:?}");
     }
 }
 
@@ -613,6 +613,48 @@ fn late_events_count_as_replays() {
     assert!(fx.observe(52_500, 55_000.0));
     // Events without a time are taken as live.
     assert!(fx.observe(0, 60_000.0));
+}
+
+#[test]
+fn the_replay_base_rises_slowly_and_resets() {
+    let mut fx = Effects::default();
+    assert!(fx.observe(50_000, 51_000.0)); // base lag 1 s
+                                           // The lag jumps by 10 s (a clock step): first a replay...
+    assert!(!fx.observe(60_000, 71_000.0));
+    // ...but after a few minutes of live events the base has caught up.
+    assert!(fx.observe(600_000, 611_000.0));
+    // A replay burst right after still counts as old.
+    assert!(!fx.observe(550_000, 611_100.0));
+    // A reset (new snapshot) takes the next event as the base at once.
+    let mut fx = Effects::default();
+    assert!(fx.observe(50_000, 51_000.0));
+    fx.reset_lag();
+    assert!(fx.observe(60_000, 71_000.0));
+    assert!(!fx.observe(40_000, 71_100.0));
+}
+
+#[test]
+fn slash_and_impact_are_long_enough_to_read() {
+    assert_eq!(SLASH_MS, 400.0);
+    assert_eq!(IMPACT_MS, 650.0);
+    assert_eq!(CRIT_IMPACT_MS, 900.0);
+    let out = plan_on(
+        &board(),
+        &resolution(
+            "r",
+            "src",
+            vec![outcome("near", HitOutcome::Hit, Some(DamageType::Slashing))],
+        ),
+    );
+    assert_eq!(out[0].duration_ms, SLASH_MS + IMPACT_MS);
+}
+
+#[test]
+fn physical_damage_is_a_strong_colour_not_near_white() {
+    let c = damage_color(DamageType::Slashing as i32);
+    assert_eq!(c, PHYSICAL_COLOR);
+    assert!(c[2] < 0.5, "warm, with little blue");
+    assert!(c[2] < c[0] - 0.4);
 }
 
 #[test]

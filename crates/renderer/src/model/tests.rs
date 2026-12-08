@@ -2411,6 +2411,21 @@ fn a_resumed_replay_of_old_events_does_not_play() {
 }
 
 #[test]
+fn a_clock_step_does_not_silence_effects_after_the_next_snapshot() {
+    let mut m = effects_model();
+    m.apply_event(resolved(7, "first", "a", vec![hit_on("b", None)]));
+    // The device clock steps forward 10 s.
+    m.set_time(T0 + 10_000.0);
+    m.apply_event(resolved(8, "late", "a", vec![hit_on("b", None)]));
+    assert!(!m.is_animating(), "looks like a replay until a snapshot");
+    let mut s = snapshot("u", Role::Gm, vec![named("a", "", "Aria", 105.0, 105.0)]);
+    s.tokens.push(named("b", "", "Bandit", 455.0, 105.0));
+    m.apply_snapshot(s);
+    m.apply_event(resolved(9, "after", "a", vec![hit_on("b", None)]));
+    assert!(m.is_animating(), "live effects play again");
+}
+
+#[test]
 fn a_hidden_source_is_never_revealed_to_a_player() {
     // The player's renderer never received the hidden token "lurker".
     let mut m = model_as(

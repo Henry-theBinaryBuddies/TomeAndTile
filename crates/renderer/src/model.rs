@@ -281,6 +281,7 @@ impl Model {
         // Effects play only for live events; `history` (the chat log) is never
         // animated, and whatever was playing belongs to the replaced world.
         self.effects.clear();
+        self.effects.reset_lag();
         self.last_seq = s.seq;
         self.selected = None;
         self.interaction = Interaction::Idle;
