@@ -58,7 +58,8 @@
 		align-items: baseline;
 	}
 	.who {
-		color: var(--muted);
+		color: var(--accent);
+		font-weight: 600;
 	}
 	.title {
 		font-weight: 600;

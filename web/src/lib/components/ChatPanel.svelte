@@ -276,13 +276,18 @@
 		flex: 1;
 		min-height: 4rem;
 		overflow: auto;
-		background: var(--panel);
-		padding: 0.2rem;
-		border: 1px solid var(--border);
+		background: var(--bg);
+		padding: 0.4rem 0.5rem;
+		border: 1px solid #5f6880;
 		border-radius: 8px;
 	}
 	.line {
-		margin: 0.25rem 0;
+		margin: 0.35rem 0;
+		padding: 0.3rem 0.55rem;
+		background: var(--panel-head);
+		border: 1px solid var(--border);
+		border-left: 3px solid var(--muted);
+		border-radius: 6px;
 		overflow-wrap: anywhere;
 	}
 	.line.undone {
