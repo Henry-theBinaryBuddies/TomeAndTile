@@ -35,14 +35,6 @@ const rollEntry = (seq: number, rollId: string, undone = false): LogEntry => ({
 	roll: roll(rollId),
 	undone
 });
-const chatEntry = (seq: number, userId: string, undone = false): LogEntry => ({
-	kind: 'chat',
-	seq: BigInt(seq),
-	atMs: 0,
-	userId,
-	text: 'hi',
-	undone
-});
 const resultEntry = (seq: number, resolutionId: string): LogEntry => ({
 	kind: 'result',
 	seq: BigInt(seq),
@@ -122,7 +114,7 @@ describe('arrangeCues', () => {
 	});
 
 	it('drops repeats', () => {
-		expect(names(arrangeCues(['dice', 'dice', 'chat', 'chat']))).toEqual(['dice', 'chat']);
+		expect(names(arrangeCues(['dice', 'dice', 'turn', 'turn']))).toEqual(['dice', 'turn']);
 	});
 });
 
@@ -131,7 +123,7 @@ describe('createSoundWatcher', () => {
 		const w = createSoundWatcher();
 		const cues = w.observe(
 			state({
-				log: [rollEntry(1, 'old'), chatEntry(2, 'bob'), resultEntry(3, 'r0')],
+				log: [rollEntry(1, 'old'), resultEntry(3, 'r0')],
 				resolutions: { r0: resolution('r0', [HitOutcome.CRITICAL_HIT], true) },
 				encounters: [encounter(0)]
 			})
@@ -198,14 +190,6 @@ describe('createSoundWatcher', () => {
 		expect(w.observe(settled)).toEqual([]);
 	});
 
-	it("ticks for other people's chat but not for your own or an undone line", () => {
-		const w = createSoundWatcher();
-		w.observe(state());
-		expect(w.observe(state({ log: [chatEntry(1, ME)] }))).toEqual([]);
-		expect(w.observe(state({ log: [chatEntry(1, ME), chatEntry(2, 'bob', true)] }))).toEqual([]);
-		expect(names(w.observe(state({ log: [chatEntry(1, ME), chatEntry(3, 'bob')] })))).toEqual(['chat']);
-	});
-
 	it('says your turn when the current combatant becomes a token you control', () => {
 		const w = createSoundWatcher();
 		w.observe(state({ encounters: [encounter(1)] }));
@@ -237,21 +221,21 @@ describe('createSoundWatcher', () => {
 		const w = createSoundWatcher();
 		w.observe(state());
 		expect(w.observe(state({ joined: false }))).toEqual([]);
-		expect(w.observe(state({ log: [rollEntry(1, 'a'), chatEntry(2, 'bob')] }))).toEqual([]);
-		const more = state({ log: [rollEntry(1, 'a'), chatEntry(2, 'bob'), chatEntry(3, 'bob')] });
-		expect(names(w.observe(more))).toEqual(['chat']);
+		expect(w.observe(state({ log: [rollEntry(1, 'a')] }))).toEqual([]);
+		const more = state({ log: [rollEntry(1, 'a'), rollEntry(2, 'b')] });
+		expect(names(w.observe(more))).toEqual(['dice']);
 	});
 
-	it('orders a busy batch: dice, outcome, turn, chat', () => {
+	it('orders a busy batch: dice, outcome, turn', () => {
 		const w = createSoundWatcher();
 		w.observe(state({ encounters: [encounter(1)] }));
 		const cues = w.observe(
 			state({
-				log: [chatEntry(1, 'bob'), resultEntry(2, 'r1')],
+				log: [resultEntry(2, 'r1')],
 				resolutions: { r1: resolution('r1', [HitOutcome.HIT], true) },
 				encounters: [encounter(0)]
 			})
 		);
-		expect(names(cues)).toEqual(['dice', 'hit', 'turn', 'chat']);
+		expect(names(cues)).toEqual(['dice', 'hit', 'turn']);
 	});
 });

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SoundId } from './events';
 import { createSoundPlayer } from './synth';
 
-const ALL: SoundId[] = ['dice', 'hit', 'miss', 'crit', 'turn', 'chat'];
+const ALL: SoundId[] = ['dice', 'hit', 'miss', 'crit', 'turn'];
 
 /** Just enough of an AudioContext to count what the sounds ask for. */
 function fakeContext(state: AudioContextState = 'suspended') {
@@ -84,7 +84,7 @@ describe('createSoundPlayer', () => {
 		ctx.createOscillator.mockImplementation(() => {
 			throw new Error('boom');
 		});
-		expect(() => player.play('chat')).not.toThrow();
+		expect(() => player.play('turn')).not.toThrow();
 	});
 
 	it('does not play on a closed context', () => {

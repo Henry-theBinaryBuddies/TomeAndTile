@@ -86,10 +86,6 @@ const SOUNDS: Record<SoundId, (v: Voice) => void> = {
 	turn(v) {
 		tone(v, 0, 'sine', 523, 523, 0.16, 0.5);
 		tone(v, 0.14, 'sine', 784, 784, 0.28, 0.5);
-	},
-	// Someone else's chat line: a soft tick.
-	chat(v) {
-		tone(v, 0, 'sine', 1300, 1100, 0.05, 0.25);
 	}
 };
 

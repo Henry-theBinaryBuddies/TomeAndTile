@@ -5,7 +5,7 @@ import { HitOutcome, type RollResult } from '@tomeandtile/contracts';
 import { currentEncounter, turnKey } from '../initiative';
 import type { PanelState } from '../net';
 
-export type SoundId = 'dice' | 'hit' | 'miss' | 'crit' | 'turn' | 'chat';
+export type SoundId = 'dice' | 'hit' | 'miss' | 'crit' | 'turn';
 
 /** A sound and how long after "now" to start it, so a hit lands after the dice do. */
 export interface Cue {
@@ -49,7 +49,6 @@ export function arrangeCues(sounds: readonly SoundId[]): Cue[] {
 	if (has('dice')) cues.push({ sound: 'dice', delayMs: 0 });
 	if (outcome) cues.push({ sound: outcome, delayMs: has('dice') ? OUTCOME_DELAY_MS : 0 });
 	if (has('turn')) cues.push({ sound: 'turn', delayMs: cues.length > 0 ? TURN_DELAY_MS : 0 });
-	if (has('chat')) cues.push({ sound: 'chat', delayMs: 0 });
 	return cues;
 }
 
@@ -90,17 +89,6 @@ function outcomeKeys(state: WatchedState): Array<{ key: string; sound: OutcomeSo
 	return found;
 }
 
-/** Other people's chat lines (your own are not announced to you). */
-function chatKeys(state: WatchedState): string[] {
-	const keys: string[] = [];
-	for (const entry of state.log) {
-		if (entry.kind === 'chat' && !entry.undone && entry.userId !== state.userId) {
-			keys.push(`chat:${entry.seq}`);
-		}
-	}
-	return keys;
-}
-
 /** The key of the turn it is now, but only when the current combatant is a token this viewer controls. */
 function myTurnKey(state: WatchedState): string | null {
 	if (state.userId === '') return null;
@@ -131,7 +119,6 @@ export function createSoundWatcher(): SoundWatcher {
 			};
 			for (const key of rollKeys(state)) if (fresh(key)) sounds.push('dice');
 			for (const { key, sound } of outcomeKeys(state)) if (fresh(key)) sounds.push(sound);
-			for (const key of chatKeys(state)) if (fresh(key)) sounds.push('chat');
 			const mine = myTurnKey(state);
 			if (primed && mine !== null && mine !== lastMyTurn) sounds.push('turn');
 			lastMyTurn = mine;
