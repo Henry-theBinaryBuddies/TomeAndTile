@@ -1,6 +1,14 @@
 <script lang="ts">
 	import type { MediaClient, MediaClientState, ParticipantInfo } from '../../../media/index';
 	import { shownParticipant, tileView, track, videoTrackParams } from '../video';
+	import {
+		browserStorage,
+		flipButtonLabel,
+		loadFlip,
+		saveFlip,
+		showMirrored,
+		watchFacing
+	} from '../video/mirror';
 
 	let {
 		participant,
@@ -16,6 +24,21 @@
 	// Yourself: the call's own mic and camera state, so the tile matches the buttons.
 	const shown = $derived(shownParticipant(participant, call));
 	const view = $derived(tileView(shown));
+
+	// Display only: your own preview is mirrored (not from a back camera), and "Flip video" reverses
+	// it for this tile. What is sent to others never changes.
+	const storage = browserStorage();
+	let backCamera = $state(false);
+	let flipped = $state(false);
+	$effect(() => {
+		flipped = loadFlip(storage, participant.id);
+	});
+	const mirrored = $derived(showMirrored(participant.isLocal, backCamera, flipped));
+	const trackParams = $derived(videoTrackParams(media, participant, call));
+	function toggleFlip() {
+		flipped = !flipped;
+		saveFlip(storage, participant.id, flipped);
+	}
 </script>
 
 <article class="tile" class:speaking={view.speaking} aria-label={view.summary}>
@@ -27,9 +50,19 @@
 			playsinline
 			aria-hidden="true"
 			class:hidden={view.camera !== 'on'}
-			use:track={videoTrackParams(media, participant, call)}
+			class:mirror={mirrored}
+			use:track={trackParams}
+			use:watchFacing={{ version: trackParams.version, onChange: (back) => (backCamera = back) }}
 		></video>
 		{#if view.camera !== 'on'}<span class="off" aria-hidden="true">{view.cameraText}</span>{/if}
+		<button
+			type="button"
+			class="flip"
+			aria-pressed={flipped}
+			aria-label={flipButtonLabel(view.name, flipped)}
+			title="Flip video"
+			onclick={toggleFlip}>⇋</button
+		>
 	</div>
 	<p class="name" aria-hidden="true">{view.name}</p>
 	<p class="state" aria-hidden="true">{view.micText}{view.speaking ? ' · Speaking' : ''}</p>
@@ -60,6 +93,30 @@
 	}
 	video.hidden {
 		display: none;
+	}
+	/* Display only: your own picture like a mirror, or any tile the person flipped. */
+	video.mirror {
+		transform: scaleX(-1);
+	}
+	.flip {
+		position: absolute;
+		top: 0.25rem;
+		right: 0.25rem;
+		min-width: var(--control);
+		min-height: var(--control);
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		background: rgba(14, 16, 22, 0.7);
+		color: inherit;
+		font-size: 1.1rem;
+		cursor: pointer;
+	}
+	.flip[aria-pressed='true'] {
+		border-color: var(--accent);
+	}
+	.flip:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: 2px;
 	}
 	.off {
 		color: var(--muted);
