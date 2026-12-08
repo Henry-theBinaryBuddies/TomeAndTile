@@ -214,3 +214,14 @@ export function rerollNext(undoRefused: boolean, cardUndone: boolean): RerollNex
 	if (undoRefused) return 'stop';
 	return cardUndone ? 'send_again' : 'wait';
 }
+
+/** What the GM's card says while its Undo is on the way to the server. */
+export const UNDO_WAITING_NOTE = 'Waiting for the server…';
+
+/**
+ * The note to keep once the card is undone. A plain Undo's waiting note has nothing left to say
+ * (the card itself says "Undone"); a Re-roll writes its own note, so it is left alone.
+ */
+export function noteAfterUndone(note: string, cardUndone: boolean, rerolling: boolean): string {
+	return cardUndone && !rerolling && note === UNDO_WAITING_NOTE ? '' : note;
+}
