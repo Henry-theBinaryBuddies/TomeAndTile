@@ -207,9 +207,9 @@ impl Game {
                     && t.controller_user_ids.iter().any(|u| u == user_id)
             });
         if !may {
-            return Err(not_permitted(
-                "only the GM or the current combatant's controller may end the turn",
-            ));
+            // One message for every refusal, as the real server: a hidden
+            // turn reads like any other turn the player does not control.
+            return Err(not_permitted("you may not end that turn"));
         }
         let encounter = &mut self.encounters[index];
         encounter.turn_index += 1;

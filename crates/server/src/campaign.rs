@@ -613,6 +613,9 @@ impl Campaign {
         }
         self.log.drain(..excess);
         let oldest = self.log.first().map_or(u64::MAX, |e| e.seq);
+        // A pruned seq can no longer be replayed, and a live socket that far
+        // behind (MAX_LOG_EVENTS > BROADCAST_CAPACITY) has already been closed
+        // for lagging. Revisit if either limit changes.
         self.withheld_from_players.retain(|seq| *seq >= oldest);
         let dropped = self.groups.partition_point(|g| g.first_seq < oldest);
         self.groups.drain(..dropped);
