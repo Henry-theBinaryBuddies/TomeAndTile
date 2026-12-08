@@ -1232,6 +1232,56 @@ async fn a_gm_starts_an_encounter_and_the_player_ends_only_brannochs_turn() {
     assert_eq!(snap.encounters.len(), 1);
 }
 
+#[tokio::test]
+async fn players_get_their_copy_of_an_encounter_with_a_hidden_combatant() {
+    // #207 over the real fan-out: one roll and the copy without t-hidden for
+    // alice, both rolls and the whole encounter for the GM.
+    let server = start(true).await;
+    let (mut gm, _) = join(&server, "gm").await;
+    let (mut alice, _) = join(&server, "alice").await;
+    gm.send_intent(
+        "start-1",
+        intent::Kind::StartEncounter(StartEncounterIntent {
+            scene_id: "s1".into(),
+            token_ids: vec!["t-alice".into(), "t-hidden".into()],
+        }),
+    )
+    .await;
+    let order = |e: Event| -> Vec<String> {
+        let Some(event::Kind::EncounterUpdated(u)) = e.kind else {
+            panic!("expected EncounterUpdated, got {:?}", e.kind);
+        };
+        let enc = u.encounter.expect("encounter");
+        assert_eq!(
+            enc.combatants.iter().map(|c| c.order).collect::<Vec<_>>(),
+            (0..enc.combatants.len() as u32).collect::<Vec<_>>()
+        );
+        let mut ids: Vec<String> = enc.combatants.into_iter().map(|c| c.token_id).collect();
+        ids.sort();
+        ids
+    };
+    for n in 1..=2 {
+        let e = gm.recv_event().await;
+        assert_eq!(e.seq, n);
+        assert!(matches!(e.kind, Some(event::Kind::DiceRolled(_))));
+    }
+    assert_eq!(order(gm.recv_event().await), ["t-alice", "t-hidden"]);
+    let e = alice.recv_event().await;
+    assert_eq!(e.seq, 1);
+    let Some(event::Kind::DiceRolled(d)) = e.kind else {
+        panic!("expected DiceRolled, got {:?}", e.kind);
+    };
+    assert_eq!(d.roll.expect("roll").label, "t-alice initiative");
+    let e = alice.recv_event().await;
+    assert_eq!(e.seq, 3, "the hidden roll is a gap");
+    assert_eq!(order(e), ["t-alice"]);
+    let s = sentinel(&mut gm, 1).await;
+    alice.expect_chat(&s).await;
+    let (_late, snap) = join(&server, "alice").await;
+    assert_eq!(snap.encounters.len(), 1);
+    assert_eq!(snap.encounters[0].combatants.len(), 1);
+}
+
 // ------------------------------------------------- history and resume (#126)
 
 /// Hello with a resume request.
