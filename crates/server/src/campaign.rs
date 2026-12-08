@@ -515,6 +515,13 @@ impl Campaign {
             }
             intent::Kind::SetInitiative(s) => plain(self.set_initiative(is_gm, s))?,
             intent::Kind::EndEncounter(e) => plain(self.end_encounter(is_gm, e))?,
+            // Contract added for #218; handled in a later PR.
+            intent::Kind::Ping(_) => {
+                return Err(Rejection::new(
+                    "not_implemented",
+                    "pings are not handled yet",
+                ))
+            }
         };
         let mut events = Vec::with_capacity(kinds.len());
         let mut warnings = Some(warnings);
