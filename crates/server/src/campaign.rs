@@ -4,7 +4,7 @@
 //! passed to [`Campaign::apply`]. A rejected intent leaves state, `seq` and
 //! the log untouched: every handler validates first and mutates last.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use prost::Message as _;
 use tt_contracts::v1::{
@@ -183,9 +183,14 @@ pub struct Campaign {
     /// token back.
     pub removed_token_hidden: HashMap<String, bool>,
     /// For each encounter ended by `EndEncounterIntent`: whether players
-    /// could see it when it ended. Same purpose as `removed_token_hidden`,
-    /// for `EncounterEnded` (#133).
+    /// had a copy of it when it ended. Same purpose as
+    /// `removed_token_hidden`, for `EncounterEnded` (#133, #207).
     pub removed_encounter_visible: HashMap<String, bool>,
+    /// Seqs of the `EncounterUpdated` events that left the players' copy of
+    /// their encounter unchanged (#207): non-GM viewers are not sent them.
+    /// Decided when the event is applied, so it does not depend on the log
+    /// (trimmed, and empty after `from_snapshot`); pruned with the log.
+    pub withheld_from_players: HashSet<u64>,
 }
 
 /// What [`Campaign::import_creature`] did.
@@ -249,6 +254,7 @@ impl Campaign {
             groups: Vec::new(),
             removed_token_hidden: HashMap::new(),
             removed_encounter_visible: HashMap::new(),
+            withheld_from_players: HashSet::new(),
         }
     }
 
@@ -481,6 +487,13 @@ impl Campaign {
         } else {
             (Vec::new(), Vec::new())
         };
+        // The players' copy of each running encounter before the intent, to
+        // withhold an `EncounterUpdated` that leaves it unchanged (#207).
+        let mut players_copies: HashMap<String, Option<Encounter>> = self
+            .encounters
+            .iter()
+            .map(|e| (e.encounter_id.clone(), self.encounter_for_players(e)))
+            .collect();
         let group_kind = match &kind {
             intent::Kind::MoveToken(_) => GroupKind::Move,
             intent::Kind::UseAbility(_)
@@ -537,6 +550,15 @@ impl Campaign {
                 warnings: warnings.take().unwrap_or_default(),
                 kind: Some(kind),
             };
+            if let Some(event::Kind::EncounterUpdated(u)) = event.kind.as_ref() {
+                if let Some(enc) = u.encounter.as_ref() {
+                    let copy = self.encounter_for_players(enc);
+                    let before = players_copies.insert(enc.encounter_id.clone(), copy.clone());
+                    if before.flatten() == copy {
+                        self.withheld_from_players.insert(event.seq);
+                    }
+                }
+            }
             self.log.push(event.clone());
             events.push(event);
         }
@@ -591,6 +613,7 @@ impl Campaign {
         }
         self.log.drain(..excess);
         let oldest = self.log.first().map_or(u64::MAX, |e| e.seq);
+        self.withheld_from_players.retain(|seq| *seq >= oldest);
         let dropped = self.groups.partition_point(|g| g.first_seq < oldest);
         self.groups.drain(..dropped);
     }
@@ -1433,7 +1456,9 @@ impl Campaign {
     /// bonus 0), then `EncounterUpdated`: round 1, turn 0, sorted by
     /// initiative (higher first), then `initiative_bonus` (higher first), then
     /// list order. Ids are minted only after the entropy check. No turn-start
-    /// effects run for the first combatant.
+    /// effects run for the first combatant. Each roll is `GmOnly` for a
+    /// hidden token and `Public` otherwise (#207, ADR 0019); players get
+    /// their copy of the encounter (see `view.rs`).
     fn start_encounter(
         &mut self,
         actor: &str,
@@ -1489,7 +1514,6 @@ impl Campaign {
 
         // Roll everything, then check entropy before any state change.
         let d20 = Expr::parse("1d20").expect("1d20 parses");
-        let any_hidden = tokens.iter().any(|t| t.hidden);
         let mut pending: Vec<(String, i32, RollResult)> = Vec::with_capacity(tokens.len());
         for t in &tokens {
             let creature = self
@@ -1498,9 +1522,8 @@ impl Campaign {
                 .find(|c| !t.creature_id.is_empty() && c.creature_id == t.creature_id);
             let bonus = creature.map_or(0, |c| c.initiative_bonus);
             let rolled = dice::roll(&d20, RollMode::Normal, rng);
-            // One hidden combatant makes the whole encounter invisible to
-            // players, so no initiative roll reaches them (#133).
-            let visibility = if any_hidden {
+            // A hidden combatant's roll is the GM's alone (#207).
+            let visibility = if t.hidden {
                 RollVisibility::GmOnly
             } else {
                 RollVisibility::Public
@@ -1574,8 +1597,10 @@ impl Campaign {
 
     /// `EndTurnIntent` (GM, or a player controlling the current combatant's
     /// visible token). Order of refusals: `unknown_encounter` (GM) or
-    /// `not_permitted` (a player naming a missing or invisible encounter, or
-    /// not controlling the current token), then `rng_unavailable`. Events:
+    /// `not_permitted` (a player naming a missing encounter or one whose
+    /// combatants are all hidden, or not controlling the current token, which
+    /// includes every hidden combatant's turn, with the same message), then
+    /// `rng_unavailable`. Events:
     /// `EncounterUpdated`, a `TokenUpserted` per token whose timers ended,
     /// then the recharge `DiceRolled`s and one `TokenUpserted` of the token
     /// whose turn starts, if one of its spent abilities recharged.
@@ -1658,10 +1683,7 @@ impl Campaign {
         let mut recharged = start_token.map(|t| t.recharge_spent_ability_ids.clone());
         if let (Some(spent), Some(sheet), Some(token)) = (recharged.as_mut(), sheet, start_token) {
             let d6 = Expr::parse("1d6").expect("1d6 parses");
-            let visibility = if hidden
-                || sheet.owner_user_id.is_empty()
-                || !self.encounter_visible_to_players(&enc)
-            {
+            let visibility = if hidden || sheet.owner_user_id.is_empty() {
                 RollVisibility::GmOnly
             } else {
                 RollVisibility::Public

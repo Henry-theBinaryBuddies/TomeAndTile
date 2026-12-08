@@ -27,7 +27,7 @@ mod tokens;
 mod undo;
 mod use_ability;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -45,8 +45,9 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tt_contracts::v1::{
     client_message, event, intent, server_message, AssetRef, ChatPosted, ClientMessage, Creature,
-    DiceRolled, Encounter, Event, Hello, Intent, IntentRejected, Role, RollResult, RollVisibility,
-    SceneUpserted, ServerMessage, Snapshot, Token, TokenMoved, TokenUpserted, Vec2, Warning,
+    DiceRolled, Encounter, EncounterUpdated, Event, Hello, Intent, IntentRejected, Role,
+    RollResult, RollVisibility, SceneUpserted, ServerMessage, Snapshot, Token, TokenMoved,
+    TokenUpserted, Vec2, Warning,
 };
 
 use dice::{Rng, XorShift64Star};
@@ -106,8 +107,13 @@ struct Game {
     /// (as `removed_token_hidden` in `tt-server`). Undo deletes the entry when
     /// it puts a token back.
     removed_token_hidden: HashMap<String, bool>,
-    /// For each encounter ended by an intent: whether players could see it.
+    /// For each encounter ended by an intent: whether players had a copy of
+    /// it (at least one visible combatant).
     removed_encounter_visible: HashMap<String, bool>,
+    /// Seqs of the `EncounterUpdated` events that left the players' copy
+    /// unchanged; players are not sent them (as `withheld_from_players` in
+    /// `tt-server`, #207).
+    withheld_from_players: HashSet<u64>,
     /// Every event so far, unfiltered, in seq order: an `EventUndone` is
     /// filtered like the event it undid.
     log: Vec<Event>,
@@ -141,6 +147,7 @@ impl Game {
             undo_stack: Vec::new(),
             removed_token_hidden: HashMap::new(),
             removed_encounter_visible: HashMap::new(),
+            withheld_from_players: HashSet::new(),
             log: Vec::new(),
         }
     }
@@ -661,6 +668,13 @@ impl Game {
     /// Apply one intent and number its events (unfiltered, as the log would
     /// hold them). A rejection changes nothing.
     fn apply_intent(&mut self, user_id: &str, intent: Intent) -> Result<Vec<Event>, Rejection> {
+        // The players' copy of each running encounter before the intent, to
+        // withhold an update that leaves it unchanged (#207).
+        let mut players_copies: HashMap<String, Option<Encounter>> = self
+            .encounters
+            .iter()
+            .map(|e| (e.encounter_id.clone(), self.encounter_for_players(e)))
+            .collect();
         let group = self.dispatch(user_id, intent.kind.as_ref())?;
         let id = intent.client_intent_id;
         let first = self.seq + 1;
@@ -680,6 +694,15 @@ impl Game {
                     .map(|s| s.scene_id.clone())
                     .unwrap_or_default(),
             };
+            if let event::Kind::EncounterUpdated(u) = &kind {
+                if let Some(enc) = u.encounter.as_ref() {
+                    let copy = self.encounter_for_players(enc);
+                    let before = players_copies.insert(enc.encounter_id.clone(), copy.clone());
+                    if before.flatten() == copy {
+                        self.withheld_from_players.insert(self.seq);
+                    }
+                }
+            }
             events.push(Event {
                 seq: self.seq,
                 at_ms: now_ms(),
@@ -835,17 +858,43 @@ impl Game {
             .any(|t| t.token_id == token_id && !t.hidden)
     }
 
-    /// Players see an encounter only if none of its combatants is hidden or
-    /// unknown, so the turn order cannot reveal one (as in `tt-server`).
+    /// Players see an encounter (their copy of it) if at least one of its
+    /// combatants is a known, non-hidden token (as in `tt-server`, #207).
     fn encounter_visible_to_players(&self, encounter: &Encounter) -> bool {
         encounter
             .combatants
             .iter()
-            .all(|c| self.token_visible(&c.token_id))
+            .any(|c| self.token_visible(&c.token_id))
     }
 
-    fn encounter_visible(&self, encounter: &Encounter, viewer: Viewer) -> bool {
-        viewer.role == Role::Gm || self.encounter_visible_to_players(encounter)
+    /// The players' copy of `encounter`, as `encounter_for_players` in
+    /// `tt-server` (#207, ADR 0019): visible combatants only, `order`
+    /// renumbered, `turn_index` remapped or one past the end while a left-out
+    /// combatant has the turn; `None` when every combatant is hidden.
+    fn encounter_for_players(&self, encounter: &Encounter) -> Option<Encounter> {
+        let cur = encounter.turn_index as usize;
+        let mut turn_index = None;
+        let mut kept = Vec::with_capacity(encounter.combatants.len());
+        for (i, c) in encounter.combatants.iter().enumerate() {
+            if !self.token_visible(&c.token_id) {
+                continue;
+            }
+            if i == cur {
+                turn_index = Some(kept.len());
+            }
+            let mut c = c.clone();
+            c.order = u32::try_from(kept.len()).unwrap_or(u32::MAX);
+            kept.push(c);
+        }
+        if kept.is_empty() {
+            return None;
+        }
+        let turn_index = turn_index.unwrap_or(kept.len());
+        Some(Encounter {
+            turn_index: u32::try_from(turn_index).unwrap_or(u32::MAX),
+            combatants: kept,
+            ..encounter.clone()
+        })
     }
 
     /// Fill the per-viewer parts of a Snapshot: tokens (hidden ones only for
@@ -858,12 +907,14 @@ impl Game {
             .filter(|t| gm || !t.hidden)
             .map(|t| redact_token(t, viewer))
             .collect();
-        snapshot.encounters = self
-            .encounters
-            .iter()
-            .filter(|e| self.encounter_visible(e, viewer))
-            .cloned()
-            .collect();
+        snapshot.encounters = if gm {
+            self.encounters.clone()
+        } else {
+            self.encounters
+                .iter()
+                .filter_map(|e| self.encounter_for_players(e))
+                .collect()
+        };
         snapshot.creatures = self
             .template
             .creatures
@@ -911,7 +962,7 @@ impl Game {
     /// The version of `event` this viewer may receive, or `None`. The shape
     /// of `tt-server`'s `event_for`, for the hidden-information rules the mock
     /// mimics (the README lists them): hidden tokens and their moves, removal
-    /// and resolutions; GM-only rolls; encounters with a hidden combatant.
+    /// and resolutions; GM-only rolls; hidden combatants in encounters.
     /// This is for the UI to see the real gaps in `seq`, not security.
     fn event_for(&self, event: &Event, viewer: Viewer) -> Option<Event> {
         let gm = viewer.role == Role::Gm;
@@ -955,14 +1006,16 @@ impl Game {
                     }
                 }
             }
-            Some(event::Kind::EncounterUpdated(u)) => {
-                if !(gm
-                    || u.encounter
-                        .as_ref()
-                        .is_some_and(|e| self.encounter_visible_to_players(e)))
-                {
+            // Players get their copy, or nothing when they have none or the
+            // update left it unchanged (#207).
+            Some(event::Kind::EncounterUpdated(u)) if !gm => {
+                if self.withheld_from_players.contains(&event.seq) {
                     return None;
                 }
+                let copy = self.encounter_for_players(u.encounter.as_ref()?)?;
+                out.kind = Some(event::Kind::EncounterUpdated(EncounterUpdated {
+                    encounter: Some(copy),
+                }));
             }
             Some(event::Kind::EncounterEnded(e)) => {
                 if !(gm || self.removed_encounter_visible.get(&e.encounter_id) == Some(&true)) {
