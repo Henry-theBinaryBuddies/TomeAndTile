@@ -5,7 +5,7 @@
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
-const KEY_PREFIX = 'tometile.videoFlip.';
+const KEY_PREFIX = 'tt:video-flip:v1:';
 
 /** The back camera of a phone (`facingMode` 'environment'). A missing value counts as front. */
 export function isBackCamera(element: { srcObject?: unknown }): boolean {
@@ -54,14 +54,17 @@ export function browserStorage(): StorageLike | undefined {
 	}
 }
 
-export function flipButtonLabel(name: string, flipped: boolean): string {
-	return `${flipped ? 'Unflip' : 'Flip'} video for ${name}`;
+/** Fixed name: a toggle button's label must not change with its state, `aria-pressed` carries that. */
+export function flipButtonLabel(name: string): string {
+	return `Flip video for ${name}`;
 }
 
 /**
  * Svelte action: tells `onChange` whether the element is showing a back camera, now and whenever
  * the stream's metadata loads (the track is attached by the `track` action just before this runs).
- * Change `version` to check again.
+ * Change `version` to check again. A camera switch mid-call swaps the track inside the same stream
+ * without a metadata event, so each update also re-checks on the next two animation frames, and
+ * 'playing' re-checks too.
  */
 export function watchFacing(
 	element: HTMLMediaElement,
@@ -69,17 +72,32 @@ export function watchFacing(
 ) {
 	let current = params;
 	const check = () => current.onChange(isBackCamera(element));
-	element.addEventListener('loadedmetadata', check);
-	element.addEventListener('resize', check);
+	const frames: number[] = [];
+	const raf = (globalThis as { requestAnimationFrame?: (cb: () => void) => number }).requestAnimationFrame;
+	const caf = (globalThis as { cancelAnimationFrame?: (id: number) => void }).cancelAnimationFrame;
+	function checkSoon() {
+		if (typeof raf !== 'function') return;
+		// The device switch may finish after the selection changes: look again after a frame or two.
+		frames.push(
+			raf(() => {
+				check();
+				frames.push(raf(check));
+			})
+		);
+	}
+	const events = ['loadedmetadata', 'resize', 'playing'];
+	for (const name of events) element.addEventListener(name, check);
 	check();
+	checkSoon();
 	return {
 		update(next: typeof params) {
 			current = next;
 			check();
+			checkSoon();
 		},
 		destroy() {
-			element.removeEventListener('loadedmetadata', check);
-			element.removeEventListener('resize', check);
+			for (const name of events) element.removeEventListener(name, check);
+			if (typeof caf === 'function') for (const id of frames) caf(id);
 		}
 	};
 }

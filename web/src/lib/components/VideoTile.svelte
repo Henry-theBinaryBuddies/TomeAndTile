@@ -18,7 +18,7 @@
 		participant: ParticipantInfo;
 		media: MediaClient;
 		/** The call's own mic and camera state (what the buttons show). */
-		call: Pick<MediaClientState, 'micEnabled' | 'cameraEnabled'>;
+		call: Pick<MediaClientState, 'micEnabled' | 'cameraEnabled' | 'selectedDeviceId'>;
 	} = $props();
 
 	// Yourself: the call's own mic and camera state, so the tile matches the buttons.
@@ -29,12 +29,13 @@
 	// it for this tile. What is sent to others never changes.
 	const storage = browserStorage();
 	let backCamera = $state(false);
-	let flipped = $state(false);
-	$effect(() => {
-		flipped = loadFlip(storage, participant.id);
-	});
+	// Tiles are keyed by participant id, so the saved choice is read once, before the first paint.
+	// svelte-ignore state_referenced_locally
+	let flipped = $state(loadFlip(storage, participant.id));
 	const mirrored = $derived(showMirrored(participant.isLocal, backCamera, flipped));
 	const trackParams = $derived(videoTrackParams(media, participant, call));
+	// A camera switch keeps the same stream, so the selected camera is part of what to re-check.
+	const facingVersion = $derived(`${trackParams.version}|${call.selectedDeviceId?.videoinput ?? ''}`);
 	function toggleFlip() {
 		flipped = !flipped;
 		saveFlip(storage, participant.id, flipped);
@@ -52,17 +53,19 @@
 			class:hidden={view.camera !== 'on'}
 			class:mirror={mirrored}
 			use:track={trackParams}
-			use:watchFacing={{ version: trackParams.version, onChange: (back) => (backCamera = back) }}
+			use:watchFacing={{ version: facingVersion, onChange: (back) => (backCamera = back) }}
 		></video>
 		{#if view.camera !== 'on'}<span class="off" aria-hidden="true">{view.cameraText}</span>{/if}
-		<button
-			type="button"
-			class="flip"
-			aria-pressed={flipped}
-			aria-label={flipButtonLabel(view.name, flipped)}
-			title="Flip video"
-			onclick={toggleFlip}>⇋</button
-		>
+		{#if view.camera === 'on'}
+			<button
+				type="button"
+				class="flip"
+				aria-pressed={flipped}
+				aria-label={flipButtonLabel(view.name)}
+				title="Flip video"
+				onclick={toggleFlip}>⇋</button
+			>
+		{/if}
 	</div>
 	<p class="name" aria-hidden="true">{view.name}</p>
 	<p class="state" aria-hidden="true">{view.micText}{view.speaking ? ' · Speaking' : ''}</p>

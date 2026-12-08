@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { defaultMirror, flipButtonLabel, isBackCamera, loadFlip, saveFlip, showMirrored } from './mirror';
+import { afterEach, vi } from 'vitest';
+import {
+	defaultMirror,
+	flipButtonLabel,
+	isBackCamera,
+	loadFlip,
+	saveFlip,
+	showMirrored,
+	watchFacing
+} from './mirror';
 
 function streamWith(facingMode: string | undefined) {
 	return { getVideoTracks: () => [{ getSettings: () => ({ facingMode }) }] };
@@ -70,7 +79,52 @@ describe('remembered flip', () => {
 		expect(() => saveFlip(broken, 'a', true)).not.toThrow();
 	});
 	it('labels the button with the name', () => {
-		expect(flipButtonLabel('Ana', false)).toBe('Flip video for Ana');
-		expect(flipButtonLabel('Ana', true)).toBe('Unflip video for Ana');
+		expect(flipButtonLabel('Ana')).toBe('Flip video for Ana');
+	});
+});
+
+describe('watchFacing', () => {
+	afterEach(() => vi.unstubAllGlobals());
+
+	function fakeElement(facing: string) {
+		const listeners = new Map<string, Set<() => void>>();
+		const el = {
+			srcObject: streamWith(facing) as unknown,
+			addEventListener: (n: string, f: () => void) => {
+				if (!listeners.has(n)) listeners.set(n, new Set());
+				listeners.get(n)!.add(f);
+			},
+			removeEventListener: (n: string, f: () => void) => void listeners.get(n)?.delete(f),
+			fire: (n: string) => listeners.get(n)?.forEach((f) => f()),
+			count: (n: string) => listeners.get(n)?.size ?? 0
+		};
+		return el;
+	}
+
+	it('re-checks on update and sees a switch to the back camera', () => {
+		const queue: Array<() => void> = [];
+		vi.stubGlobal('requestAnimationFrame', (cb: () => void) => queue.push(cb));
+		vi.stubGlobal('cancelAnimationFrame', () => {});
+		const el = fakeElement('user');
+		const seen: boolean[] = [];
+		const action = watchFacing(el as unknown as HTMLMediaElement, {
+			version: 1,
+			onChange: (b) => seen.push(b)
+		});
+		expect(seen.at(-1)).toBe(false);
+		el.srcObject = streamWith('environment');
+		action.update({ version: 2, onChange: (b) => seen.push(b) });
+		expect(seen.at(-1)).toBe(true);
+		// Late swap: the next frames still report the current camera.
+		el.srcObject = streamWith('user');
+		while (queue.length) queue.shift()!();
+		expect(seen.at(-1)).toBe(false);
+		el.srcObject = streamWith('environment');
+		el.fire('playing');
+		expect(seen.at(-1)).toBe(true);
+		action.destroy();
+		expect(el.count('playing')).toBe(0);
+		expect(el.count('loadedmetadata')).toBe(0);
+		expect(el.count('resize')).toBe(0);
 	});
 });
