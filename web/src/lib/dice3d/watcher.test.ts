@@ -103,8 +103,13 @@ describe('createRollWatcher', () => {
 	it('does not animate an initiative roll', () => {
 		const w = createRollWatcher();
 		w.observe(state(true, []));
-		const init = roll('init', 20, 14, true, RollPurpose.INITIATIVE);
-		expect(w.observe(state(true, [rollEntry(1, init)])).fresh).toEqual([]);
+		const initiative = Array.from({ length: 7 }, (_, i) =>
+			rollEntry(i + 1, roll(`init${i}`, 20, 14, true, RollPurpose.INITIATIVE))
+		);
+		expect(w.observe(state(true, initiative)).fresh).toEqual([]);
+		const free = roll('free', 20, 9, true, RollPurpose.FREEFORM);
+		const mixed = [...initiative, rollEntry(8, free)];
+		expect(w.observe(state(true, mixed)).fresh.map((a) => a.rollId)).toEqual(['free']);
 	});
 
 	it('reports a roll undone after it was seen, once', () => {

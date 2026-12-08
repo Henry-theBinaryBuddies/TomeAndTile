@@ -20,7 +20,7 @@ export interface ThrownDie {
 }
 
 export interface DiceAnimation {
-	/** Matches `RollResult.rollId`, so the same roll is never animated twice. */
+	/** Matches `RollResult.rollId`, so the same roll is never animated twice. A merged throw joins its ids with "+". */
 	rollId: string;
 	dice: ThrownDie[];
 }

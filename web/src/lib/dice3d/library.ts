@@ -59,9 +59,9 @@ export async function loadRenderer(selector: string): Promise<DiceRenderer> {
 		assetPath: '/',
 		sounds: false,
 		shadows: false,
-		// Quicker, harder throws so a roll settles in about two seconds.
+		// Heavier gravity and a softer throw so the dice fall and settle sooner (#215, tuned by eye).
 		gravity_multiplier: 700,
-		strength: 1.3,
+		strength: 0.7,
 		theme_customColorset: DICE_COLORS
 	}) as Box;
 	await box.initialize();
