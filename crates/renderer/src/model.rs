@@ -309,6 +309,7 @@ impl Model {
     /// reconnect starts from a fresh snapshot. `seq` is only recorded.
     pub fn apply_event(&mut self, e: Event) {
         self.last_seq = self.last_seq.max(e.seq);
+        let intent_id = e.client_intent_id.clone();
         let live = self.effects.observe(e.at_ms, self.clock_ms);
         match e.kind {
             Some(event::Kind::TokenUpserted(u)) => {
@@ -341,11 +342,25 @@ impl Model {
                         t.level_id = m.level_id;
                     }
                     // The server has answered for this token. Keyboard steps can
-                    // leave several moves in flight; each answer retires the oldest,
-                    // so the token keeps drawing at the newest destination.
-                    if let Some(i) = self.pending.iter().position(|p| p.token_id == t.token_id) {
-                        self.pending.remove(i);
-                    }
+                    // leave several moves in flight. If the answer echoes one of
+                    // this renderer's own steps, that step and every older one
+                    // for the token are done and newer steps keep their preview.
+                    // Any other answer (a move by the GM or another client, or a
+                    // step that already timed out) clears every preview, as the
+                    // real position is the best thing to draw then.
+                    let own = if intent_id.is_empty() {
+                        None
+                    } else {
+                        self.pending.iter().position(|p| {
+                            p.token_id == t.token_id && p.client_intent_id == intent_id
+                        })
+                    };
+                    let mut idx = 0usize;
+                    self.pending.retain(|p| {
+                        let i = idx;
+                        idx += 1;
+                        p.token_id != t.token_id || own.is_some_and(|o| i > o)
+                    });
                 }
             }
             Some(event::Kind::CreatureUpserted(u)) => {
@@ -914,11 +929,11 @@ impl Model {
     /// sent before the server answers add up. Returns the encoded `ClientMessage`
     /// for the host to send, like `pointer_up`; the token itself does not move
     /// until the server's event arrives (ADR 0004). Returns `None`, sending
-    /// nothing, when nothing is selected, the viewer may not move the token, it is
+    /// nothing, when target picking is on, nothing is selected, the viewer may not move the token, it is
     /// off the drawn scene or level, a drag is under way, it already has
     /// `MAX_PENDING_STEPS` unanswered moves, or the step lands where it already is.
     pub fn nudge_selected(&mut self, dx: i32, dy: i32, now_ms: f64) -> Option<Vec<u8>> {
-        if (dx == 0 && dy == 0) || !now_ms.is_finite() {
+        if (dx == 0 && dy == 0) || !now_ms.is_finite() || self.picking {
             return None;
         }
         if matches!(self.interaction, Interaction::Drag { moved: true, .. }) {

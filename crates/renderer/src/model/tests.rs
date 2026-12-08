@@ -90,6 +90,12 @@ fn moved(token_id: &str, x: f32, y: f32) -> Event {
     }))
 }
 
+fn moved_for(token_id: &str, x: f32, y: f32, intent: &str) -> Event {
+    let mut e = moved(token_id, x, y);
+    e.client_intent_id = intent.into();
+    e
+}
+
 fn server_bytes(kind: server_message::Kind) -> Vec<u8> {
     ServerMessage { kind: Some(kind) }.encode_to_vec()
 }
@@ -886,19 +892,84 @@ fn quick_nudges_step_from_the_displayed_position() {
     assert_eq!(nudge_path(&a), (175.0, 105.0));
     assert_eq!(nudge_path(&b), (175.0, 175.0));
     assert_eq!(nudge_path(&c), (245.0, 175.0));
-    // Each answer retires one pending move; the token keeps drawing at the
-    // newest destination and never jumps back.
-    m.apply_event(moved("mine", 175.0, 105.0));
+    // Each answer names its own step; newer steps keep drawing and the token
+    // never jumps back.
+    let (a_id, _) = decode_move(&a);
+    let (b_id, _) = decode_move(&b);
+    let (c_id, _) = decode_move(&c);
+    m.apply_event(moved_for("mine", 175.0, 105.0, &a_id));
     assert!(m.has_pending("mine"));
     assert!(m
         .draw_list()
         .items
         .iter()
         .any(|i| matches!(i, DrawItem::Disc { cx, cy, .. } if (*cx, *cy) == (245.0, 175.0))));
-    m.apply_event(moved("mine", 175.0, 175.0));
-    m.apply_event(moved("mine", 245.0, 175.0));
+    m.apply_event(moved_for("mine", 175.0, 175.0, &b_id));
+    m.apply_event(moved_for("mine", 245.0, 175.0, &c_id));
     assert!(!m.has_pending("mine"));
     assert_eq!(pos(&m, "mine"), (245.0, 175.0));
+}
+
+#[test]
+fn nudge_does_nothing_while_picking() {
+    let mut m = player_model();
+    select_at(&mut m, 105.0, 105.0);
+    m.set_picking(true);
+    assert!(m.nudge_selected(1, 0, 0.0).is_none());
+    assert!(!m.has_pending("mine"));
+    m.set_picking(false);
+    assert!(m.nudge_selected(1, 0, 1.0).is_some());
+}
+
+#[test]
+fn own_answer_retires_that_step_and_older_ones() {
+    let mut m = player_model();
+    select_at(&mut m, 105.0, 105.0);
+    let a = m.nudge_selected(1, 0, 0.0).unwrap();
+    let b = m.nudge_selected(0, 1, 1.0).unwrap();
+    let c = m.nudge_selected(1, 0, 2.0).unwrap();
+    let (_, _) = (decode_move(&a), decode_move(&c));
+    let (b_id, _) = decode_move(&b);
+    m.apply_event(moved_for("mine", 175.0, 175.0, &b_id));
+    // Step c is still in flight and drawn.
+    assert!(m.has_pending("mine"));
+    assert!(m
+        .draw_list()
+        .items
+        .iter()
+        .any(|i| matches!(i, DrawItem::Disc { cx, cy, .. } if (*cx, *cy) == (245.0, 175.0))));
+    let (c_id, _) = decode_move(&c);
+    m.apply_event(moved_for("mine", 245.0, 175.0, &c_id));
+    assert!(!m.has_pending("mine"));
+}
+
+#[test]
+fn late_answer_after_timeout_clears_previews() {
+    let mut m = player_model();
+    select_at(&mut m, 105.0, 105.0);
+    let a = m.nudge_selected(1, 0, 0.0).unwrap();
+    m.expire_pending(PENDING_TIMEOUT_MS + 1.0);
+    assert!(!m.has_pending("mine"));
+    m.nudge_selected(0, 1, PENDING_TIMEOUT_MS + 2.0).unwrap();
+    let (a_id, _) = decode_move(&a);
+    m.apply_event(moved_for("mine", 175.0, 105.0, &a_id));
+    // The unknown answer shows the real position, not an older step's cell.
+    assert!(!m.has_pending("mine"));
+    assert_eq!(pos(&m, "mine"), (175.0, 105.0));
+}
+
+#[test]
+fn foreign_move_during_steps_clears_previews() {
+    let mut m = player_model();
+    select_at(&mut m, 105.0, 105.0);
+    m.nudge_selected(1, 0, 0.0).unwrap();
+    m.nudge_selected(1, 0, 1.0).unwrap();
+    m.apply_event(moved_for("mine", 385.0, 385.0, "someone-else"));
+    assert!(!m.has_pending("mine"));
+    assert_eq!(pos(&m, "mine"), (385.0, 385.0));
+    m.nudge_selected(1, 0, 2.0).unwrap();
+    m.apply_event(moved("mine", 105.0, 105.0));
+    assert!(!m.has_pending("mine"));
 }
 
 #[test]

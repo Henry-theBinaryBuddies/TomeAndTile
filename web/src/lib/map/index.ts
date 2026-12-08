@@ -15,5 +15,6 @@ export {
 	NUDGE_INTERVAL_MS,
 	stepForKeyEvent,
 	type KeyLike,
-	type Step
+	type Step,
+	type StepResult
 } from './keys';

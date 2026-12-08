@@ -12,7 +12,8 @@
 		createStepThrottle,
 		startRenderer,
 		stepForKeyEvent,
-		type Step
+		type Step,
+		type StepResult
 	} from '../map';
 	import { getGameClient } from '../net';
 	import { noMapText } from '../status';
@@ -41,7 +42,7 @@
 	let refusalTimer: ReturnType<typeof setTimeout> | null = null;
 	// Passes the arrow keys and WASD on to the renderer, about 6 steps a second. Null while
 	// the map is not mounted.
-	let stepToken: ((step: Step) => boolean) | null = null;
+	let stepToken: ((step: Step) => StepResult) | null = null;
 	// Picking targets for an ability from the Sheet: tokens can be clicked on the map too.
 	const picking = $derived(mapPickingFor($targetingSession).enabled);
 
@@ -63,8 +64,19 @@
 	function onMapKey(e: KeyboardEvent): void {
 		const step = stepForKeyEvent(e);
 		if (!step || !stepToken) return;
-		e.preventDefault();
-		stepToken(step);
+		// Stop the page scrolling only when a step went out, or when a held key's repeat was
+		// dropped by the throttle. With nothing selected the arrow keys keep scrolling.
+		if (stepToken(step) !== 'refused') e.preventDefault();
+	}
+
+	// The renderer stops the default on pointerdown, so the browser would leave focus in the chat
+	// box after a click on the map and the next W would be typed there. Move focus off any text
+	// control outside the map so the keys reach the token.
+	function leaveTextFocus(): void {
+		const active = document.activeElement;
+		if (!(active instanceof HTMLElement) || active === document.body) return;
+		if (active.closest('#map') !== null) return;
+		if (active.matches('input, textarea, select, [contenteditable]')) active.blur();
 	}
 
 	onMount(() => {
@@ -101,6 +113,7 @@
 			(dx, dy) => controller.nudgeSelected(dx, dy),
 			() => performance.now()
 		);
+		target.addEventListener('pointerdown', leaveTextFocus);
 		const stopPicking = followTargeting(controller);
 		const stopWatching = endTargetingWhenGone(getGameClient().state);
 		const observer = new ResizeObserver(() => controller.resize());
@@ -110,6 +123,7 @@
 		window.addEventListener('resize', onWindowResize);
 		return () => {
 			stepToken = null;
+			target.removeEventListener('pointerdown', leaveTextFocus);
 			stopPicking();
 			stopWatching();
 			window.removeEventListener('resize', onWindowResize);

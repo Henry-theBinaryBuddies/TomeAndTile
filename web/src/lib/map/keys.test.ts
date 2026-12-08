@@ -18,9 +18,10 @@ function el(tagName: string, inside: string[] = []) {
 	};
 }
 
+/** A key event; `k` is the physical key (`code`), which is what the handler reads. */
 function key(k: string, extra: Partial<KeyLike> = {}): KeyLike {
 	return {
-		key: k,
+		code: k,
 		ctrlKey: false,
 		altKey: false,
 		metaKey: false,
@@ -35,40 +36,49 @@ describe('stepForKeyEvent', () => {
 		expect(stepForKeyEvent(key('ArrowDown'))).toEqual({ dx: 0, dy: 1 });
 		expect(stepForKeyEvent(key('ArrowLeft'))).toEqual({ dx: -1, dy: 0 });
 		expect(stepForKeyEvent(key('ArrowRight'))).toEqual({ dx: 1, dy: 0 });
-		expect(stepForKeyEvent(key('w'))).toEqual({ dx: 0, dy: -1 });
-		expect(stepForKeyEvent(key('a'))).toEqual({ dx: -1, dy: 0 });
-		expect(stepForKeyEvent(key('s'))).toEqual({ dx: 0, dy: 1 });
-		expect(stepForKeyEvent(key('d'))).toEqual({ dx: 1, dy: 0 });
-		// Caps lock or shift.
-		expect(stepForKeyEvent(key('W'))).toEqual({ dx: 0, dy: -1 });
+		expect(stepForKeyEvent(key('KeyW'))).toEqual({ dx: 0, dy: -1 });
+		expect(stepForKeyEvent(key('KeyA'))).toEqual({ dx: -1, dy: 0 });
+		expect(stepForKeyEvent(key('KeyS'))).toEqual({ dx: 0, dy: 1 });
+		expect(stepForKeyEvent(key('KeyD'))).toEqual({ dx: 1, dy: 0 });
+	});
+
+	it('goes by the key position, not the letter it types', () => {
+		// AZERTY: the key in the W position types "z"; the key typing "w" is elsewhere.
+		const azertyUp = { ...key('KeyW'), key: 'z' };
+		expect(stepForKeyEvent(azertyUp)).toEqual({ dx: 0, dy: -1 });
+		const typesW = { ...key('KeyZ'), key: 'w' };
+		expect(stepForKeyEvent(typesW)).toBeNull();
+		// Dvorak: the D position types "e".
+		const dvorakRight = { ...key('KeyD'), key: 'e' };
+		expect(stepForKeyEvent(dvorakRight)).toEqual({ dx: 1, dy: 0 });
 	});
 
 	it('ignores other keys', () => {
-		for (const k of ['q', 'Enter', ' ', 'Escape', 'Tab', 'w1', '']) {
+		for (const k of ['KeyQ', 'Enter', 'Space', 'Escape', 'Tab', 'toString', '']) {
 			expect(stepForKeyEvent(key(k))).toBeNull();
 		}
 	});
 
 	it('ignores shortcuts with ctrl, alt or meta, composing text and handled events', () => {
-		expect(stepForKeyEvent(key('a', { ctrlKey: true }))).toBeNull();
-		expect(stepForKeyEvent(key('a', { altKey: true }))).toBeNull();
+		expect(stepForKeyEvent(key('KeyA', { ctrlKey: true }))).toBeNull();
+		expect(stepForKeyEvent(key('KeyA', { altKey: true }))).toBeNull();
 		expect(stepForKeyEvent(key('ArrowLeft', { metaKey: true }))).toBeNull();
-		expect(stepForKeyEvent(key('d', { isComposing: true }))).toBeNull();
-		expect(stepForKeyEvent(key('d', { defaultPrevented: true }))).toBeNull();
+		expect(stepForKeyEvent(key('KeyD', { isComposing: true }))).toBeNull();
+		expect(stepForKeyEvent(key('KeyD', { defaultPrevented: true }))).toBeNull();
 	});
 
 	it('ignores keys typed into inputs, textareas, selects and editable areas', () => {
 		for (const tag of ['INPUT', 'TEXTAREA', 'SELECT']) {
-			expect(stepForKeyEvent(key('w', { target: el(tag) }))).toBeNull();
+			expect(stepForKeyEvent(key('KeyW', { target: el(tag) }))).toBeNull();
 		}
-		expect(stepForKeyEvent(key('w', { target: el('DIV', ['[contenteditable]']) }))).toBeNull();
+		expect(stepForKeyEvent(key('KeyW', { target: el('DIV', ['[contenteditable]']) }))).toBeNull();
 	});
 
 	it('ignores keys while focus is on a panel control', () => {
 		expect(stepForKeyEvent(key('ArrowLeft', { target: el('BUTTON') }))).toBeNull();
 		expect(stepForKeyEvent(key('ArrowLeft', { target: el('SPAN', ['button']) }))).toBeNull();
-		expect(stepForKeyEvent(key('d', { target: el('A') }))).toBeNull();
-		expect(stepForKeyEvent(key('d', { target: el('DIV') }))).toBeNull();
+		expect(stepForKeyEvent(key('KeyD', { target: el('A') }))).toBeNull();
+		expect(stepForKeyEvent(key('KeyD', { target: el('DIV') }))).toBeNull();
 	});
 });
 
@@ -88,11 +98,23 @@ describe('focusIsOnMap', () => {
 describe('createStepThrottle', () => {
 	function setup(interval?: number) {
 		let clock = 1000;
+		let accept = true;
 		const sent: Array<[number, number]> = [];
-		const step = createStepThrottle((dx, dy) => sent.push([dx, dy]), () => clock, interval);
+		const step = createStepThrottle(
+			(dx, dy) => {
+				if (!accept) return false;
+				sent.push([dx, dy]);
+				return true;
+			},
+			() => clock,
+			interval
+		);
 		return {
 			sent,
 			step,
+			accept: (v: boolean) => {
+				accept = v;
+			},
 			at: (t: number) => {
 				clock = t;
 			}
@@ -101,13 +123,13 @@ describe('createStepThrottle', () => {
 
 	it('sends the first step at once and about six a second after that', () => {
 		const t = setup();
-		expect(t.step({ dx: 1, dy: 0 })).toBe(true);
+		expect(t.step({ dx: 1, dy: 0 })).toBe('sent');
 		t.at(1050);
-		expect(t.step({ dx: 1, dy: 0 })).toBe(false);
+		expect(t.step({ dx: 1, dy: 0 })).toBe('dropped');
 		t.at(1000 + NUDGE_INTERVAL_MS - 1);
-		expect(t.step({ dx: 1, dy: 0 })).toBe(false);
+		expect(t.step({ dx: 1, dy: 0 })).toBe('dropped');
 		t.at(1000 + NUDGE_INTERVAL_MS);
-		expect(t.step({ dx: 0, dy: 1 })).toBe(true);
+		expect(t.step({ dx: 0, dy: 1 })).toBe('sent');
 		expect(t.sent).toEqual([
 			[1, 0],
 			[0, 1]
@@ -119,7 +141,7 @@ describe('createStepThrottle', () => {
 		let sentCount = 0;
 		for (let ms = 0; ms < 3000; ms += 33) {
 			t.at(1000 + ms);
-			if (t.step({ dx: 1, dy: 0 })) sentCount++;
+			if (t.step({ dx: 1, dy: 0 }) === 'sent') sentCount++;
 		}
 		// 3 seconds at 6 a second, plus the first.
 		expect(sentCount).toBeLessThanOrEqual(19);
@@ -130,6 +152,16 @@ describe('createStepThrottle', () => {
 		const t = setup();
 		t.step({ dx: 1, dy: 0 });
 		t.at(10);
-		expect(t.step({ dx: 1, dy: 0 })).toBe(true);
+		expect(t.step({ dx: 1, dy: 0 })).toBe('sent');
+	});
+
+	it('does not use up the slot when the step is refused', () => {
+		const t = setup();
+		t.accept(false);
+		expect(t.step({ dx: 1, dy: 0 })).toBe('refused');
+		// Selected now: the very next press goes out, with no wait.
+		t.accept(true);
+		expect(t.step({ dx: 1, dy: 0 })).toBe('sent');
+		expect(t.sent).toEqual([[1, 0]]);
 	});
 });

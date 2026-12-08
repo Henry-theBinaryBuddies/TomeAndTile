@@ -73,9 +73,9 @@ The model never moves a token itself (ADR 0004). A drag works like this:
 `nudgeSelected(dx, dy)` is the keyboard path for a move; `web/` maps the arrow keys and WASD to it. The selection is the one a click made, so a player selects a token first.
 
 - The step starts from where the token is drawn (its pending destination if a move is unanswered), snaps like a drag (odd sizes centre in a cell, even sizes sit on corners), and sends one `MoveTokenIntent` with a one-point path. Several quick steps therefore add up instead of each starting from the old position.
-- Nothing is sent, and `false` is returned, when nothing is selected, the viewer may not move the token (same rule as a drag), the token is off the drawn scene or level, a drag is under way, `dx` and `dy` are both 0, the step would land where the token already is, or the token already has 12 unanswered moves.
-- The token still does not move until the server's event arrives (ADR 0004). Unlike a drag, keyboard steps may leave several moves in flight for one token: the token is drawn at the newest destination, each `TokenMoved` retires the oldest unanswered move, a rejection retires only its own, and each expires 5 s after it was sent. A new Snapshot, `TokenUpserted` or `TokenRemoved` clears them all.
-- The renderer does not throttle. The host should send at most a few steps a second (the server allows 20 intents a second).
+- Nothing is sent, and `false` is returned, when target picking is on, nothing is selected, the viewer may not move the token (same rule as a drag), the token is off the drawn scene or level, a drag is under way, `dx` and `dy` are both 0, the step would land where the token already is, or the token already has 12 unanswered moves.
+- The token still does not move until the server's event arrives (ADR 0004). Unlike a drag, keyboard steps may leave several moves in flight for one token: the token is drawn at the newest destination, a `TokenMoved` whose `client_intent_id` is one of this renderer's steps retires that step and every older one for the token (newer steps keep their preview), a rejection retires only its own, and each expires 5 s after it was sent. A `TokenMoved` with any other id (the GM or another client moved the token, or the step already timed out), a new Snapshot, `TokenUpserted` or `TokenRemoved` clears them all.
+- The renderer does not throttle. The host should send at most about 8 steps a second (`web/` uses one per 1000/6 ms; the server allows 20 intents a second).
 
 ### Picking targets
 

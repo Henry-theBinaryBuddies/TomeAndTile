@@ -14,7 +14,8 @@ export interface Step {
 
 /** The parts of a keyboard event this file reads. */
 export interface KeyLike {
-	key: string;
+	/** The physical key (`KeyboardEvent.code`), so WASD keeps its place on any layout. */
+	code: string;
 	ctrlKey: boolean;
 	altKey: boolean;
 	metaKey: boolean;
@@ -23,15 +24,16 @@ export interface KeyLike {
 	target: unknown;
 }
 
+// Keyed by e.code (the key's place on the keyboard), not e.key (what it types).
 const STEPS: Record<string, Step> = {
-	arrowup: { dx: 0, dy: -1 },
-	w: { dx: 0, dy: -1 },
-	arrowdown: { dx: 0, dy: 1 },
-	s: { dx: 0, dy: 1 },
-	arrowleft: { dx: -1, dy: 0 },
-	a: { dx: -1, dy: 0 },
-	arrowright: { dx: 1, dy: 0 },
-	d: { dx: 1, dy: 0 }
+	ArrowUp: { dx: 0, dy: -1 },
+	KeyW: { dx: 0, dy: -1 },
+	ArrowDown: { dx: 0, dy: 1 },
+	KeyS: { dx: 0, dy: 1 },
+	ArrowLeft: { dx: -1, dy: 0 },
+	KeyA: { dx: -1, dy: 0 },
+	ArrowRight: { dx: 1, dy: 0 },
+	KeyD: { dx: 1, dy: 0 }
 };
 
 const OWN_KEYS =
@@ -45,8 +47,8 @@ interface ElementLike {
 /**
  * Keys count only while focus is on the page itself or on the map. Focus on anything
  * else (a text box, a select, a button or slider in a panel, a link, an editable area)
- * keeps its own use of the arrow keys and letters. Clicking the map leaves focus on the
- * page body, so this is the normal state after selecting a token.
+ * keeps its own use of the arrow keys and letters. A click on the map takes focus out of
+ * any text box (the map blurs it), so this is the normal state after selecting a token.
  */
 export function focusIsOnMap(target: unknown): boolean {
 	if (target === null || typeof target !== 'object') return true;
@@ -62,7 +64,7 @@ export function focusIsOnMap(target: unknown): boolean {
 export function stepForKeyEvent(e: KeyLike): Step | null {
 	if (e.defaultPrevented || e.isComposing) return null;
 	if (e.ctrlKey || e.altKey || e.metaKey) return null;
-	const step = STEPS[e.key.toLowerCase()];
+	const step = Object.hasOwn(STEPS, e.code) ? STEPS[e.code] : undefined;
 	if (!step || !focusIsOnMap(e.target)) return null;
 	return step;
 }
@@ -71,19 +73,26 @@ export function stepForKeyEvent(e: KeyLike): Step | null {
  * Passes a step on at most once per `NUDGE_INTERVAL_MS`. A key held down repeats faster than
  * that, and the extra presses are dropped, not queued, so the token stops when the key is
  * released. `now` is the clock in milliseconds.
+ *
+ * `send` says whether a step really went out. Only then does the press use up the slot:
+ * a refused step (nothing selected, not allowed) leaves the next press free to try.
+ * The result is 'sent', 'dropped' (a step went out within the interval, so this is
+ * most likely a held key repeating) or 'refused'.
  */
+export type StepResult = 'sent' | 'dropped' | 'refused';
+
 export function createStepThrottle(
-	send: (dx: number, dy: number) => void,
+	send: (dx: number, dy: number) => boolean,
 	now: () => number,
 	intervalMs: number = NUDGE_INTERVAL_MS
-): (step: Step) => boolean {
+): (step: Step) => StepResult {
 	let last = Number.NEGATIVE_INFINITY;
 	return (step) => {
 		const t = now();
 		// A clock that went backwards must not freeze the keys.
-		if (t >= last && t - last < intervalMs) return false;
+		if (t >= last && t - last < intervalMs) return 'dropped';
+		if (!send(step.dx, step.dy)) return 'refused';
 		last = t;
-		send(step.dx, step.dy);
-		return true;
+		return 'sent';
 	};
 }
