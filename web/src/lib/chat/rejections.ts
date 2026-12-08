@@ -50,8 +50,7 @@ const TEXT: Record<string, string> = {
 	encounter_running: 'This map already has a fight running.',
 	unknown_encounter: 'That fight is not running any more. Reload the page and try again.',
 	unknown_combatant: 'That token is not in the fight.',
-	// Moving a token during a fight (ADR 0018).
-	not_your_turn: 'Not your turn. Wait for the turn of this token.',
+	not_your_turn: 'Not your turn: that character can move only on its own turn in the fight.',
 	// Setting conditions (SetConditionsIntent).
 	bad_condition_id: 'That condition name is not valid.',
 	conflicting_conditions: 'The same condition cannot be added and removed at once.',
