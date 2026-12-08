@@ -12,7 +12,7 @@ export interface Notice {
 
 export interface ConnectionInput {
 	connection: ConnectionState;
-	/** True once a Snapshot has arrived on the current connection. */
+	/** True once the server has sent its first frame on the current connection (`caughtUp`). */
 	joined: boolean;
 	/** True if this page has been joined at least once before. */
 	everJoined: boolean;
