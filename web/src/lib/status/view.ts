@@ -16,7 +16,7 @@ export interface ConnectionInput {
 	joined: boolean;
 	/** True if this page has been joined at least once before. */
 	everJoined: boolean;
-	/** True for a few seconds after a lost connection came back and the table loaded again. */
+	/** True for a few seconds after a lost connection came back. */
 	welcomeBack: boolean;
 	/** True once the server refused the sign-in. Retrying is pointless, so none is promised. */
 	refused?: boolean;
@@ -59,7 +59,7 @@ export function connectionNotice(input: ConnectionInput): Notice | null {
 	if (welcomeBack) {
 		return {
 			kind: 'info',
-			text: 'Back online. The table was loaded again from the server, so check that what you see is current.'
+			text: 'Back online and caught up with the table. Anything you did while offline was not sent.'
 		};
 	}
 	return null;

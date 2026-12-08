@@ -46,18 +46,18 @@ Tick each one, and note anything odd next to it.
 - [ ] **GM** presses **Undo** on that card, then **Yes**: the card says "Undone" and the hit is taken back for everyone.
 
 ### 6. An encounter
-- [ ] **GM**: **Initiative** → **Start an encounter**, tick the party and the two Cinderkites, then **Start encounter**. Everyone sees the turn order. Players see exact hit points only for their own characters.
+- [ ] **GM**: **Initiative** → **Start an encounter**, tick the party and the two Cinderkites, then **Start encounter**. Don't use **Select all creatures** and don't tick the Voidbloom Seer: for now, a hidden creature in the fight hides the whole encounter from players. Everyone sees the turn order. Players see exact hit points only for their own characters.
 - [ ] Whoever's turn it is presses **End turn**, twice or so: the turn moves on for everyone.
 - [ ] **GM**: **End encounter** → **Yes, end it**.
 
 ### 7. Video
-- [ ] Everyone opens **Video** → **Join call** and allows the camera and microphone. Each person sees a tile for everyone (2 or 3).
+- [ ] Everyone opens **Video** → **Join call** and allows the microphone, then presses **Turn camera on** and allows the camera (Join call turns on only the microphone). Each person sees a tile for everyone (2 or 3).
 - [ ] Each person tries **Turn microphone off** and on again, and the others hear the difference.
 - [ ] On the phone, sound plays. If it says **Tap to enable sound**, tap it.
 
 ### 8. Reload and drop
 - [ ] With a few chat lines showing, **P1** reloads the page: still signed in, and the earlier chat and rolls come back.
-- [ ] **P2** (or P1) turns on airplane mode for about 10 seconds, while **GM** sends a chat line. A "Connection lost" notice appears; when it comes back, a "Back online" notice shows and the GM's line is there.
+- [ ] **P2** turns on airplane mode **on the phone** for about 20 seconds, while **GM** sends a chat line. A "Connection lost" notice appears; when it comes back, a "Back online" notice shows and the GM's line is there. Don't use a laptop for this yet: a laptop's connection survives a short drop without either side noticing, so no notice shows until the server sends a regular heartbeat.
 - [ ] Note what video did during the drop: came back by itself, offered to rejoin, or needed **Join call** again. Any of these is fine for now; it's for #200.
 
 ### 9. End

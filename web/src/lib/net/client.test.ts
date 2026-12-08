@@ -247,6 +247,35 @@ describe('reconnecting', () => {
 		expect(FakeSocket.instances).toHaveLength(4);
 	});
 
+	it('starts over after a resume that stays open, even with nothing missed', () => {
+		const client = join();
+		FakeSocket.last().drop();
+		vi.advanceTimersByTime(500); // try 1
+		FakeSocket.last().open(); // resumed: nothing missed, so no frame comes
+		vi.advanceTimersByTime(5000); // stayed open: the connection counts as working
+		FakeSocket.last().drop();
+		vi.advanceTimersByTime(499);
+		expect(FakeSocket.instances).toHaveLength(2);
+		vi.advanceTimersByTime(1); // the first delay again, not the second
+		expect(FakeSocket.instances).toHaveLength(3);
+		expect(get(client.connection)).toBe('connecting');
+	});
+
+	it('keeps backing off when a connection opens and drops at once', () => {
+		make().connect();
+		FakeSocket.last().open();
+		FakeSocket.last().drop(); // opened, but closed before it counted as working
+		vi.advanceTimersByTime(500);
+		expect(FakeSocket.instances).toHaveLength(2);
+		FakeSocket.last().open();
+		vi.advanceTimersByTime(4999);
+		FakeSocket.last().drop();
+		vi.advanceTimersByTime(999);
+		expect(FakeSocket.instances).toHaveLength(2);
+		vi.advanceTimersByTime(1);
+		expect(FakeSocket.instances).toHaveLength(3);
+	});
+
 	it('does not reconnect after close()', () => {
 		const client = join();
 		client.close();
