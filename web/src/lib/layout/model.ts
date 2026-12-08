@@ -199,9 +199,10 @@ export function toggleCollapsed(state: LayoutState, id: PanelId): LayoutState {
 }
 
 /**
- * Re-clamp what the window can change: every floating panel, and every dock size. A dock size can
- * come from a bigger screen or from a saved layout, so it is kept inside `dockLimits` here, on load
- * and on resize. Returns the same object if nothing moved.
+ * Re-clamp what the window can change: every floating panel. Dock sizes are deliberately left
+ * alone. A squeezed window (page zoom, a small screen) must not shrink the saved docks, because
+ * zooming back out would never restore them. Docks are clamped at draw time by `dockSize`.
+ * Returns the same object if nothing moved.
  */
 export function clampAll(state: LayoutState, vp: Viewport): LayoutState {
 	let changed = false;
@@ -215,18 +216,7 @@ export function clampAll(state: LayoutState, vp: Viewport): LayoutState {
 			changed = true;
 		}
 	}
-	const floated = changed ? { ...state, panels } : state;
-	return clampDocks(floated, vp);
-}
-
-/** Keep every dock size inside its limits, one edge after the other. Same object if all fit. */
-export function clampDocks(state: LayoutState, vp: Viewport): LayoutState {
-	let next = state;
-	for (const edge of EDGES) {
-		const size = dockSize(next, edge, vp);
-		if (size !== next.docks[edge]) next = { ...next, docks: { ...next.docks, [edge]: size } };
-	}
-	return next;
+	return changed ? { ...state, panels } : state;
 }
 
 const OPPOSITE: Record<Edge, Edge> = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' };

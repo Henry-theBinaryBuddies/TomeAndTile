@@ -6,7 +6,6 @@ import {
 	MIN_DOCK_WITH_CONTENT,
 	PANEL_IDS,
 	clampAll,
-	clampDocks,
 	clampRect,
 	defaultLayout,
 	dockPanel,
@@ -339,33 +338,42 @@ describe('a saved dock size meeting a smaller window (review of #173)', () => {
 		docks: { ...defaultLayout().docks, ...docks }
 	});
 
-	it('brings a left dock saved on a 1920 px screen inside the limits at 1280 px', () => {
+	it('draws a left dock saved on a 1920 px screen inside the limits at 1280 px, and keeps the saved size', () => {
 		const state = saved({ left: 1044 });
-		const clamped = clampAll(state, small);
-		const { max } = dockLimits(clamped, 'left', small);
-		expect(clamped.docks.left).toBe(max);
-		expect(clamped.docks.left).toBeLessThan(1044);
+		expect(clampAll(state, small).docks.left).toBe(1044);
+		const drawn = dockSize(state, 'left', small);
+		expect(drawn).toBe(dockLimits(state, 'left', small).max);
+		expect(drawn).toBeLessThan(1044);
 		// The map keeps at least 30% of the width.
-		expect(clamped.docks.left + clamped.docks.right).toBeLessThanOrEqual(
+		expect(drawn + dockSize(state, 'right', small)).toBeLessThanOrEqual(
 			Math.floor(small.width * MAX_DOCK_SHARE)
 		);
 	});
 
-	it('does not let a huge top or bottom dock hide the map', () => {
+	it('does not let a huge top or bottom dock hide the map when drawn', () => {
 		const withBottom = dockPanel(saved({ top: 3000, bottom: 3000 }), 'tools', 'bottom');
 		const open = toggleCollapsed(withBottom, 'tools');
-		const clamped = clampAll(open, small);
-		expect(clamped.docks.top + clamped.docks.bottom).toBeLessThanOrEqual(
+		expect(dockSize(open, 'top', small) + dockSize(open, 'bottom', small)).toBeLessThanOrEqual(
 			Math.floor(small.height * MAX_DOCK_SHARE)
 		);
-		expect(clamped.docks.top).toBeGreaterThanOrEqual(MIN_DOCK.top);
+		expect(dockSize(open, 'top', small)).toBeGreaterThanOrEqual(MIN_DOCK.top);
 	});
 
-	it('clamps on load: parseLayout accepts the size, clampAll then fixes it', () => {
+	it('never writes a squeezed dock size back: shrinking and growing again restores the drawn size', () => {
+		const state = defaultLayout();
+		const tiny = { width: 683, height: 325 };
+		const squeezed = clampAll(state, tiny);
+		expect(squeezed.docks).toEqual(state.docks);
+		expect(dockSize(squeezed, 'left', tiny)).toBeLessThan(DEFAULT_DOCKS.left);
+		expect(dockSize(squeezed, 'left', { width: 1280, height: 720 })).toBe(DEFAULT_DOCKS.left);
+		expect(dockSize(squeezed, 'top', { width: 1280, height: 720 })).toBe(DEFAULT_DOCKS.top);
+	});
+
+	it('keeps a saved size from parseLayout as it is; only drawing clamps it', () => {
 		const loaded = parseLayout({ panels: {}, docks: { left: 4000, right: 4000 } });
 		expect(loaded.docks.left).toBe(4000);
-		const clamped = clampAll(loaded, small);
-		expect(clamped.docks.left + clamped.docks.right).toBeLessThanOrEqual(
+		expect(clampAll(loaded, small)).toBe(loaded);
+		expect(dockSize(loaded, 'left', small) + dockSize(loaded, 'right', small)).toBeLessThanOrEqual(
 			Math.floor(small.width * MAX_DOCK_SHARE)
 		);
 	});
@@ -395,7 +403,6 @@ describe('a saved dock size meeting a smaller window (review of #173)', () => {
 	it('returns the same object when every size already fits', () => {
 		const state = defaultLayout();
 		expect(clampAll(state, small)).toBe(state);
-		expect(clampDocks(state, small)).toBe(state);
 	});
 
 	it('does not mutate its input', () => {
@@ -442,7 +449,6 @@ describe('top and bottom docks that hold more than initiative', () => {
 		expect(setDockSize(withChat, 'top', 20, big).docks.top).toBe(MIN_DOCK_WITH_CONTENT);
 		// The default top size (112) is below it, so it is drawn at the minimum.
 		expect(dockSize(withChat, 'top', big)).toBe(MIN_DOCK_WITH_CONTENT);
-		expect(clampAll(withChat, big).docks.top).toBe(MIN_DOCK_WITH_CONTENT);
 	});
 });
 
