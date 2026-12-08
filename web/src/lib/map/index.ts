@@ -9,3 +9,11 @@ export {
 	type MapSocket
 } from './controller';
 export { startRenderer } from './load';
+export {
+	createStepThrottle,
+	focusIsOnMap,
+	NUDGE_INTERVAL_MS,
+	stepForKeyEvent,
+	type KeyLike,
+	type Step
+} from './keys';

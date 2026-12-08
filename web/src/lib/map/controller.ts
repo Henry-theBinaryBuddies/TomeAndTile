@@ -20,6 +20,12 @@ export interface MapRenderer {
 	onPick(callback: (tokenId: string) => void): void;
 	/** Rings exactly these tokens; replaces the earlier set. */
 	setHighlights(tokenIds: string[]): void;
+	/**
+	 * Moves the selected token by whole grid cells (right and down are positive) and sends
+	 * the move through the intent handler. True if a move was sent (crates/renderer/README.md,
+	 * "Keyboard steps").
+	 */
+	nudgeSelected(dx: number, dy: number): boolean;
 	resize(cssWidth: number, cssHeight: number, devicePixelRatio: number): void;
 	render(): void;
 	destroy(): void;
@@ -65,6 +71,12 @@ export interface MapController {
 	setPicking(enabled: boolean): void;
 	/** Rings exactly these tokens. Remembered and ignored the same way. */
 	setHighlights(tokenIds: string[]): void;
+	/**
+	 * Steps the selected token by grid cells through the renderer, which works out the
+	 * destination and sends the move. Does nothing, and returns false, if the renderer is
+	 * not running or no move was sent.
+	 */
+	nudgeSelected(dx: number, dy: number): boolean;
 	/** Stop drawing, stop listening and destroy the renderer. Safe to call twice. */
 	destroy(): void;
 }
@@ -220,6 +232,15 @@ export function createMapController(options: MapControllerOptions): MapControlle
 		setHighlights(tokenIds) {
 			highlights = [...tokenIds];
 			if (!destroyed && renderer && !failed) sendPicking(renderer);
+		},
+		nudgeSelected(dx, dy) {
+			if (destroyed || !renderer || failed) return false;
+			try {
+				return renderer.nudgeSelected(dx, dy);
+			} catch {
+				// The renderer was busy for this one key press; the next press tries again.
+				return false;
+			}
 		},
 		resize() {
 			if (!destroyed && renderer && !failed) applySize(renderer);

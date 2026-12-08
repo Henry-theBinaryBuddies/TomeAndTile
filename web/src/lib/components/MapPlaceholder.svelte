@@ -7,7 +7,13 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { rejectionText } from '../chat';
-	import { createMapController, startRenderer } from '../map';
+	import {
+		createMapController,
+		createStepThrottle,
+		startRenderer,
+		stepForKeyEvent,
+		type Step
+	} from '../map';
 	import { getGameClient } from '../net';
 	import { noMapText } from '../status';
 	import {
@@ -33,6 +39,9 @@
 	// The last refusal of a token move, shown for a few seconds.
 	let refusal = $state<string | null>(null);
 	let refusalTimer: ReturnType<typeof setTimeout> | null = null;
+	// Passes the arrow keys and WASD on to the renderer, about 6 steps a second. Null while
+	// the map is not mounted.
+	let stepToken: ((step: Step) => boolean) | null = null;
 	// Picking targets for an ability from the Sheet: tokens can be clicked on the map too.
 	const picking = $derived(mapPickingFor($targetingSession).enabled);
 
@@ -47,6 +56,15 @@
 		refusalTimer = setTimeout(() => {
 			refusal = null;
 		}, 6000);
+	}
+
+	// Arrow keys and WASD step the selected token. The renderer checks the selection and the
+	// viewer's permission; keys are ignored while typing or while focus is on a panel control.
+	function onMapKey(e: KeyboardEvent): void {
+		const step = stepForKeyEvent(e);
+		if (!step || !stepToken) return;
+		e.preventDefault();
+		stepToken(step);
 	}
 
 	onMount(() => {
@@ -79,6 +97,10 @@
 		});
 		// Follows the Sheet's picks: picking on or off, and which tokens are ringed. Also ends
 		// picking if its character goes away while the Sheet is closed.
+		stepToken = createStepThrottle(
+			(dx, dy) => controller.nudgeSelected(dx, dy),
+			() => performance.now()
+		);
 		const stopPicking = followTargeting(controller);
 		const stopWatching = endTargetingWhenGone(getGameClient().state);
 		const observer = new ResizeObserver(() => controller.resize());
@@ -87,6 +109,7 @@
 		const onWindowResize = () => controller.resize();
 		window.addEventListener('resize', onWindowResize);
 		return () => {
+			stepToken = null;
 			stopPicking();
 			stopWatching();
 			window.removeEventListener('resize', onWindowResize);
@@ -98,7 +121,7 @@
 </script>
 
 <!-- Escape ends target picking even while the Sheet is closed (it is, on a phone). -->
-<svelte:window onkeydowncapture={endTargetingOnEscape} />
+<svelte:window onkeydowncapture={endTargetingOnEscape} onkeydown={onMapKey} />
 
 <main id="map" class="map" aria-label="Map">
 	<div id="map-canvas-slot" class="map-slot" data-map-canvas-slot bind:this={slot}>
