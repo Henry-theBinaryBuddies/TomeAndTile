@@ -256,7 +256,6 @@ fn hold_person(face: u64) -> (Vec<String>, Vec<String>) {
             target_token_ids: vec!["token-hexer".into()],
             ..Default::default()
         })),
-        ..Default::default()
     };
     let events = campaign
         .apply(
