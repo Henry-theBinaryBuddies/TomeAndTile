@@ -41,14 +41,15 @@ export function startChoices(
 		.sort((a, b) => a.name.localeCompare(b.name) || a.tokenId.localeCompare(b.tokenId));
 }
 
-/** Ids to tick for "Select all creatures". */
+/** Ids to tick for "Select all creatures": hidden creatures too (ADR 0019), the dialog says so. */
 export function creatureIds(choices: readonly StartChoice[]): string[] {
 	return choices.filter((c) => c.isCreature).map((c) => c.tokenId);
 }
 
 /**
- * Names of ticked tokens that are hidden on the map. Only a heads-up: the turn order is shared
- * with the table, so the GM should know a hidden token is going into it. Nothing is blocked.
+ * Names of ticked tokens that are hidden on the map. Only a heads-up: players get a copy of the
+ * turn order without them (ADR 0019), and see no one marked during their turns. Nothing is
+ * blocked, and "Select all creatures" still ticks them.
  */
 export function hiddenTicked(choices: readonly StartChoice[], ticked: readonly string[]): string[] {
 	return choices.filter((c) => c.hidden && ticked.includes(c.tokenId)).map((c) => c.name);
