@@ -59,6 +59,9 @@ export async function loadRenderer(selector: string): Promise<DiceRenderer> {
 		assetPath: '/',
 		sounds: false,
 		shadows: false,
+		// Quicker, harder throws so a roll settles in about two seconds.
+		gravity_multiplier: 700,
+		strength: 1.3,
 		theme_customColorset: DICE_COLORS
 	}) as Box;
 	await box.initialize();

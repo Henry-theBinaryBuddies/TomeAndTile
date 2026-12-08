@@ -1,6 +1,6 @@
 // The 3D dice animation, behind a small interface (see web/media for the pattern). The panels
 // use this index only; the library itself is imported in library.ts and nowhere else.
-export { rollToAnimation, toNotation, percentileFaces, MAX_DICE, type DiceAnimation, type ThrownDie } from './request';
+export { rollToAnimation, mergeAnimations, toNotation, percentileFaces, MAX_DICE, type DiceAnimation, type ThrownDie } from './request';
 export { createDicePlayer, type DicePlayer, type DiceRenderer, type DicePlayerOptions } from './player';
 export { createRollWatcher, type RollWatcher } from './watcher';
 export {

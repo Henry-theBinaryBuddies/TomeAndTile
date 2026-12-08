@@ -55,31 +55,34 @@ describe('createDicePlayer', () => {
 		expect(thrown).toEqual(['a', 'b']);
 	});
 
-	it('plays a waiting roll at once instead of holding the landed dice', async () => {
+	it('merges everything waiting into one throw', async () => {
 		const { renderer, thrown } = fakeRenderer();
 		const player = createDicePlayer({
 			load: async () => renderer,
 			isEnabled: () => true,
-			holdMs: 60_000
+			holdMs: 100
 		});
 		player.play([anim('a')]);
 		await vi.advanceTimersByTimeAsync(0);
-		player.play([anim('b')]);
-		await vi.advanceTimersByTimeAsync(0);
-		expect(thrown).toEqual(['a', 'b']);
+		player.play([anim('b'), anim('c')]);
+		player.play([anim('d')]);
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(thrown).toEqual(['a', 'b+c+d']);
 	});
 
-	it('does not stack a long run of rolls', async () => {
+	it('removes a waiting roll that was undone, but not the one playing', async () => {
 		const { renderer, thrown } = fakeRenderer();
 		const player = createDicePlayer({
 			load: async () => renderer,
 			isEnabled: () => true,
-			holdMs: 100,
-			maxQueue: 2
+			holdMs: 100
 		});
-		player.play(Array.from({ length: 20 }, (_, i) => anim(`r${i}`)));
+		player.play([anim('a')]);
+		await vi.advanceTimersByTimeAsync(0);
+		player.play([anim('b'), anim('c')]);
+		player.remove(['b', 'a']);
 		await vi.advanceTimersByTimeAsync(5000);
-		expect(thrown).toEqual(['r18', 'r19']);
+		expect(thrown).toEqual(['a', 'c']);
 	});
 
 	it('stops and clears when told to', async () => {

@@ -1,7 +1,7 @@
-// Plays animations one after another through a renderer that is loaded only when it is first
+// Plays animations, everything waiting merged into one throw, through a renderer that is loaded only when it is first
 // needed. It never throws into the page: a renderer that fails to load (no WebGL, say) turns
 // the animation off for the rest of the visit and the roll cards carry on unchanged.
-import type { DiceAnimation } from './request';
+import { mergeAnimations, type DiceAnimation } from './request';
 
 /** What the 3D library is wrapped to. Nothing library-specific appears in it. */
 export interface DiceRenderer {
@@ -22,20 +22,19 @@ export interface DicePlayerOptions {
 	holdMs?: number;
 	/** The longest an animation may take before the next one starts anyway. */
 	maxThrowMs?: number;
-	/** Animations waiting behind the one playing. The oldest are dropped past this. */
-	maxQueue?: number;
 }
 
 export interface DicePlayer {
 	play(animations: DiceAnimation[]): void;
+	/** Take rolls that are still waiting (not yet thrown) out of the queue, by roll id. */
+	remove(rollIds: string[]): void;
 	/** Stop now and forget anything queued (the switch was turned off, or the page is closing). */
 	stop(): void;
 }
 
 export function createDicePlayer(options: DicePlayerOptions): DicePlayer {
-	const holdMs = options.holdMs ?? 2200;
-	const maxThrowMs = options.maxThrowMs ?? 7000;
-	const maxQueue = options.maxQueue ?? 3;
+	const holdMs = options.holdMs ?? 1000;
+	const maxThrowMs = options.maxThrowMs ?? 3500;
 	let renderer: DiceRenderer | undefined;
 	let broken = false;
 	let queue: DiceAnimation[] = [];
@@ -68,7 +67,10 @@ export function createDicePlayer(options: DicePlayerOptions): DicePlayer {
 		const mine = generation;
 		try {
 			while (queue.length > 0 && mine === generation) {
-				const next = queue.shift()!;
+				// Everything waiting goes out as one throw.
+				const next = mergeAnimations(queue);
+				queue = [];
+				if (!next) break;
 				if (!options.isEnabled()) {
 					queue = [];
 					break;
@@ -98,9 +100,13 @@ export function createDicePlayer(options: DicePlayerOptions): DicePlayer {
 	return {
 		play(animations) {
 			if (broken || animations.length === 0 || !options.isEnabled()) return;
-			queue = [...queue, ...animations].slice(-maxQueue);
+			queue = [...queue, ...animations];
 			if (running) wake?.();
 			else void run();
+		},
+		remove(rollIds) {
+			if (rollIds.length === 0) return;
+			queue = queue.filter((a) => !rollIds.includes(a.rollId));
 		},
 		stop() {
 			generation++;
