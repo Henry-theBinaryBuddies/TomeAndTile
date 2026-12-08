@@ -58,7 +58,8 @@ describe('connectionNotice', () => {
 		expect(a).toEqual({ kind: 'info', text: 'Reconnecting to the table…' });
 		expect(b?.text).toMatch(/Loading the table/);
 		expect(c?.text).toMatch(/Back online/);
-		expect(c?.text).toMatch(/loaded again from the server/);
+		expect(c?.text).toMatch(/caught up/);
+		expect(c?.text).toMatch(/while offline was not sent/);
 		expect(c?.kind).toBe('info');
 	});
 

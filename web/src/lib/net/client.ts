@@ -65,6 +65,11 @@ export class MediaRequestError extends Error {
 
 const BACKOFF_BASE_MS = 500;
 const BACKOFF_MAX_MS = 10_000;
+/**
+ * A connection that stays open this long counts as working, so the next drop starts the backoff
+ * over. A resume with nothing missed sends no frame, so this is what resets it then.
+ */
+const STABLE_OPEN_MS = 5000;
 
 /** Reconnect delay after `attempt` failed tries (0 for the first): doubling, capped, jittered. */
 export function backoffDelay(attempt: number, random: () => number): number {
@@ -157,6 +162,7 @@ export function createGameClient(options: GameClientOptions): GameClient {
 	let running = false;
 	let attempt = 0;
 	let retryTimer: ReturnType<typeof setTimeout> | null = null;
+	let stableTimer: ReturnType<typeof setTimeout> | null = null;
 	let pendingMedia: PendingMedia | null = null;
 
 	function settleMedia(
@@ -170,6 +176,13 @@ export function createGameClient(options: GameClientOptions): GameClient {
 		return true;
 	}
 
+	function clearStableTimer(): void {
+		if (stableTimer !== null) {
+			clearTimeout(stableTimer);
+			stableTimer = null;
+		}
+	}
+
 	function open(): void {
 		connection.set('connecting');
 		const ws = createSocket(options.url);
@@ -179,6 +192,11 @@ export function createGameClient(options: GameClientOptions): GameClient {
 		ws.onopen = () => {
 			if (socket !== ws) return;
 			connection.set('open');
+			clearStableTimer();
+			stableTimer = setTimeout(() => {
+				stableTimer = null;
+				if (socket === ws) attempt = 0;
+			}, STABLE_OPEN_MS);
 			// A first join asks for a Snapshot. After a drop, the last applied event and the server
 			// instance ask for a resume: the server sends only what was missed, and the chat log and
 			// the rest of the state stay as they are (#126, #184).
@@ -194,6 +212,7 @@ export function createGameClient(options: GameClientOptions): GameClient {
 		ws.onclose = (event) => {
 			if (socket !== ws) return;
 			socket = null;
+			clearStableTimer();
 			connection.set('closed');
 			settleMedia((p) => p.reject(new MediaRequestError('The connection closed.')));
 			if ((event as { code?: number } | null)?.code === CLOSE_UNAUTHORIZED) {
@@ -280,6 +299,7 @@ export function createGameClient(options: GameClientOptions): GameClient {
 
 		close() {
 			running = false;
+			clearStableTimer();
 			if (retryTimer !== null) {
 				clearTimeout(retryTimer);
 				retryTimer = null;
