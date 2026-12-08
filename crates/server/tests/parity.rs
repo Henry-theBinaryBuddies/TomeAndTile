@@ -893,7 +893,7 @@ fn scenarios() -> Vec<Scenario> {
             ],
         ),
         s(
-            "Q07 hidden goblin: an encounter with it hides every roll and the encounter",
+            "Q07 hidden goblin: players see the encounter without it",
             &c0,
             |_, t| hide(t, "token-goblin"),
             vec![
@@ -945,6 +945,27 @@ fn scenarios() -> Vec<Scenario> {
                 (PL, end_turn("$ENC")),
                 (PL, ua("token-brannoch", "longsword", &["token-goblin"])),
                 (PL, mv("token-brannoch", vec![(0.0, 0.0)], "")),
+            ],
+        ),
+        s(
+            "Q12 hidden goblin and aria: the fight stops on a hidden turn",
+            &c0,
+            |_, t| {
+                hide(t, "token-goblin");
+                hide(t, "token-aria");
+            },
+            vec![
+                // All roll 1: brannoch 3, goblin 3 (after brannoch by list
+                // order), aria 1. The player has brannoch alone.
+                (GM, start(&["token-brannoch", "token-goblin", "token-aria"])),
+                // To the goblin: the player's turn index is one past the end.
+                (PL, end_turn("$ENC")),
+                // The goblin keeps its place and the turn: nothing for the player.
+                (GM, set_init("token-goblin", 2, 0)),
+                // Goblin to aria, both hidden: nothing for the player.
+                (GM, end_turn("$ENC")),
+                // The player controls aria but cannot end its hidden turn.
+                (PL, end_turn("$ENC")),
             ],
         ),
         // ---- MoveTokenIntent
@@ -1954,6 +1975,37 @@ fn the_scenarios_cover_the_items_of_the_issue() {
     // Hidden information: the player sees nothing of the hidden goblin.
     let t = run("Q01 ");
     assert!(t.contains("PL hidden"), "{t}");
+    // #207: the player's copy leaves the hidden goblin out.
+    let t = run("Q07 ");
+    assert!(
+        t.contains("PL seq3 by mock-gm intent'step1' scene'scene-mock' W[] | encounter $ENC scenescene-mock round1 turn0 [(\"token-brannoch\", 3, 0)]"),
+        "{t}"
+    );
+    // #207: a hidden turn points past the end of the player's copy, and the
+    // updates that leave it unchanged are withheld.
+    let t = run("Q12 ");
+    let lines: Vec<&str> = t.lines().collect();
+    let after = |step: &str| {
+        let i = lines
+            .iter()
+            .position(|l| l.starts_with(step))
+            .unwrap_or_else(|| panic!("no {step} in {t}"));
+        lines[i + 2]
+    };
+    assert_eq!(after("step3 "), "  PL hidden", "{t}");
+    assert_eq!(after("step4 "), "  PL hidden", "{t}");
+    assert!(
+        t.contains("step5 mock-player: REJECTED not_permitted"),
+        "{t}"
+    );
+    let player = t
+        .split("final snapshot for mock-player")
+        .nth(1)
+        .expect("the player's snapshot");
+    assert!(
+        player.contains("encounter $ENC scenescene-mock round1 turn1 [(\"token-brannoch\", 3, 0)]"),
+        "{t}"
+    );
 }
 
 // ------------------------------------------------------- the wire, both sides
