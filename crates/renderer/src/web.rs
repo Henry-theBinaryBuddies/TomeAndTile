@@ -143,6 +143,31 @@ impl Renderer {
         *self.shared.rejection_handler.borrow_mut() = Some(f);
     }
 
+    /// Move the selected token `dx` columns and `dy` rows (right and down are
+    /// positive) from where it is drawn, and send the move through the intent
+    /// handler. Sends nothing when no token is selected, the viewer may not move
+    /// it, or the step would not change its cell. Returns whether a move was sent.
+    /// The token moves on screen only when the server's event arrives.
+    #[wasm_bindgen(js_name = nudgeSelected)]
+    pub fn nudge_selected(&self, dx: i32, dy: i32) -> Result<bool, JsError> {
+        let sent = {
+            let mut inner = self
+                .shared
+                .inner
+                .try_borrow_mut()
+                .map_err(|_| js_err("renderer is busy (re-entrant call)"))?;
+            match inner.model.nudge_selected(dx, dy, now_ms()) {
+                Some(bytes) => {
+                    inner.outbox.push(bytes);
+                    true
+                }
+                None => false,
+            }
+        };
+        flush(&self.shared);
+        Ok(sent)
+    }
+
     /// Turn picking mode on or off. While on, a click on a token reports it to
     /// the `onPick` callback instead of selecting or dragging it. Off is the
     /// normal behaviour.

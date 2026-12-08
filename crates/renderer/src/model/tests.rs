@@ -849,6 +849,147 @@ fn preview_times_out() {
     assert!(!m.has_pending("mine"));
 }
 
+// ------------------------------------------------------------ keyboard steps
+
+fn nudge_path(bytes: &[u8]) -> (f32, f32) {
+    let (_, mv) = decode_move(bytes);
+    (mv.path[0].x, mv.path[0].y)
+}
+
+fn select_at(m: &mut Model, x: f64, y: f64) {
+    m.pointer_down(x, y, 0);
+    m.pointer_up(x, y, 0.0);
+}
+
+#[test]
+fn nudge_moves_the_selected_token_one_cell() {
+    let mut m = player_model();
+    select_at(&mut m, 105.0, 105.0);
+    assert_eq!(m.selected(), Some("mine"));
+    let bytes = m.nudge_selected(1, 0, 10.0).expect("an intent");
+    let (id, mv) = decode_move(&bytes);
+    assert!(id.starts_with("ci-abc-"), "{id}");
+    assert_eq!((mv.token_id.as_str(), mv.level_id.as_str()), ("mine", "L1"));
+    assert_eq!(nudge_path(&bytes), (175.0, 105.0));
+    // The token has not moved yet; it is drawn at the destination.
+    assert_eq!(pos(&m, "mine"), (105.0, 105.0));
+    assert!(m.has_pending("mine"));
+}
+
+#[test]
+fn quick_nudges_step_from_the_displayed_position() {
+    let mut m = player_model();
+    select_at(&mut m, 105.0, 105.0);
+    let a = m.nudge_selected(1, 0, 0.0).unwrap();
+    let b = m.nudge_selected(0, 1, 10.0).unwrap();
+    let c = m.nudge_selected(1, 0, 20.0).unwrap();
+    assert_eq!(nudge_path(&a), (175.0, 105.0));
+    assert_eq!(nudge_path(&b), (175.0, 175.0));
+    assert_eq!(nudge_path(&c), (245.0, 175.0));
+    // Each answer retires one pending move; the token keeps drawing at the
+    // newest destination and never jumps back.
+    m.apply_event(moved("mine", 175.0, 105.0));
+    assert!(m.has_pending("mine"));
+    assert!(m
+        .draw_list()
+        .items
+        .iter()
+        .any(|i| matches!(i, DrawItem::Disc { cx, cy, .. } if (*cx, *cy) == (245.0, 175.0))));
+    m.apply_event(moved("mine", 175.0, 175.0));
+    m.apply_event(moved("mine", 245.0, 175.0));
+    assert!(!m.has_pending("mine"));
+    assert_eq!(pos(&m, "mine"), (245.0, 175.0));
+}
+
+#[test]
+fn nudge_rejection_drops_only_its_own_step() {
+    let mut m = player_model();
+    select_at(&mut m, 105.0, 105.0);
+    let a = m.nudge_selected(1, 0, 0.0).unwrap();
+    m.nudge_selected(1, 0, 1.0).unwrap();
+    let (id, _) = decode_move(&a);
+    assert!(m.apply_rejection(&Rejection {
+        client_intent_id: id,
+        code: "c".into(),
+        message: "m".into(),
+    }));
+    assert!(m.has_pending("mine"));
+}
+
+#[test]
+fn nudge_needs_a_selected_token_the_viewer_controls() {
+    let mut m = player_model();
+    assert!(m.nudge_selected(1, 0, 0.0).is_none());
+    // Selecting someone else's token does not let a player move it.
+    select_at(&mut m, 385.0, 245.0);
+    assert_eq!(m.selected(), Some("theirs"));
+    assert!(m.nudge_selected(1, 0, 0.0).is_none());
+    // A spectator never moves anything.
+    let mut s = model_as(
+        "s",
+        Role::Spectator,
+        vec![token("t", 105.0, 105.0, CreatureSize::Medium, &["s"])],
+    );
+    select_at(&mut s, 105.0, 105.0);
+    assert!(s.nudge_selected(1, 0, 0.0).is_none());
+    // The GM moves any token.
+    let mut g = model_as(
+        "g",
+        Role::Gm,
+        vec![token("t", 105.0, 105.0, CreatureSize::Medium, &[])],
+    );
+    select_at(&mut g, 105.0, 105.0);
+    assert!(g.nudge_selected(0, -1, 0.0).is_some());
+}
+
+#[test]
+fn nudge_ignores_zero_steps_and_bad_clock() {
+    let mut m = player_model();
+    select_at(&mut m, 105.0, 105.0);
+    assert!(m.nudge_selected(0, 0, 0.0).is_none());
+    assert!(m.nudge_selected(1, 0, f64::NAN).is_none());
+    assert!(!m.has_pending("mine"));
+}
+
+#[test]
+fn nudge_snaps_even_sized_tokens_to_corners() {
+    let mut m = model_as(
+        "p",
+        Role::Player,
+        vec![token("big", 140.0, 140.0, CreatureSize::Large, &["p"])],
+    );
+    select_at(&mut m, 140.0, 140.0);
+    let bytes = m.nudge_selected(0, 1, 0.0).unwrap();
+    assert_eq!(nudge_path(&bytes), (140.0, 210.0));
+}
+
+#[test]
+fn nudge_is_capped_while_the_server_is_slow() {
+    let mut m = player_model();
+    select_at(&mut m, 105.0, 105.0);
+    for i in 0..MAX_PENDING_STEPS {
+        assert!(m.nudge_selected(1, 0, i as f64).is_some(), "step {i}");
+    }
+    assert!(m.nudge_selected(1, 0, 99.0).is_none());
+}
+
+#[test]
+fn nudge_is_ignored_during_a_drag() {
+    let mut m = player_model();
+    m.pointer_down(105.0, 105.0, 0);
+    m.pointer_move(200.0, 105.0);
+    assert!(m.is_dragging());
+    assert!(m.nudge_selected(1, 0, 0.0).is_none());
+}
+
+#[test]
+fn nudge_large_steps_are_clamped() {
+    let mut m = player_model();
+    select_at(&mut m, 105.0, 105.0);
+    let bytes = m.nudge_selected(i32::MAX, 0, 0.0).unwrap();
+    assert_eq!(nudge_path(&bytes).0, 105.0 + 16.0 * 70.0);
+}
+
 #[test]
 fn pending_token_cannot_be_grabbed_again() {
     let mut m = player_model();
