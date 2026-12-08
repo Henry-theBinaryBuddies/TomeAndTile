@@ -237,7 +237,11 @@ export function dockLimits(state: LayoutState, edge: Edge, vp: Viewport): { min:
 	const other = OPPOSITE[edge];
 	// A dock of only collapsed tabs is not drawn at its size, so it takes none of the room.
 	const otherDrawn = panelsAt(state, other).some((id) => !state.panels[id].collapsed);
-	const otherSize = otherDrawn ? Math.min(state.docks[other], cap) : 0;
+	// The other dock takes the room it is drawn at: its saved size raised to its own minimum
+	// (which can be above what is saved) and kept under the cap. No recursion into dockSize.
+	const otherSize = otherDrawn
+		? Math.min(Math.max(state.docks[other], dockMin(state, other)), cap)
+		: 0;
 	const min = dockMin(state, edge);
 	return { min, max: Math.max(min, cap - otherSize) };
 }

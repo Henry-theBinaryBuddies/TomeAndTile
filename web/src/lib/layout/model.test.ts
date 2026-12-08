@@ -450,6 +450,26 @@ describe('top and bottom docks that hold more than initiative', () => {
 		// The default top size (112) is below it, so it is drawn at the minimum.
 		expect(dockSize(withChat, 'top', big)).toBe(MIN_DOCK_WITH_CONTENT);
 	});
+
+	it('keeps drawn top plus bottom inside the map share when a saved size is below its minimum', () => {
+		const big = { width: 1280, height: 720 };
+		const cap = Math.floor(big.height * MAX_DOCK_SHARE);
+		let s = dockPanel(dockPanel(defaultLayout(), 'chat', 'top'), 'sheet', 'bottom');
+		s = { ...s, docks: { ...s.docks, top: 112, bottom: 400 } };
+		expect(dockSize(s, 'top', big)).toBe(MIN_DOCK_WITH_CONTENT);
+		expect(dockSize(s, 'top', big) + dockSize(s, 'bottom', big)).toBeLessThanOrEqual(cap);
+	});
+
+	it('keeps drawn left plus right inside the map share, and lets the right dock grow past 200 when the left is saved at its minimum', () => {
+		const tiny = { width: 683, height: 325 };
+		const cap = Math.floor(tiny.width * MAX_DOCK_SHARE);
+		const d = defaultLayout();
+		const s = { ...d, docks: { ...d.docks, left: MIN_DOCK.left } };
+		expect(dockSize(s, 'left', tiny) + dockSize(s, 'right', tiny)).toBeLessThanOrEqual(cap);
+		const grown = setDockSize(s, 'right', 400, tiny);
+		expect(dockSize(grown, 'right', tiny)).toBeGreaterThan(200);
+		expect(dockSize(grown, 'left', tiny) + dockSize(grown, 'right', tiny)).toBeLessThanOrEqual(cap);
+	});
 });
 
 describe('dividers across a collapsed panel', () => {
