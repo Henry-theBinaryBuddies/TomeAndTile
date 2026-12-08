@@ -15,7 +15,7 @@
 
 	onMount(() => {
 		const unlock = () => player.unlock();
-		const events = ['pointerdown', 'keydown'] as const;
+		const events = ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'] as const;
 		for (const e of events) window.addEventListener(e, unlock, { passive: true });
 		return () => {
 			for (const e of events) window.removeEventListener(e, unlock);

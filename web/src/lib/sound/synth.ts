@@ -138,7 +138,7 @@ export function createSoundPlayer(make: Make = defaultContextFactory): SoundPlay
 		},
 		play(sound, delayMs = 0) {
 			// Never started means no gesture yet: the browser would keep it silent anyway.
-			if (!ctx || !master || !noise || ctx.state === 'closed') return;
+			if (!ctx || !master || !noise || ctx.state !== 'running') return;
 			try {
 				SOUNDS[sound]({ ctx, out: master, noise, t: ctx.currentTime + Math.max(0, delayMs) / 1000 });
 			} catch {
