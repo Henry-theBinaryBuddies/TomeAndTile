@@ -291,7 +291,11 @@
 		overflow-wrap: anywhere;
 	}
 	.line.undone {
-		opacity: 0.6;
+		background: var(--panel);
+		border-left-style: dashed;
+	}
+	.line.undone .text {
+		color: var(--muted);
 	}
 	.who {
 		margin-right: 0.4rem;
