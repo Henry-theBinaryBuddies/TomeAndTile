@@ -80,6 +80,11 @@
 		// Follows the Sheet's picks: picking on or off, and which tokens are ringed. Also ends
 		// picking if its character goes away while the Sheet is closed.
 		const stopPicking = followTargeting(controller);
+		// Reduced motion turns the renderer's spell and attack effects off, and follows changes.
+		const motion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+		const onMotionChange = () => controller.setReducedMotion(motion?.matches ?? false);
+		onMotionChange();
+		motion?.addEventListener?.('change', onMotionChange);
 		const stopWatching = endTargetingWhenGone(getGameClient().state);
 		const observer = new ResizeObserver(() => controller.resize());
 		observer.observe(box);
@@ -89,6 +94,7 @@
 		return () => {
 			stopPicking();
 			stopWatching();
+			motion?.removeEventListener?.('change', onMotionChange);
 			window.removeEventListener('resize', onWindowResize);
 			observer.disconnect();
 			if (refusalTimer) clearTimeout(refusalTimer);
