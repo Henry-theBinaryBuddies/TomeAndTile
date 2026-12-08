@@ -16,12 +16,14 @@ import {
 	buildUseAgainKind,
 	halvePrefill,
 	hpPrefill,
+	noteAfterUndone,
 	parseHp,
 	rememberUse,
 	rememberedUse,
 	rerollBlockedReason,
 	rerollNext,
 	showOverrides,
+	UNDO_WAITING_NOTE,
 	undoQuestion,
 	undoSeq
 } from './overrides';
@@ -206,5 +208,21 @@ describe('re-roll', () => {
 	it('waits until the server says the card is undone, then sends the use again', () => {
 		expect(rerollNext(false, false)).toBe('wait');
 		expect(rerollNext(false, true)).toBe('send_again');
+	});
+});
+
+describe('the waiting note after an Undo', () => {
+	it('goes away once the server has undone the card', () => {
+		expect(noteAfterUndone(UNDO_WAITING_NOTE, true, false)).toBe('');
+	});
+
+	it('stays until the server answers, and during a Re-roll', () => {
+		expect(noteAfterUndone(UNDO_WAITING_NOTE, false, false)).toBe(UNDO_WAITING_NOTE);
+		expect(noteAfterUndone(UNDO_WAITING_NOTE, true, true)).toBe(UNDO_WAITING_NOTE);
+	});
+
+	it('leaves any other note alone', () => {
+		const again = 'Rolled again. The new result is below.';
+		expect(noteAfterUndone(again, true, false)).toBe(again);
 	});
 });
