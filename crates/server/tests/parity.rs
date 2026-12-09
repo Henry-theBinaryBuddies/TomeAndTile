@@ -1710,6 +1710,7 @@ fn body_line(e: &Event) -> String {
         }
         K::SceneUpserted(_) => "scene_upserted".into(),
         K::EventUndone(u) => format!("event_undone {}", u.undone_seq),
+        K::Pinged(p) => format!("pinged {} {:?}", p.level_id, p.position),
     };
     format!(
         "seq{} by {} intent'{}' scene'{}' W{:?} | {}",
