@@ -25,3 +25,6 @@ One file per group of related decisions. Each records what was chosen, why, and 
 | [0015](0015-cauldron-import.md) | Where the Creature Cauldron import runs | Accepted |
 | [0016](0016-per-token-state.md) | Per-token resources and recharge | Accepted |
 | [0017](0017-invite-link-sign-in.md) | Invite-link sign-in for the class demo | Accepted |
+| [0018](0018-moves-only-on-your-turn.md) | Players move only on their turn during an encounter | Accepted |
+| [0019](0019-hidden-combatants.md) | Hidden combatants in the turn order | Accepted |
+| [0020](0020-spell-target-limits-and-upcasting.md) | Spell target limits and explicit up-casting | Accepted |
