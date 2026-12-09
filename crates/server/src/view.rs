@@ -400,6 +400,8 @@ impl Campaign {
                 .as_ref()
                 .is_some_and(|c| self.creature_visible(c, viewer)),
             event::Kind::SceneUpserted(_) => true,
+            // A ping is for everyone (#218).
+            event::Kind::Pinged(_) => true,
         };
         allowed.then(|| event.clone())
     }
