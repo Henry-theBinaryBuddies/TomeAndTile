@@ -10,6 +10,7 @@ export {
 	type SoundId,
 	type SoundWatcher
 } from './events';
+export { createCueScheduler, SETTLE_FALLBACK_MS, type CueScheduler, type CueSchedulerOptions } from './scheduler';
 export { createSoundPlayer, defaultContextFactory, type SoundPlayer } from './synth';
 export {
 	SOUND_EFFECTS_KEY,

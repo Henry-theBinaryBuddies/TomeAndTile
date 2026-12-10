@@ -133,4 +133,49 @@ describe('createDicePlayer', () => {
 		await vi.advanceTimersByTimeAsync(1600);
 		expect(active.at(-1)).toBe(false);
 	});
+
+	it('reports each landing with how many are still waiting', async () => {
+		const { renderer } = fakeRenderer();
+		const settled: number[] = [];
+		const player = createDicePlayer({
+			load: async () => renderer,
+			isEnabled: () => true,
+			onSettled: (n) => settled.push(n),
+			holdMs: 500
+		});
+		player.play([anim('a'), anim('b')]);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(settled).toEqual([1, 0]);
+	});
+
+	it('reports a landing when the cap runs out on a stuck throw', async () => {
+		const stuck: DiceRenderer = { throw: () => new Promise(() => {}), clear: vi.fn() };
+		const settled: number[] = [];
+		const player = createDicePlayer({
+			load: async () => stuck,
+			isEnabled: () => true,
+			onSettled: (n) => settled.push(n),
+			maxThrowMs: 1000,
+			holdMs: 500
+		});
+		player.play([anim('a')]);
+		await vi.advanceTimersByTimeAsync(999);
+		expect(settled).toEqual([]);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(settled).toEqual([0]);
+	});
+
+	it('lets waiting sounds go when the renderer cannot load', async () => {
+		const settled: number[] = [];
+		const player = createDicePlayer({
+			load: async () => {
+				throw new Error('no webgl');
+			},
+			isEnabled: () => true,
+			onSettled: (n) => settled.push(n)
+		});
+		player.play([anim('a')]);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(settled).toEqual([0]);
+	});
 });

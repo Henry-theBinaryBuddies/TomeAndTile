@@ -18,6 +18,12 @@ export interface DicePlayerOptions {
 	isEnabled: () => boolean;
 	/** The stage shows while this is true, and is hidden when it turns false. */
 	onActive?: (active: boolean) => void;
+	/**
+	 * Called each time a throw ends, because the dice landed or the cap ran out. `remaining` is
+	 * how many animations are still waiting. Also called with 0 when the renderer failed, so
+	 * anything waiting on a landing is let go.
+	 */
+	onSettled?: (remaining: number) => void;
 	/** How long landed dice stay on screen. */
 	holdMs?: number;
 	/** The longest an animation may take before the next one starts anyway. */
@@ -80,12 +86,14 @@ export function createDicePlayer(options: DicePlayerOptions): DicePlayer {
 				const cap = new Promise<void>((resolve) => (timer = setTimeout(resolve, maxThrowMs)));
 				await Promise.race([renderer.throw(next), cap]).finally(() => clearTimeout(timer));
 				if (mine !== generation) break;
+				options.onSettled?.(queue.length);
 				// Landed dice stay a moment, unless another roll is waiting.
 				if (queue.length === 0) await pause(holdMs);
 			}
 		} catch {
 			broken = true;
 			queue = [];
+			options.onSettled?.(0);
 		} finally {
 			if (mine === generation) {
 				clearStage();

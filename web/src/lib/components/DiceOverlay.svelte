@@ -6,6 +6,7 @@
 	import {
 		createDicePlayer,
 		createRollWatcher,
+		diceSettled,
 		getAnimateDiceSetting,
 		loadRenderer
 	} from '../dice3d';
@@ -23,7 +24,8 @@
 	const player = createDicePlayer({
 		load: () => loadRenderer(`#${STAGE_ID}`),
 		isEnabled: () => get(animate) && !get(isPhone),
-		onActive: (on) => (active = on)
+		onActive: (on) => (active = on),
+		onSettled: (remaining) => diceSettled.notify(remaining)
 	});
 	const watcher = createRollWatcher();
 
