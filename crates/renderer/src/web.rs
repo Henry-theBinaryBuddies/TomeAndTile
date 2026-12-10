@@ -200,8 +200,10 @@ impl Renderer {
 
     /// Hold new spell and attack effects back (`true`) while something else,
     /// such as 3D dice, is drawn over the map, and release them (`false`):
-    /// held ones then play from the moment of release. Effects already playing
-    /// are not stopped (unlike `setEffectsEnabled(false)`).
+    /// held ones then play from the moment of release. A hold also catches the
+    /// effects of an event that began at most 250 ms earlier (call it as the
+    /// dice start, just after the event that threw them); effects well under
+    /// way are not stopped (unlike `setEffectsEnabled(false)`).
     #[wasm_bindgen(js_name = setEffectsHeld)]
     pub fn set_effects_held(&self, held: bool) -> Result<(), JsError> {
         let mut inner = self

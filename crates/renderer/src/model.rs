@@ -457,9 +457,10 @@ impl Model {
         self.effects.set_enabled(enabled);
     }
 
-    /// Hold new effects back (while something else is drawn over the map, such
-    /// as 3D dice) or release them; held ones start on release. Effects already
-    /// playing are not stopped.
+    /// Hold effects back (while something else is drawn over the map, such as
+    /// 3D dice) or release them; held ones start on release. A hold also
+    /// catches effects planned at most `HOLD_GRACE_MS` before it (the event
+    /// that threw the dice); effects well under way are not stopped.
     pub fn set_effects_held(&mut self, held: bool) {
         self.effects.set_held(held, self.clock_ms);
     }

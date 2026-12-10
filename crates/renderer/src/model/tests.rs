@@ -2566,9 +2566,35 @@ fn an_undo_while_held_drops_held_effects() {
 fn holding_does_not_stop_effects_already_playing() {
     let mut m = effects_model();
     m.apply_event(resolved(7, "r", "a", vec![hit_on("b", None)]));
-    m.set_time(T0 + 100.0);
+    m.set_time(T0 + crate::effects::HOLD_GRACE_MS + 50.0);
     m.set_effects_held(true);
     assert!(!glows(&m.draw_list()).is_empty());
+}
+
+#[test]
+fn a_hold_raised_just_after_the_resolution_holds_its_effects() {
+    // The host's order: the DONE resolution plans its effects first, and the
+    // dice player raises the hold a few ms later.
+    let mut m = effects_model();
+    m.apply_event(resolved(7, "r", "a", vec![hit_on("b", None)]));
+    m.set_time(T0 + 8.0);
+    m.set_effects_held(true);
+    assert!(glows(&m.draw_list()).is_empty());
+    m.set_time(T0 + 4000.0);
+    assert!(glows(&m.draw_list()).is_empty());
+    assert!(m.is_animating());
+    m.set_effects_held(false);
+    let first = m
+        .effects()
+        .instances()
+        .iter()
+        .map(|i| i.start_ms)
+        .fold(f64::MAX, f64::min);
+    assert_eq!(first, T0 + 4000.0);
+    m.set_time(T0 + 4050.0);
+    assert!(!glows(&m.draw_list()).is_empty());
+    m.set_time(T0 + 15_000.0);
+    assert!(!m.is_animating());
 }
 
 #[test]

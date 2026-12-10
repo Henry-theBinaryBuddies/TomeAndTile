@@ -572,9 +572,67 @@ fn held_effects_do_not_draw_or_expire_and_start_late_on_release() {
     assert_eq!(fx.instances()[0].start_ms, planned + 3000.0);
     assert!(fx.instances()[0].held_from.is_none());
     assert!(!fx.quads_at(NOW + 3000.0 + 100.0).is_empty());
-    // Ones already playing are not stopped by a hold.
-    fx.set_held(true, NOW + 3100.0);
-    assert!(!fx.quads_at(NOW + 3000.0 + 100.0).is_empty());
+    // Ones well under way are not stopped by a hold.
+    let later = NOW + 3000.0 + HOLD_GRACE_MS + 50.0;
+    fx.set_held(true, later);
+    assert!(fx.instances()[0].held_from.is_none());
+    assert!(!fx.quads_at(later).is_empty());
+}
+
+#[test]
+fn a_hold_just_after_the_event_catches_its_effects() {
+    // The real order: the event plans its effects, then the host raises the
+    // hold a few ms later when its dice start.
+    let b = board();
+    let res = resolution(
+        "r",
+        "src",
+        vec![
+            outcome("near", HitOutcome::Hit, None),
+            outcome("other", HitOutcome::Hit, None),
+        ],
+    );
+    let mut fx = Effects::default();
+    feed(&mut fx, &b, &res, NOW);
+    let planned: Vec<f64> = fx.instances().iter().map(|i| i.start_ms).collect();
+    assert!(planned.iter().any(|&s| s > NOW), "staggered or follow-up");
+    fx.set_held(true, NOW + 5.0);
+    assert!(fx.instances().iter().all(|i| i.held_from.is_some()));
+    assert!(fx.quads_at(NOW + 5.0).is_empty());
+    assert!(fx.quads_at(NOW + 200.0).is_empty());
+    fx.prune(NOW + 60_000.0);
+    assert_eq!(fx.instances().len(), planned.len());
+    let release = NOW + 3000.0;
+    fx.set_held(false, release);
+    let started: Vec<f64> = fx.instances().iter().map(|i| i.start_ms).collect();
+    // The first starts at the release; the rest keep their spacing.
+    for (s, p) in started.iter().zip(&planned) {
+        assert_eq!(*s, p + (release - NOW));
+    }
+    assert_eq!(started.iter().cloned().fold(f64::MAX, f64::min), release);
+    assert!(!fx.quads_at(release + 50.0).is_empty());
+}
+
+#[test]
+fn a_hold_leaves_an_event_well_under_way_alone_follow_ups_included() {
+    let b = board();
+    let mut o = outcome("far", HitOutcome::Hit, None);
+    o.dropped_to_zero = true;
+    let res = resolution("r", "src", vec![o]);
+    let mut fx = Effects::default();
+    feed(&mut fx, &b, &res, NOW);
+    let planned: Vec<f64> = fx.instances().iter().map(|i| i.start_ms).collect();
+    let later = NOW + HOLD_GRACE_MS + 50.0;
+    assert!(
+        planned.iter().any(|&s| s > later),
+        "a follow-up not yet begun"
+    );
+    fx.set_held(true, later);
+    assert!(fx.instances().iter().all(|i| i.held_from.is_none()));
+    assert!(!fx.quads_at(later).is_empty());
+    fx.set_held(false, NOW + 5000.0);
+    let after: Vec<f64> = fx.instances().iter().map(|i| i.start_ms).collect();
+    assert_eq!(after, planned);
 }
 
 #[test]

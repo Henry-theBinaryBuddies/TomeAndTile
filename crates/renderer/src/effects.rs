@@ -10,7 +10,7 @@
 //! source it does not have gets no projectile (the effect plays on the target
 //! alone, which gives nothing away).
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::f64::consts::{PI, TAU};
 
 use tt_contracts::v1::{DamageType, HitOutcome, Resolution, ResolutionState, TargetOutcome};
@@ -28,6 +28,11 @@ const SEEN_CAP: usize = 512;
 /// rippling burst; the total spread is capped.
 pub const STAGGER_MS: f64 = 70.0;
 const MAX_STAGGER_MS: f64 = 420.0;
+/// A hold also catches the effects of an event whose first effect began at
+/// most this long ago (or has not begun). The host learns that dice are
+/// coming only after the event that throws them has planned its effects, so
+/// those effects are a few ms old when the hold arrives.
+pub const HOLD_GRACE_MS: f64 = 250.0;
 /// An event this much older (by the server clock, after allowing for skew and
 /// latency) than the freshest one seen is history being replayed, not news.
 pub const STALE_MS: f64 = 4000.0;
@@ -144,9 +149,10 @@ pub struct Instance {
     /// `seq` of the event that started it, so an undo can cancel it before
     /// it begins.
     pub seq: u64,
-    /// Set while the effects are held back: the host time the effect was
-    /// planned at. It is not drawn, and on release it starts that much later
-    /// than planned, so its stagger and follow-ups keep their spacing.
+    /// Set while the effects are held back: the host time the hold counts
+    /// from (when it was planned while held, or its event's first start when
+    /// a hold caught it). It is not drawn, and on release it starts that much
+    /// later than planned, so its stagger and follow-ups keep their spacing.
     pub held_from: Option<f64>,
 }
 
@@ -622,17 +628,44 @@ impl Effects {
         self.held
     }
 
-    /// Hold new effects back, or release them. While held, an effect that is
+    /// Hold effects back, or release them. While held, an effect that is
     /// planned waits instead of playing (the host shows something else, such
-    /// as 3D dice, over the map); ones already playing carry on. On release
-    /// the waiting ones start, each as late as it waited. A Snapshot or an
-    /// undo still drops waiting effects, and the cap still applies.
+    /// as 3D dice, over the map). A hold also catches the effects already
+    /// planned for an event whose first effect has not begun or began at most
+    /// `HOLD_GRACE_MS` ago, since the host raises the hold just after the
+    /// event that throws the dice; an event whose effects are well under way
+    /// carries on, follow-ups included. On release the waiting ones start, an
+    /// event's first effect at the release time and the rest keeping their
+    /// spacing. A Snapshot or an undo still drops waiting effects, and the cap
+    /// still applies.
     pub fn set_held(&mut self, held: bool, now_ms: f64) {
         if self.held == held {
             return;
         }
         self.held = held;
-        if held || !now_ms.is_finite() {
+        if !now_ms.is_finite() {
+            return;
+        }
+        if held {
+            // The first start of each event's effects that are not held yet.
+            let mut first: HashMap<u64, f64> = HashMap::new();
+            for inst in self.instances.iter().filter(|i| i.held_from.is_none()) {
+                first
+                    .entry(inst.seq)
+                    .and_modify(|s| *s = s.min(inst.start_ms))
+                    .or_insert(inst.start_ms);
+            }
+            for inst in &mut self.instances {
+                if inst.held_from.is_some() {
+                    continue;
+                }
+                let Some(&start) = first.get(&inst.seq) else {
+                    continue;
+                };
+                if now_ms - start <= HOLD_GRACE_MS {
+                    inst.held_from = Some(start);
+                }
+            }
             return;
         }
         for inst in &mut self.instances {
