@@ -1,7 +1,8 @@
-// Plays the cues the watcher decides on, at the right moment. A batch that includes the dice
-// is held until the 3D throw lands when that animation will run (otherwise the clatter and the
-// crit would sound while the dice are still in the air); with the dice animation off, on a
-// phone, or when the throw never reports, it plays at once or after a fallback wait.
+// Plays the cues the watcher decides on, at the right moment. A batch whose dice the 3D throw
+// will show is held until that throw lands (otherwise the clatter and the crit would sound
+// while the dice are still in the air). With the dice animation off, on a phone, when the
+// renderer has failed, or for dice the throw cannot show, it plays at once. The fallback wait
+// only covers a throw that never reports.
 import type { Cue } from './events';
 
 /** Longest a batch waits for the dice to land: the throw cap plus time to load the library. */
@@ -11,7 +12,7 @@ export interface CueSchedulerOptions {
 	play: (cue: Cue) => void;
 	/** Read when a cue is due, so a switch turned off meanwhile silences it. */
 	isEnabled: () => boolean;
-	/** True while the 3D dice will animate this viewer's rolls. */
+	/** True while the 3D dice will animate this viewer's rolls (switch on, not a phone, renderer working). */
 	willAnimate: () => boolean;
 	/** Listen for a throw landing; returns the unsubscribe function. */
 	onSettled: (listener: (remaining: number) => void) => () => void;
@@ -60,7 +61,7 @@ export function createCueScheduler(options: CueSchedulerOptions): CueScheduler {
 	return {
 		schedule(cues) {
 			if (cues.length === 0) return;
-			if (cues.some((c) => c.sound === 'dice') && options.willAnimate()) {
+			if (cues.some((c) => c.awaitLanding) && options.willAnimate()) {
 				const batch = { cues, timer: setTimeout(() => release(batch), fallbackMs) };
 				waiting.add(batch);
 				return;

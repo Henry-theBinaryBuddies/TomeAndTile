@@ -25,7 +25,8 @@
 		load: () => loadRenderer(`#${STAGE_ID}`),
 		isEnabled: () => get(animate) && !get(isPhone),
 		onActive: (on) => (active = on),
-		onSettled: (remaining) => diceSettled.notify(remaining)
+		onSettled: (remaining) => diceSettled.notify(remaining),
+		onFailed: () => diceSettled.markFailed()
 	});
 	const watcher = createRollWatcher();
 

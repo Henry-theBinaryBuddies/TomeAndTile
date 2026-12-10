@@ -21,9 +21,12 @@ export interface DicePlayerOptions {
 	/**
 	 * Called each time a throw ends, because the dice landed or the cap ran out. `remaining` is
 	 * how many animations are still waiting. Also called with 0 when the renderer failed, so
-	 * anything waiting on a landing is let go.
+	 * anything waiting on a landing is let go, and with 0 when the player is stopped or the
+	 * switch turns off with animations still waiting.
 	 */
 	onSettled?: (remaining: number) => void;
+	/** Called once if the renderer fails, after which nothing will animate this visit. */
+	onFailed?: () => void;
 	/** How long landed dice stay on screen. */
 	holdMs?: number;
 	/** The longest an animation may take before the next one starts anyway. */
@@ -34,7 +37,7 @@ export interface DicePlayerOptions {
 
 export interface DicePlayer {
 	play(animations: DiceAnimation[]): void;
-	/** Stop now and forget anything queued (the switch was turned off, or the page is closing). */
+	/** Stop now and forget anything queued (the switch was turned off, or the page is closing). Reports a settle of 0. */
 	stop(): void;
 }
 
@@ -77,6 +80,7 @@ export function createDicePlayer(options: DicePlayerOptions): DicePlayer {
 				const next = queue.shift()!;
 				if (!options.isEnabled()) {
 					queue = [];
+					options.onSettled?.(0);
 					break;
 				}
 				options.onActive?.(true);
@@ -93,6 +97,7 @@ export function createDicePlayer(options: DicePlayerOptions): DicePlayer {
 		} catch {
 			broken = true;
 			queue = [];
+			options.onFailed?.();
 			options.onSettled?.(0);
 		} finally {
 			if (mine === generation) {
@@ -119,6 +124,8 @@ export function createDicePlayer(options: DicePlayerOptions): DicePlayer {
 				clearStage();
 				options.onActive?.(false);
 			}
+			// Nothing queued will land now, so anything waiting on a landing is let go.
+			options.onSettled?.(0);
 		}
 	};
 }

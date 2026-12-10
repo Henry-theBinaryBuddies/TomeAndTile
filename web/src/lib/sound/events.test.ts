@@ -35,6 +35,14 @@ const rollEntry = (seq: number, rollId: string, undone = false): LogEntry => ({
 	roll: roll(rollId),
 	undone
 });
+/** A roll of one d3, which the 3D dice cannot show. */
+const d3Entry = (seq: number): LogEntry => ({
+	kind: 'roll',
+	seq: BigInt(seq),
+	atMs: 0,
+	roll: create(RollResultSchema, { rollId: 'd3', dice: [create(DieSchema, { sides: 3, value: 2 })] }),
+	undone: false
+});
 const resultEntry = (seq: number, resolutionId: string): LogEntry => ({
 	kind: 'result',
 	seq: BigInt(seq),
@@ -162,9 +170,23 @@ describe('createSoundWatcher', () => {
 			})
 		);
 		expect(cues).toEqual([
-			{ sound: 'dice', delayMs: 0 },
+			{ sound: 'dice', delayMs: 0, awaitLanding: true },
 			{ sound: 'hit', delayMs: OUTCOME_DELAY_MS }
 		]);
+	});
+
+	it('does not wait for a landing when the 3D dice cannot show the roll', () => {
+		const w = createSoundWatcher();
+		w.observe(state());
+		const cues = w.observe(state({ log: [d3Entry(1)] }));
+		expect(cues).toEqual([{ sound: 'dice', delayMs: 0 }]);
+	});
+
+	it('waits for a landing when any roll in the batch can be shown', () => {
+		const w = createSoundWatcher();
+		w.observe(state());
+		const cues = w.observe(state({ log: [d3Entry(1), rollEntry(2, 'a')] }));
+		expect(cues).toEqual([{ sound: 'dice', delayMs: 0, awaitLanding: true }]);
 	});
 
 	it.each([

@@ -5,10 +5,15 @@ export interface SettleSignal {
 	notify(remaining: number): void;
 	/** Listen for landings. Returns the function that stops listening. */
 	subscribe(listener: (remaining: number) => void): () => void;
+	/** The renderer could not load, so no throw will land for the rest of the visit. */
+	markFailed(): void;
+	/** True once `markFailed` was called: nothing should wait for a landing. */
+	failed(): boolean;
 }
 
 export function createSettleSignal(): SettleSignal {
 	const listeners = new Set<(remaining: number) => void>();
+	let hasFailed = false;
 	return {
 		notify(remaining) {
 			for (const listener of [...listeners]) listener(remaining);
@@ -16,6 +21,12 @@ export function createSettleSignal(): SettleSignal {
 		subscribe(listener) {
 			listeners.add(listener);
 			return () => listeners.delete(listener);
+		},
+		markFailed() {
+			hasFailed = true;
+		},
+		failed() {
+			return hasFailed;
 		}
 	};
 }

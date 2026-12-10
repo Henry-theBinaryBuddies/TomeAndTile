@@ -2,6 +2,7 @@
 // panel state and never changes it, and it knows nothing about audio. Everything already in
 // the state when the viewer joins (or rejoins after a drop) is history and stays silent.
 import { HitOutcome, type RollResult } from '@tomeandtile/contracts';
+import { rollToAnimation } from '../dice3d';
 import { currentEncounter, turnKey } from '../initiative';
 import type { PanelState } from '../net';
 
@@ -11,6 +12,11 @@ export type SoundId = 'dice' | 'hit' | 'miss' | 'crit' | 'turn';
 export interface Cue {
 	sound: SoundId;
 	delayMs: number;
+	/**
+	 * Set on the dice cue when at least one of its rolls has dice the 3D throw can show, so the
+	 * batch may wait for that throw to land. Rolls it cannot show (only a d3, say) never wait.
+	 */
+	awaitLanding?: true;
 }
 
 type WatchedState = Pick<
@@ -41,12 +47,19 @@ const OUTCOME_ORDER: readonly OutcomeSound[] = ['crit', 'hit', 'miss'];
 export const OUTCOME_DELAY_MS = 450;
 export const TURN_DELAY_MS = 600;
 
-/** Puts one batch of sounds in order, drops repeats, and spaces them so they do not pile up. */
-export function arrangeCues(sounds: readonly SoundId[]): Cue[] {
+/**
+ * Puts one batch of sounds in order, drops repeats, and spaces them so they do not pile up.
+ * `diceAnimate` says the batch has a roll the 3D dice will throw.
+ */
+export function arrangeCues(sounds: readonly SoundId[], diceAnimate = false): Cue[] {
 	const has = (s: SoundId) => sounds.includes(s);
 	const outcome = OUTCOME_ORDER.find(has);
 	const cues: Cue[] = [];
-	if (has('dice')) cues.push({ sound: 'dice', delayMs: 0 });
+	if (has('dice')) {
+		const dice: Cue = { sound: 'dice', delayMs: 0 };
+		if (diceAnimate) dice.awaitLanding = true;
+		cues.push(dice);
+	}
 	if (outcome) cues.push({ sound: outcome, delayMs: has('dice') ? OUTCOME_DELAY_MS : 0 });
 	if (has('turn')) cues.push({ sound: 'turn', delayMs: cues.length > 0 ? TURN_DELAY_MS : 0 });
 	return cues;
@@ -57,10 +70,13 @@ export interface SoundWatcher {
 	observe(state: WatchedState): Cue[];
 }
 
-function rollKeys(state: WatchedState): string[] {
-	const keys: string[] = [];
+/** Every roll with dice, and whether the 3D dice can throw it (the test the dice watcher uses). */
+function rollKeys(state: WatchedState): Array<{ key: string; animates: boolean }> {
+	const keys: Array<{ key: string; animates: boolean }> = [];
 	const add = (r: RollResult | undefined, fallback: string) => {
-		if (r && r.dice.length > 0) keys.push(`roll:${r.rollId || fallback}`);
+		if (r && r.dice.length > 0) {
+			keys.push({ key: `roll:${r.rollId || fallback}`, animates: rollToAnimation(r) !== null });
+		}
 	};
 	for (const entry of state.log) {
 		if (entry.undone) continue;
@@ -117,12 +133,17 @@ export function createSoundWatcher(): SoundWatcher {
 				seen.add(key);
 				return primed;
 			};
-			for (const key of rollKeys(state)) if (fresh(key)) sounds.push('dice');
+			let diceAnimate = false;
+			for (const { key, animates } of rollKeys(state)) {
+				if (!fresh(key)) continue;
+				sounds.push('dice');
+				diceAnimate ||= animates;
+			}
 			for (const { key, sound } of outcomeKeys(state)) if (fresh(key)) sounds.push(sound);
 			const mine = myTurnKey(state);
 			if (primed && mine !== null && mine !== lastMyTurn) sounds.push('turn');
 			lastMyTurn = mine;
-			return arrangeCues(sounds);
+			return arrangeCues(sounds, diceAnimate);
 		}
 	};
 }

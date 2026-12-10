@@ -19,11 +19,12 @@
 	const player = createSoundPlayer();
 	const watcher = createSoundWatcher();
 	const animate = getAnimateDiceSetting();
-	// The dice cue and what follows it wait for the 3D throw to land when it will animate.
+	// The dice cue and what follows it wait for the 3D throw to land when it will animate: the
+	// same switch and phone test as the dice overlay, and only while its renderer works.
 	const scheduler = createCueScheduler({
 		play: (cue) => player.play(cue.sound),
 		isEnabled: () => get(enabled),
-		willAnimate: () => get(animate) && !get(isPhone),
+		willAnimate: () => get(animate) && !get(isPhone) && !diceSettled.failed(),
 		onSettled: (listener) => diceSettled.subscribe(listener)
 	});
 

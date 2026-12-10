@@ -3,18 +3,18 @@ import type { Cue } from './events';
 import { createCueScheduler, SETTLE_FALLBACK_MS } from './scheduler';
 
 const batch: Cue[] = [
-	{ sound: 'dice', delayMs: 0 },
+	{ sound: 'dice', delayMs: 0, awaitLanding: true },
 	{ sound: 'crit', delayMs: 450 }
 ];
 
-function setup(opts: { animate: boolean; enabled?: () => boolean }) {
+function setup(opts: { animate: boolean | (() => boolean); enabled?: () => boolean }) {
 	const played: string[] = [];
 	let listener: (remaining: number) => void = () => {};
 	const unsubscribe = vi.fn();
 	const scheduler = createCueScheduler({
 		play: (c) => played.push(c.sound),
 		isEnabled: opts.enabled ?? (() => true),
-		willAnimate: () => opts.animate,
+		willAnimate: typeof opts.animate === 'function' ? opts.animate : () => opts.animate as boolean,
 		onSettled: (l) => {
 			listener = l;
 			return unsubscribe;
@@ -61,7 +61,30 @@ describe('createCueScheduler', () => {
 		expect(played).toEqual(['turn']);
 	});
 
-	it('plays after the fallback wait when no landing is reported', () => {
+	it('plays dice the 3D throw cannot show at once, even with the animation on', () => {
+		const { scheduler, played } = setup({ animate: true });
+		scheduler.schedule([
+			{ sound: 'dice', delayMs: 0 },
+			{ sound: 'hit', delayMs: 450 }
+		]);
+		expect(played).toEqual(['dice']);
+		vi.advanceTimersByTime(450);
+		expect(played).toEqual(['dice', 'hit']);
+	});
+
+	it('plays at once once the renderer has failed', () => {
+		let failed = false;
+		const { scheduler, played, settle } = setup({ animate: () => !failed });
+		scheduler.schedule(batch);
+		// The renderer fails: the player lets the held batch go and marks the signal failed.
+		failed = true;
+		settle(0);
+		expect(played).toEqual(['dice']);
+		scheduler.schedule(batch);
+		expect(played).toEqual(['dice', 'dice']);
+	});
+
+	it('only a throw that never reports waits for the fallback', () => {
 		const { scheduler, played } = setup({ animate: true });
 		scheduler.schedule(batch);
 		vi.advanceTimersByTime(SETTLE_FALLBACK_MS - 1);

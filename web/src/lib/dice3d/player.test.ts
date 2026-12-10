@@ -178,4 +178,53 @@ describe('createDicePlayer', () => {
 		await vi.advanceTimersByTimeAsync(0);
 		expect(settled).toEqual([0]);
 	});
+
+	it('reports the failure once, and later rolls neither load nor wait', async () => {
+		const load = vi.fn(async (): Promise<DiceRenderer> => {
+			throw new Error('no webgl');
+		});
+		const onFailed = vi.fn();
+		const player = createDicePlayer({ load, isEnabled: () => true, onFailed });
+		player.play([anim('a')]);
+		await vi.advanceTimersByTimeAsync(0);
+		player.play([anim('b')]);
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(onFailed).toHaveBeenCalledTimes(1);
+		expect(load).toHaveBeenCalledTimes(1);
+	});
+
+	it('lets waiting sounds go when stopped mid-throw', async () => {
+		const stuck: DiceRenderer = { throw: () => new Promise(() => {}), clear: vi.fn() };
+		const settled: number[] = [];
+		const player = createDicePlayer({
+			load: async () => stuck,
+			isEnabled: () => true,
+			onSettled: (n) => settled.push(n)
+		});
+		player.play([anim('a'), anim('b')]);
+		await vi.advanceTimersByTimeAsync(100);
+		player.stop();
+		expect(settled).toEqual([0]);
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(settled).toEqual([0]);
+	});
+
+	it('lets waiting sounds go when the switch turns off before a queued throw', async () => {
+		let on = true;
+		const settled: number[] = [];
+		const { renderer } = fakeRenderer();
+		let land: () => void = () => {};
+		renderer.throw = () => new Promise<void>((resolve) => (land = resolve));
+		const player = createDicePlayer({
+			load: async () => renderer,
+			isEnabled: () => on,
+			onSettled: (n) => settled.push(n)
+		});
+		player.play([anim('a'), anim('b')]);
+		await vi.advanceTimersByTimeAsync(0);
+		on = false;
+		land();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(settled).toEqual([1, 0]);
+	});
 });
