@@ -31,6 +31,8 @@ Like the real server ([ADR 0016](../../docs/adr/0016-per-token-state.md)), the m
 - Every event goes to every connected client that has said hello, including the sender, each encoded for that viewer. Events carry a strictly increasing global `seq`, the server clock in `at_ms`, the fixture scene id, the sender as `actor_user_id` and the causing `client_intent_id`.
 - One intent produces a group of events with consecutive `seq` and the same `client_intent_id`; no other event falls inside a group.
 - A client that falls more than 256 events behind is disconnected; it can reconnect and get a fresh Snapshot.
+- Heartbeat (#209), as the real server: a client that has said hello gets an empty `heartbeat` every `HEARTBEAT_EVERY` = 2 s, the first right after its Snapshot, so development exercises the web client's silence timeout. A connection whose send fails ends. Nothing is sent before a hello. `tests/protocol.rs` checks it; the test helpers skip heartbeats.
+
 
 | Intent | What the mock does |
 |---|---|

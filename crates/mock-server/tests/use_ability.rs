@@ -62,10 +62,15 @@ async fn recv(ws: &mut Ws) -> server_message::Kind {
             .expect("socket closed")
             .expect("socket error");
         if let Message::Binary(bytes) = frame {
-            return ServerMessage::decode(&bytes[..])
+            match ServerMessage::decode(&bytes[..])
                 .expect("undecodable frame")
                 .kind
-                .expect("server message has a kind");
+                .expect("server message has a kind")
+            {
+                // Sent every few seconds on a joined connection (#209).
+                server_message::Kind::Heartbeat(_) => continue,
+                kind => return kind,
+            }
         }
     }
 }
