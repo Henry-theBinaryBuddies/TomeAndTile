@@ -102,7 +102,22 @@
 //! # Recharge and resources
 //!
 //! An ability with `recharge` set returns the source with `recharge_spent`
-//! true. Resources are spent as in [`attack`](crate::attack).
+//! true. Resources are spent as in [`attack`](crate::attack), except for a
+//! levelled spell.
+//!
+//! # Levelled spells (ADR 0020)
+//!
+//! An ability with `spell_level` above 0 is cast at a slot level
+//! ([`resolve_ability_at`]'s `slot_level`, or the level of the slot its
+//! `resource_key` names, or `spell_level`). [`plan_cast`] checks it before
+//! anything is parsed, spent or rolled: the slot level and a slot of that
+//! level with uses left ([`ResolveError::BadSlotLevel`]), then the target
+//! limit `max_targets + extra_targets_per_slot_level x (cast level -
+//! spell_level)` ([`ResolveError::OverTargetLimit`]; not for a multiattack,
+//! an area, `SELF`, no `Targeting` or `max_targets` 0). The chosen
+//! `spell_slot_<n>` or `pact_slot_<n>` is spent instead of `resource_key`,
+//! and a levelled spell never gets `not_enough_resource` or
+//! `too_many_targets`. A multiattack keeps `extra_targets_ignored`.
 //!
 //! # Warnings
 //!
@@ -117,9 +132,9 @@
 //! | code                    | given when |
 //! |-------------------------|------------|
 //! | `ability_recharging`    | the ability has `recharge` and `recharge_spent` was already true. It still resolves. |
-//! | `not_enough_resource`   | as in [`attack`](crate::attack). Once per use. |
+//! | `not_enough_resource`   | as in [`attack`](crate::attack). Once per use. Never for a levelled spell. |
 //! | `area_not_checked`      | the shape is `SPHERE`, `CONE`, `LINE` or `CUBE`. Once per use; no template is placed. |
-//! | `too_many_targets`      | an ability with at most one attack step lists more targets than a non-zero `max_targets` (not for area shapes, `SELF` or no `Targeting`). |
+//! | `too_many_targets`      | an ability with at most one attack step lists more targets than a non-zero `max_targets` (not for area shapes, `SELF` or no `Targeting`). Never for a levelled spell, which is refused instead. |
 //! | `extra_targets_ignored` | an ability with several attack steps lists more targets than it has steps. |
 //! | `out_of_range`          | a target is beyond range, as in [`attack`](crate::attack); not for area shapes, and once per target however many steps use it. |
 //! | `condition_immune`      | an effect was not applied because the target creature's `condition_immunities` has it. Once per target and step. |
@@ -131,7 +146,8 @@
 //! target's save roll) is parsed before anything is spent or rolled, so a
 //! bad expression is an error with nothing changed.
 //!
-//! Errors ([`ResolveError`]): `unknown_ability`, `no_targets`,
+//! Errors ([`ResolveError`]): `unknown_ability`, then for a levelled spell
+//! `bad_slot_level` and `over_target_limit`, then `no_targets`,
 //! `not_implemented` (a plugin step, an empty step, a save step with no
 //! ability, or several attack steps together with a save or flat step) and
 //! the dice codes.
@@ -167,17 +183,26 @@ pub enum ResolveError {
     NoTargets,
     /// A dice expression was rejected.
     Dice(ParseError),
+    /// A levelled spell's slot level is not allowed or not available
+    /// ([`CastError`], ADR 0020).
+    BadSlotLevel,
+    /// A levelled spell lists more targets than its limit at the cast level
+    /// ([`CastError::OverTargetLimit`], ADR 0020).
+    OverTargetLimit,
 }
 
 impl ResolveError {
     /// Stable snake_case code: `unknown_ability`, `no_targets`,
-    /// `not_implemented`, or the [`ParseError::code`].
+    /// `not_implemented`, `bad_slot_level`, `over_target_limit`, or the
+    /// [`ParseError::code`].
     pub fn code(&self) -> &'static str {
         match self {
             ResolveError::UnknownAbility => "unknown_ability",
             ResolveError::NotImplemented => "not_implemented",
             ResolveError::NoTargets => "no_targets",
             ResolveError::Dice(e) => e.code(),
+            ResolveError::BadSlotLevel => "bad_slot_level",
+            ResolveError::OverTargetLimit => "over_target_limit",
         }
     }
 }
@@ -191,6 +216,12 @@ impl fmt::Display for ResolveError {
             }
             ResolveError::NoTargets => write!(f, "the ability needs at least one target"),
             ResolveError::Dice(e) => e.fmt(f),
+            ResolveError::BadSlotLevel => {
+                write!(f, "the spell cannot be cast at that slot level")
+            }
+            ResolveError::OverTargetLimit => {
+                write!(f, "more targets than the spell allows at that level")
+            }
         }
     }
 }
@@ -382,10 +413,198 @@ pub fn attack_step_count(ability: &Ability) -> usize {
         .count()
 }
 
+/// Highest spell slot level (ADR 0020).
+pub const MAX_SLOT_LEVEL: u32 = 9;
+
+/// How a levelled spell is cast (ADR 0020), worked out by [`plan_cast`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cast {
+    /// The slot level it is cast at, `spell_level` to [`MAX_SLOT_LEVEL`].
+    pub level: u32,
+    /// The pool that pays: `spell_slot_<level>` or `pact_slot_<level>`.
+    pub slot_key: String,
+    /// Uses taken from `slot_key`: `resource_amount`, at least 1.
+    pub amount: i32,
+    /// The target limit at `level`, or `None` when the count is not checked
+    /// (a multiattack, an area, `SELF`, no `Targeting`, or `max_targets` 0).
+    pub limit: Option<usize>,
+}
+
+/// Why a cast was refused (ADR 0020). [`CastError::code`] is the
+/// `IntentRejected` code: `bad_slot_level` or `over_target_limit`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CastError {
+    /// `slot_level` is set on an ability whose `spell_level` is 0.
+    NotASpell,
+    /// The cast level is below `spell_level` or above [`MAX_SLOT_LEVEL`].
+    LevelOutOfRange { level: u32, spell_level: u32 },
+    /// No `spell_slot_<level>` or `pact_slot_<level>` with enough uses left.
+    NoSlot { level: u32, amount: i32 },
+    /// More targets listed than the limit at the cast level.
+    OverTargetLimit {
+        level: u32,
+        listed: usize,
+        limit: usize,
+    },
+}
+
+impl CastError {
+    /// `bad_slot_level` or `over_target_limit`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            CastError::OverTargetLimit { .. } => "over_target_limit",
+            _ => "bad_slot_level",
+        }
+    }
+}
+
+impl fmt::Display for CastError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CastError::NotASpell => {
+                write!(f, "slot_level is only for a levelled spell")
+            }
+            CastError::LevelOutOfRange { level, spell_level } => write!(
+                f,
+                "cannot cast a level {spell_level} spell at slot level {level}"
+            ),
+            CastError::NoSlot { level, amount } => write!(
+                f,
+                "no level {level} spell slot or pact slot with {amount} use(s) left"
+            ),
+            CastError::OverTargetLimit {
+                level,
+                listed,
+                limit,
+            } => write!(
+                f,
+                "{listed} targets listed; at slot level {level} the spell allows {limit}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CastError {}
+
+impl From<CastError> for ResolveError {
+    fn from(e: CastError) -> Self {
+        match e {
+            CastError::OverTargetLimit { .. } => ResolveError::OverTargetLimit,
+            _ => ResolveError::BadSlotLevel,
+        }
+    }
+}
+
+/// The level N of a `spell_slot_N` or `pact_slot_N` key, and whether it is a
+/// pact slot. `None` for any other key.
+fn slot_key_level(key: &str) -> Option<(u32, bool)> {
+    let (rest, pact) = if let Some(r) = key.strip_prefix("spell_slot_") {
+        (r, false)
+    } else if let Some(r) = key.strip_prefix("pact_slot_") {
+        (r, true)
+    } else {
+        return None;
+    };
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse().ok().map(|n| (n, pact))
+}
+
+/// Work out how `ability` is cast with `slot_level` (0: the level of the slot
+/// `resource_key` names, or `spell_level` if it names none) and
+/// `target_count` listed targets (ADR 0020). `source` is the creature with
+/// the token's live pools. `Ok(None)` for an ability that is not a levelled
+/// spell (`spell_level` 0) and `slot_level` 0: it keeps 0005's warnings.
+///
+/// Checks in this order, each a [`CastError`]: `slot_level` on a non-spell,
+/// a cast level below `spell_level` or above 9, no slot of the cast level
+/// with `resource_amount` (at least 1) uses left, then the target limit:
+/// `max_targets + extra_targets_per_slot_level x (cast level - spell_level)`
+/// for `CREATURES` and `UNSPECIFIED` abilities that are not a multiattack
+/// and have `max_targets` above 0. When both `spell_slot_<n>` and
+/// `pact_slot_<n>` can pay, the family `resource_key` names pays (a spell
+/// slot if it names neither).
+pub fn plan_cast(
+    ability: &Ability,
+    source: &Creature,
+    slot_level: u32,
+    target_count: usize,
+) -> Result<Option<Cast>, CastError> {
+    if ability.spell_level == 0 {
+        return if slot_level == 0 {
+            Ok(None)
+        } else {
+            Err(CastError::NotASpell)
+        };
+    }
+    let own = slot_key_level(&ability.resource_key);
+    let level = if slot_level != 0 {
+        slot_level
+    } else {
+        own.map_or(ability.spell_level, |(n, _)| n)
+    };
+    if level < ability.spell_level || level > MAX_SLOT_LEVEL {
+        return Err(CastError::LevelOutOfRange {
+            level,
+            spell_level: ability.spell_level,
+        });
+    }
+    let amount = ability.resource_amount.max(1);
+    let spell_key = format!("spell_slot_{level}");
+    let pact_key = format!("pact_slot_{level}");
+    let order = if own.is_some_and(|(_, pact)| pact) {
+        [pact_key, spell_key]
+    } else {
+        [spell_key, pact_key]
+    };
+    let Some(slot_key) = order.into_iter().find(|key| {
+        source
+            .resources
+            .iter()
+            .any(|r| &r.key == key && r.current >= amount)
+    }) else {
+        return Err(CastError::NoSlot { level, amount });
+    };
+    let checked = ability.targeting.as_ref().filter(|t| {
+        matches!(
+            TargetShape::try_from(t.shape).unwrap_or(TargetShape::Unspecified),
+            TargetShape::Creatures | TargetShape::Unspecified
+        )
+    });
+    let limit = match checked {
+        Some(t) if t.max_targets > 0 && attack_step_count(ability) <= 1 => {
+            let extra = u64::from(t.extra_targets_per_slot_level)
+                .saturating_mul(u64::from(level - ability.spell_level));
+            let total = u64::from(t.max_targets).saturating_add(extra);
+            Some(usize::try_from(total).unwrap_or(usize::MAX))
+        }
+        _ => None,
+    };
+    if let Some(limit) = limit {
+        if target_count > limit {
+            return Err(CastError::OverTargetLimit {
+                level,
+                listed: target_count,
+                limit,
+            });
+        }
+    }
+    Ok(Some(Cast {
+        level,
+        slot_key,
+        amount,
+        limit,
+    }))
+}
+
 /// Resolve `ability_id` on `source`: attack, save, flat and apply-effect
 /// steps. See the module docs for the target rules, warnings and the
 /// `pending` damage handed to #98. `turn` is `Some((encounter_id, round))`
 /// when an encounter is running on the scene, `None` otherwise.
+///
+/// The same as [`resolve_ability_at`] with `slot_level` 0: a levelled spell
+/// is cast at the level of its own slot.
 ///
 /// Errors are detected before anything is spent or rolled.
 #[allow(clippy::too_many_arguments)]
@@ -399,11 +618,43 @@ pub fn resolve_ability(
     turn: Option<(&str, u32)>,
     rng: &mut dyn Rng,
 ) -> Result<AbilityResolution, ResolveError> {
+    resolve_ability_at(
+        source_token,
+        source,
+        ability_id,
+        targets,
+        grid,
+        mode,
+        turn,
+        0,
+        rng,
+    )
+}
+
+/// [`resolve_ability`] with `UseAbilityIntent.slot_level` (ADR 0020). For a
+/// levelled spell, [`plan_cast`] runs first: a refusal is
+/// [`ResolveError::BadSlotLevel`] or [`ResolveError::OverTargetLimit`], with
+/// nothing spent or rolled. The chosen slot is spent instead of
+/// `resource_key`, and neither `not_enough_resource` nor `too_many_targets`
+/// is given. Anything else resolves as in [`resolve_ability`].
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_ability_at(
+    source_token: &Token,
+    source: &Creature,
+    ability_id: &str,
+    targets: &[(Token, Creature)],
+    grid: &Grid,
+    mode: RollMode,
+    turn: Option<(&str, u32)>,
+    slot_level: u32,
+    rng: &mut dyn Rng,
+) -> Result<AbilityResolution, ResolveError> {
     let ability = source
         .abilities
         .iter()
         .find(|a| a.ability_id == ability_id)
         .ok_or(ResolveError::UnknownAbility)?;
+    let cast = plan_cast(ability, source, slot_level, targets.len())?;
 
     let shape = ability
         .targeting
@@ -506,7 +757,15 @@ pub fn resolve_ability(
             a.recharge_spent = true;
         }
     }
-    spend_resource(&mut updated, ability, &mut warnings);
+    match &cast {
+        // plan_cast found the slot with enough uses left.
+        Some(c) => {
+            if let Some(r) = updated.resources.iter_mut().find(|r| r.key == c.slot_key) {
+                r.current = r.current.saturating_sub(c.amount).max(0);
+            }
+        }
+        None => spend_resource(&mut updated, ability, &mut warnings),
+    }
 
     if area {
         warnings.push(warning(
@@ -529,7 +788,8 @@ pub fn resolve_ability(
                 ),
             ));
         }
-    } else if !plans.is_empty() {
+    } else if !plans.is_empty() && cast.is_none() {
+        // A levelled spell's limit was enforced by plan_cast.
         if let Some(t) = checked {
             if t.max_targets > 0 && targets.len() > t.max_targets as usize {
                 warnings.push(warning(
@@ -2086,5 +2346,296 @@ mod tests {
             assert!(!o.dropped_to_zero);
         }
         assert!(r.targets.is_empty());
+    }
+
+    // ---- Levelled spells: target limits and slots (ADR 0020, #210) ----
+
+    fn pool(key: &str, current: i32) -> Resource {
+        Resource {
+            key: key.to_string(),
+            current,
+            max: current.max(1),
+            ..Default::default()
+        }
+    }
+
+    /// A save spell of `spell_level` paid from `resource_key`, `max` targets
+    /// plus `extra` per level above its own, and the given pools.
+    fn spell(
+        spell_level: u32,
+        resource_key: &str,
+        max: u32,
+        extra: u32,
+        pools: Vec<Resource>,
+    ) -> Creature {
+        let mut tg = targeting(TargetShape::Creatures, 60.0, max);
+        tg.extra_targets_per_slot_level = extra;
+        let mut a = ability(
+            "spell",
+            "Test Spell",
+            Some(tg),
+            vec![save_step(
+                AbilityScore::Wisdom,
+                13,
+                "1d4",
+                DamageType::Psychic,
+                false,
+            )],
+        );
+        a.spell_level = spell_level;
+        a.resource_key = resource_key.to_string();
+        a.resource_amount = 1;
+        let mut c = caster("mage", vec![a]);
+        c.resources = pools;
+        c
+    }
+
+    fn run_at(
+        source: &Creature,
+        targets: &[(Token, Creature)],
+        faces: &[u64],
+        slot_level: u32,
+    ) -> Result<AbilityResolution, ResolveError> {
+        resolve_ability_at(
+            &src_token(),
+            source,
+            "spell",
+            targets,
+            &grid(),
+            RollMode::Normal,
+            None,
+            slot_level,
+            &mut Scripted::faces(faces),
+        )
+    }
+
+    fn current(c: &Creature, key: &str) -> i32 {
+        c.resources.iter().find(|r| r.key == key).unwrap().current
+    }
+
+    fn wisps(n: usize) -> Vec<(Token, Creature)> {
+        (0..n)
+            .map(|i| at(&format!("t{i}"), 1.0 + i as f32, ember_wisp()))
+            .collect()
+    }
+
+    #[test]
+    fn hold_person_at_its_own_level_refuses_a_second_target() {
+        let src = spell(2, "pact_slot_2", 1, 1, vec![pool("pact_slot_2", 2)]);
+        // No faces: nothing may be rolled.
+        let e = run_at(&src, &wisps(2), &[], 0).unwrap_err();
+        assert_eq!(e, ResolveError::OverTargetLimit);
+        assert_eq!(e.code(), "over_target_limit");
+        let c = plan_cast(&src.abilities[0], &src, 0, 2).unwrap_err();
+        assert_eq!(
+            c,
+            CastError::OverTargetLimit {
+                level: 2,
+                listed: 2,
+                limit: 1
+            }
+        );
+        let r = run_at(&src, &wisps(1), &[15, 2], 0).unwrap();
+        assert!(r.resolution.warnings.is_empty());
+        assert_eq!(current(&r.source, "pact_slot_2"), 1);
+    }
+
+    #[test]
+    fn charm_person_from_a_2nd_level_pact_slot_takes_two_targets() {
+        // Spell level 1, cast from pact_slot_2: the limit is 1 + 1.
+        let src = spell(1, "pact_slot_2", 1, 1, vec![pool("pact_slot_2", 2)]);
+        let r = run_at(&src, &wisps(2), &[15, 15, 2], 0).unwrap();
+        assert_eq!(r.resolution.outcomes.len(), 2);
+        assert_eq!(current(&r.source, "pact_slot_2"), 1);
+        assert_eq!(
+            run_at(&src, &wisps(3), &[], 0).unwrap_err(),
+            ResolveError::OverTargetLimit
+        );
+    }
+
+    #[test]
+    fn casting_at_level_2_raises_the_limit_and_spends_the_2nd_level_slot() {
+        let src = spell(
+            1,
+            "spell_slot_1",
+            1,
+            1,
+            vec![pool("spell_slot_1", 1), pool("spell_slot_2", 1)],
+        );
+        let r = run_at(&src, &wisps(2), &[15, 15, 2], 2).unwrap();
+        assert_eq!(r.resolution.outcomes.len(), 2);
+        assert!(r.resolution.warnings.is_empty());
+        assert_eq!(current(&r.source, "spell_slot_1"), 1);
+        assert_eq!(current(&r.source, "spell_slot_2"), 0);
+        let cast = plan_cast(&src.abilities[0], &src, 2, 2).unwrap().unwrap();
+        assert_eq!(cast.level, 2);
+        assert_eq!(cast.slot_key, "spell_slot_2");
+        assert_eq!(cast.limit, Some(2));
+    }
+
+    #[test]
+    fn a_slot_level_with_no_slot_left_is_refused_before_rolling() {
+        let src = spell(1, "spell_slot_1", 1, 1, vec![pool("spell_slot_1", 1)]);
+        assert_eq!(
+            run_at(&src, &wisps(1), &[], 3).unwrap_err(),
+            ResolveError::BadSlotLevel
+        );
+        assert_eq!(
+            plan_cast(&src.abilities[0], &src, 3, 1).unwrap_err(),
+            CastError::NoSlot {
+                level: 3,
+                amount: 1
+            }
+        );
+        // At its own level with that slot used up: refused too, no warning.
+        let empty = spell(1, "spell_slot_1", 1, 1, vec![pool("spell_slot_1", 0)]);
+        let e = run_at(&empty, &wisps(1), &[], 0).unwrap_err();
+        assert_eq!(e.code(), "bad_slot_level");
+        // And with no pool of that level at all.
+        let none = spell(1, "spell_slot_1", 1, 1, Vec::new());
+        assert_eq!(
+            run_at(&none, &wisps(1), &[], 0).unwrap_err(),
+            ResolveError::BadSlotLevel
+        );
+    }
+
+    #[test]
+    fn slot_levels_below_the_spell_above_9_or_on_a_non_spell_are_refused() {
+        let pools = (1..=9)
+            .map(|n| pool(&format!("spell_slot_{n}"), 1))
+            .collect::<Vec<_>>();
+        let src = spell(2, "spell_slot_2", 1, 1, pools.clone());
+        for level in [1, 10, u32::MAX] {
+            assert_eq!(
+                run_at(&src, &wisps(1), &[], level).unwrap_err(),
+                ResolveError::BadSlotLevel,
+                "slot level {level}"
+            );
+        }
+        let not_a_spell = spell(0, "spell_slot_1", 1, 1, pools);
+        assert_eq!(
+            plan_cast(&not_a_spell.abilities[0], &not_a_spell, 1, 1).unwrap_err(),
+            CastError::NotASpell
+        );
+        assert_eq!(
+            run_at(&not_a_spell, &wisps(1), &[], 1).unwrap_err(),
+            ResolveError::BadSlotLevel
+        );
+        // A resource_key slot below spell_level is refused, not cast low.
+        let low = spell(2, "spell_slot_1", 1, 1, vec![pool("spell_slot_1", 1)]);
+        assert_eq!(
+            plan_cast(&low.abilities[0], &low, 0, 1).unwrap_err(),
+            CastError::LevelOutOfRange {
+                level: 1,
+                spell_level: 2
+            }
+        );
+    }
+
+    #[test]
+    fn the_family_resource_key_names_pays_when_both_kinds_can() {
+        let both = vec![pool("spell_slot_2", 1), pool("pact_slot_2", 1)];
+        let pact = spell(1, "pact_slot_2", 1, 1, both.clone());
+        let r = run_at(&pact, &wisps(1), &[15, 2], 0).unwrap();
+        assert_eq!(current(&r.source, "pact_slot_2"), 0);
+        assert_eq!(current(&r.source, "spell_slot_2"), 1);
+        let slot = spell(1, "spell_slot_1", 1, 1, both);
+        let r = run_at(&slot, &wisps(1), &[15, 2], 2).unwrap();
+        assert_eq!(current(&r.source, "spell_slot_2"), 0);
+        assert_eq!(current(&r.source, "pact_slot_2"), 1);
+        // The other family pays when the own one is used up.
+        let other = spell(
+            1,
+            "pact_slot_2",
+            1,
+            1,
+            vec![pool("pact_slot_2", 0), pool("spell_slot_2", 1)],
+        );
+        let r = run_at(&other, &wisps(1), &[15, 2], 0).unwrap();
+        assert_eq!(current(&r.source, "spell_slot_2"), 0);
+    }
+
+    #[test]
+    fn a_levelled_spell_without_a_slot_key_is_cast_at_its_own_level() {
+        let src = spell(2, "", 1, 0, vec![pool("spell_slot_2", 1)]);
+        let r = run_at(&src, &wisps(1), &[15, 2], 0).unwrap();
+        assert_eq!(current(&r.source, "spell_slot_2"), 0);
+        // resource_amount 0 still costs one use of the slot.
+        let mut free = src.clone();
+        free.abilities[0].resource_amount = 0;
+        let cast = plan_cast(&free.abilities[0], &free, 0, 1).unwrap().unwrap();
+        assert_eq!(cast.amount, 1);
+    }
+
+    #[test]
+    fn a_levelled_multiattack_keeps_extra_targets_ignored() {
+        let mut src = caster(
+            "ilvaren",
+            vec![ability(
+                "spell",
+                "Scorching Ray",
+                Some(targeting(TargetShape::Creatures, 120.0, 3)),
+                vec![
+                    typed_attack(5, "1d6", DamageType::Fire),
+                    typed_attack(5, "1d6", DamageType::Fire),
+                ],
+            )],
+        );
+        src.abilities[0].spell_level = 2;
+        src.abilities[0].resource_key = "spell_slot_2".to_string();
+        src.resources = vec![pool("spell_slot_2", 1)];
+        let r = run_at(&src, &wisps(4), &[15, 6, 15, 6], 0).unwrap();
+        assert_eq!(codes(&r), ["extra_targets_ignored"]);
+        assert_eq!(current(&r.source, "spell_slot_2"), 0);
+        assert_eq!(
+            plan_cast(&src.abilities[0], &src, 0, 4)
+                .unwrap()
+                .unwrap()
+                .limit,
+            None
+        );
+    }
+
+    #[test]
+    fn abilities_that_are_not_levelled_spells_keep_their_warnings() {
+        // spell_level 0 with a slot key: warned, not refused (ADR 0005).
+        let src = spell(0, "spell_slot_1", 1, 1, vec![pool("spell_slot_1", 0)]);
+        let r = run_at(&src, &wisps(2), &[15, 15, 2], 0).unwrap();
+        assert_eq!(codes(&r), ["not_enough_resource", "too_many_targets"]);
+        assert_eq!(plan_cast(&src.abilities[0], &src, 0, 2), Ok(None));
+    }
+
+    #[test]
+    fn cast_error_codes_and_display_are_stable() {
+        let errors = [
+            CastError::NotASpell,
+            CastError::LevelOutOfRange {
+                level: 1,
+                spell_level: 2,
+            },
+            CastError::NoSlot {
+                level: 3,
+                amount: 1,
+            },
+        ];
+        for e in &errors {
+            assert_eq!(e.code(), "bad_slot_level");
+            assert_eq!(ResolveError::from(e.clone()), ResolveError::BadSlotLevel);
+            assert!(!e.to_string().is_empty());
+        }
+        let over = CastError::OverTargetLimit {
+            level: 2,
+            listed: 3,
+            limit: 2,
+        };
+        assert_eq!(over.code(), "over_target_limit");
+        assert_eq!(ResolveError::from(over), ResolveError::OverTargetLimit);
+        assert_eq!(ResolveError::BadSlotLevel.code(), "bad_slot_level");
+        assert!(!ResolveError::OverTargetLimit.to_string().is_empty());
+        assert_eq!(slot_key_level("pact_slot_2"), Some((2, true)));
+        assert_eq!(slot_key_level("spell_slot_10"), Some((10, false)));
+        assert_eq!(slot_key_level("spell_slot_"), None);
+        assert_eq!(slot_key_level("spell_slot_+1"), None);
+        assert_eq!(slot_key_level("second_wind"), None);
     }
 }
