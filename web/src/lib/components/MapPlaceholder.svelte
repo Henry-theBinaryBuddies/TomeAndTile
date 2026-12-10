@@ -7,7 +7,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { rejectionText } from '../chat';
-	import { createMapController, startRenderer } from '../map';
+	import { createMapController, mapEffectsHeld, startRenderer } from '../map';
 	import { getGameClient } from '../net';
 	import { noMapText } from '../status';
 	import {
@@ -85,6 +85,8 @@
 		const onMotionChange = () => controller.setReducedMotion(motion?.matches ?? false);
 		onMotionChange();
 		motion?.addEventListener?.('change', onMotionChange);
+		// The 3D dice hold the map's effects back while they are over it, so the two never overlap.
+		const stopHold = mapEffectsHeld.subscribe((held) => controller.setEffectsHeld(held));
 		const stopWatching = endTargetingWhenGone(getGameClient().state);
 		const observer = new ResizeObserver(() => controller.resize());
 		observer.observe(box);
@@ -94,6 +96,7 @@
 		return () => {
 			stopPicking();
 			stopWatching();
+			stopHold();
 			motion?.removeEventListener?.('change', onMotionChange);
 			window.removeEventListener('resize', onWindowResize);
 			observer.disconnect();

@@ -9,3 +9,4 @@ export {
 	type MapSocket
 } from './controller';
 export { startRenderer } from './load';
+export { holdMapEffects, mapEffectsHeld } from './hold';

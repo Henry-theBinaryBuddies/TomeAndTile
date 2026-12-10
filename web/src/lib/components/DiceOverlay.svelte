@@ -3,6 +3,7 @@
 	import { get } from 'svelte/store';
 	import { getGameClient } from '../net';
 	import { isPhone } from '../layout/viewport';
+	import { holdMapEffects } from '../map';
 	import {
 		createDicePlayer,
 		createRollWatcher,
@@ -23,7 +24,11 @@
 	const player = createDicePlayer({
 		load: () => loadRenderer(`#${STAGE_ID}`),
 		isEnabled: () => get(animate) && !get(isPhone),
-		onActive: (on) => (active = on)
+		onActive: (on) => {
+			active = on;
+			// The map's attack effects wait while the 3D dice are over it (ADR 0006).
+			holdMapEffects(on);
+		}
 	});
 	const watcher = createRollWatcher();
 
@@ -37,7 +42,10 @@
 		if (!$animate || $isPhone) player.stop();
 	});
 
-	onDestroy(() => player.stop());
+	onDestroy(() => {
+		player.stop();
+		holdMapEffects(false);
+	});
 </script>
 
 <div id={STAGE_ID} class="stage" class:active aria-hidden="true"></div>

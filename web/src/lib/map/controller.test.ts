@@ -24,6 +24,7 @@ class FakeRenderer implements MapRenderer {
 	highlights: string[][] = [];
 	pick: ((tokenId: string) => void) | null = null;
 	effects: boolean[] = [];
+	holds: boolean[] = [];
 	applyServerMessage(bytes: Uint8Array) {
 		if (this.throwOnApply) throw new Error('bad bytes: secret server text');
 		this.applied.push(bytes);
@@ -46,6 +47,9 @@ class FakeRenderer implements MapRenderer {
 	}
 	setEffectsEnabled(enabled: boolean) {
 		this.effects.push(enabled);
+	}
+	setEffectsHeld(held: boolean) {
+		this.holds.push(held);
 	}
 	resize(w: number, h: number, dpr: number) {
 		this.resizes.push([w, h, dpr]);
@@ -185,6 +189,34 @@ describe('starting up', () => {
 		plain.resolve(plain.renderer);
 		await flush();
 		expect(plain.renderer.effects).toEqual([true]);
+	});
+
+	it('holds map effects back and releases them, remembered across start', async () => {
+		const early = setup();
+		early.controller.setEffectsHeld(true);
+		early.resolve(early.renderer);
+		await flush();
+		expect(early.renderer.holds).toEqual([true]);
+		early.controller.setEffectsHeld(false);
+		expect(early.renderer.holds).toEqual([true, false]);
+		// Holding is not reduced motion: it never turns effects off.
+		expect(early.renderer.effects).toEqual([true]);
+
+		const plain = setup();
+		plain.resolve(plain.renderer);
+		await flush();
+		expect(plain.renderer.holds).toEqual([false]);
+	});
+
+	it('survives a renderer that rejects the hold', async () => {
+		const t = setup();
+		t.resolve(t.renderer);
+		await flush();
+		t.renderer.setEffectsHeld = () => {
+			throw new Error('secret renderer text');
+		};
+		t.controller.setEffectsHeld(true);
+		expect(t.events.problem).toHaveBeenCalledWith('The map could not update the motion setting.');
 	});
 
 	it('survives a renderer that rejects the motion setting', async () => {

@@ -2523,6 +2523,55 @@ fn an_undo_drops_effects_that_have_not_started() {
 }
 
 #[test]
+fn held_effects_wait_for_release_and_then_play() {
+    let mut m = effects_model();
+    m.set_effects_held(true);
+    m.apply_event(resolved(7, "r", "a", vec![hit_on("b", None)]));
+    assert!(glows(&m.draw_list()).is_empty());
+    // A long hold does not use the effect up.
+    m.set_time(T0 + 5000.0);
+    assert!(glows(&m.draw_list()).is_empty());
+    assert!(m.is_animating());
+    m.set_effects_held(false);
+    m.set_time(T0 + 5300.0);
+    assert!(!glows(&m.draw_list()).is_empty());
+    m.set_time(T0 + 15_000.0);
+    assert!(!m.is_animating());
+}
+
+#[test]
+fn a_snapshot_while_held_drops_held_effects() {
+    let mut m = effects_model();
+    m.set_effects_held(true);
+    m.apply_event(resolved(7, "r", "a", vec![hit_on("b", None)]));
+    assert!(m.is_animating());
+    m.apply_snapshot(snapshot("u", Role::Gm, vec![]));
+    assert!(!m.is_animating());
+    m.set_effects_held(false);
+    assert!(!m.is_animating());
+}
+
+#[test]
+fn an_undo_while_held_drops_held_effects() {
+    let mut m = effects_model();
+    m.set_effects_held(true);
+    m.apply_event(resolved(7, "r", "a", vec![hit_on("b", None)]));
+    m.apply_event(event_of(event::Kind::EventUndone(EventUndone {
+        undone_seq: 7,
+    })));
+    assert!(!m.is_animating());
+}
+
+#[test]
+fn holding_does_not_stop_effects_already_playing() {
+    let mut m = effects_model();
+    m.apply_event(resolved(7, "r", "a", vec![hit_on("b", None)]));
+    m.set_time(T0 + 100.0);
+    m.set_effects_held(true);
+    assert!(!glows(&m.draw_list()).is_empty());
+}
+
+#[test]
 fn the_clock_never_runs_backwards() {
     let mut m = effects_model();
     m.apply_event(resolved(7, "r", "a", vec![hit_on("b", None)]));

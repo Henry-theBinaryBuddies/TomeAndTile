@@ -22,6 +22,8 @@ export interface MapRenderer {
 	setHighlights(tokenIds: string[]): void;
 	/** Spell and attack effects on or off (crates/renderer/README.md). Off also stops any playing. */
 	setEffectsEnabled(enabled: boolean): void;
+	/** Hold new effects back while something covers the map, release them after (README). Playing ones carry on. */
+	setEffectsHeld(held: boolean): void;
 	resize(cssWidth: number, cssHeight: number, devicePixelRatio: number): void;
 	render(): void;
 	destroy(): void;
@@ -72,6 +74,11 @@ export interface MapController {
 	 * Remembered if the renderer is still starting; call again whenever the preference changes.
 	 */
 	setReducedMotion(reduced: boolean): void;
+	/**
+	 * Hold new map effects back (the 3D dice are over the map) or release them. Unlike
+	 * reduced motion this does not stop effects already playing. Remembered across start.
+	 */
+	setEffectsHeld(held: boolean): void;
 	/** Stop drawing, stop listening and destroy the renderer. Safe to call twice. */
 	destroy(): void;
 }
@@ -107,6 +114,7 @@ export function createMapController(options: MapControllerOptions): MapControlle
 	let picking = false;
 	let highlights: string[] = [];
 	let reducedMotion = false;
+	let effectsHeld = false;
 
 	function sendPicking(target: MapRenderer): void {
 		try {
@@ -120,6 +128,14 @@ export function createMapController(options: MapControllerOptions): MapControlle
 	function sendEffects(target: MapRenderer): void {
 		try {
 			target.setEffectsEnabled(!reducedMotion);
+		} catch {
+			options.onFrameProblem?.('The map could not update the motion setting.');
+		}
+	}
+
+	function sendHold(target: MapRenderer): void {
+		try {
+			target.setEffectsHeld(effectsHeld);
 		} catch {
 			options.onFrameProblem?.('The map could not update the motion setting.');
 		}
@@ -206,6 +222,7 @@ export function createMapController(options: MapControllerOptions): MapControlle
 			});
 			sendPicking(created);
 			sendEffects(created);
+			sendHold(created);
 			applySize(created);
 		} catch {
 			failed = true;
@@ -241,6 +258,10 @@ export function createMapController(options: MapControllerOptions): MapControlle
 		setReducedMotion(reduced) {
 			reducedMotion = reduced;
 			if (!destroyed && renderer && !failed) sendEffects(renderer);
+		},
+		setEffectsHeld(held) {
+			effectsHeld = held;
+			if (!destroyed && renderer && !failed) sendHold(renderer);
 		},
 		resize() {
 			if (!destroyed && renderer && !failed) applySize(renderer);
