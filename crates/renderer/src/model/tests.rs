@@ -90,6 +90,12 @@ fn moved(token_id: &str, x: f32, y: f32) -> Event {
     }))
 }
 
+fn moved_for(token_id: &str, x: f32, y: f32, intent: &str) -> Event {
+    let mut e = moved(token_id, x, y);
+    e.client_intent_id = intent.into();
+    e
+}
+
 fn server_bytes(kind: server_message::Kind) -> Vec<u8> {
     ServerMessage { kind: Some(kind) }.encode_to_vec()
 }
@@ -847,6 +853,212 @@ fn preview_times_out() {
     assert!(m.has_pending("mine"));
     m.expire_pending(1000.0 + PENDING_TIMEOUT_MS + 1.0);
     assert!(!m.has_pending("mine"));
+}
+
+// ------------------------------------------------------------ keyboard steps
+
+fn nudge_path(bytes: &[u8]) -> (f32, f32) {
+    let (_, mv) = decode_move(bytes);
+    (mv.path[0].x, mv.path[0].y)
+}
+
+fn select_at(m: &mut Model, x: f64, y: f64) {
+    m.pointer_down(x, y, 0);
+    m.pointer_up(x, y, 0.0);
+}
+
+#[test]
+fn nudge_moves_the_selected_token_one_cell() {
+    let mut m = player_model();
+    select_at(&mut m, 105.0, 105.0);
+    assert_eq!(m.selected(), Some("mine"));
+    let bytes = m.nudge_selected(1, 0, 10.0).expect("an intent");
+    let (id, mv) = decode_move(&bytes);
+    assert!(id.starts_with("ci-abc-"), "{id}");
+    assert_eq!((mv.token_id.as_str(), mv.level_id.as_str()), ("mine", "L1"));
+    assert_eq!(nudge_path(&bytes), (175.0, 105.0));
+    // The token has not moved yet; it is drawn at the destination.
+    assert_eq!(pos(&m, "mine"), (105.0, 105.0));
+    assert!(m.has_pending("mine"));
+}
+
+#[test]
+fn quick_nudges_step_from_the_displayed_position() {
+    let mut m = player_model();
+    select_at(&mut m, 105.0, 105.0);
+    let a = m.nudge_selected(1, 0, 0.0).unwrap();
+    let b = m.nudge_selected(0, 1, 10.0).unwrap();
+    let c = m.nudge_selected(1, 0, 20.0).unwrap();
+    assert_eq!(nudge_path(&a), (175.0, 105.0));
+    assert_eq!(nudge_path(&b), (175.0, 175.0));
+    assert_eq!(nudge_path(&c), (245.0, 175.0));
+    // Each answer names its own step; newer steps keep drawing and the token
+    // never jumps back.
+    let (a_id, _) = decode_move(&a);
+    let (b_id, _) = decode_move(&b);
+    let (c_id, _) = decode_move(&c);
+    m.apply_event(moved_for("mine", 175.0, 105.0, &a_id));
+    assert!(m.has_pending("mine"));
+    assert!(m
+        .draw_list()
+        .items
+        .iter()
+        .any(|i| matches!(i, DrawItem::Disc { cx, cy, .. } if (*cx, *cy) == (245.0, 175.0))));
+    m.apply_event(moved_for("mine", 175.0, 175.0, &b_id));
+    m.apply_event(moved_for("mine", 245.0, 175.0, &c_id));
+    assert!(!m.has_pending("mine"));
+    assert_eq!(pos(&m, "mine"), (245.0, 175.0));
+}
+
+#[test]
+fn nudge_does_nothing_while_picking() {
+    let mut m = player_model();
+    select_at(&mut m, 105.0, 105.0);
+    m.set_picking(true);
+    assert!(m.nudge_selected(1, 0, 0.0).is_none());
+    assert!(!m.has_pending("mine"));
+    m.set_picking(false);
+    assert!(m.nudge_selected(1, 0, 1.0).is_some());
+}
+
+#[test]
+fn own_answer_retires_that_step_and_older_ones() {
+    let mut m = player_model();
+    select_at(&mut m, 105.0, 105.0);
+    let a = m.nudge_selected(1, 0, 0.0).unwrap();
+    let b = m.nudge_selected(0, 1, 1.0).unwrap();
+    let c = m.nudge_selected(1, 0, 2.0).unwrap();
+    let (_, _) = (decode_move(&a), decode_move(&c));
+    let (b_id, _) = decode_move(&b);
+    m.apply_event(moved_for("mine", 175.0, 175.0, &b_id));
+    // Step c is still in flight and drawn.
+    assert!(m.has_pending("mine"));
+    assert!(m
+        .draw_list()
+        .items
+        .iter()
+        .any(|i| matches!(i, DrawItem::Disc { cx, cy, .. } if (*cx, *cy) == (245.0, 175.0))));
+    let (c_id, _) = decode_move(&c);
+    m.apply_event(moved_for("mine", 245.0, 175.0, &c_id));
+    assert!(!m.has_pending("mine"));
+}
+
+#[test]
+fn late_answer_after_timeout_clears_previews() {
+    let mut m = player_model();
+    select_at(&mut m, 105.0, 105.0);
+    let a = m.nudge_selected(1, 0, 0.0).unwrap();
+    m.expire_pending(PENDING_TIMEOUT_MS + 1.0);
+    assert!(!m.has_pending("mine"));
+    m.nudge_selected(0, 1, PENDING_TIMEOUT_MS + 2.0).unwrap();
+    let (a_id, _) = decode_move(&a);
+    m.apply_event(moved_for("mine", 175.0, 105.0, &a_id));
+    // The unknown answer shows the real position, not an older step's cell.
+    assert!(!m.has_pending("mine"));
+    assert_eq!(pos(&m, "mine"), (175.0, 105.0));
+}
+
+#[test]
+fn foreign_move_during_steps_clears_previews() {
+    let mut m = player_model();
+    select_at(&mut m, 105.0, 105.0);
+    m.nudge_selected(1, 0, 0.0).unwrap();
+    m.nudge_selected(1, 0, 1.0).unwrap();
+    m.apply_event(moved_for("mine", 385.0, 385.0, "someone-else"));
+    assert!(!m.has_pending("mine"));
+    assert_eq!(pos(&m, "mine"), (385.0, 385.0));
+    m.nudge_selected(1, 0, 2.0).unwrap();
+    m.apply_event(moved("mine", 105.0, 105.0));
+    assert!(!m.has_pending("mine"));
+}
+
+#[test]
+fn nudge_rejection_drops_only_its_own_step() {
+    let mut m = player_model();
+    select_at(&mut m, 105.0, 105.0);
+    let a = m.nudge_selected(1, 0, 0.0).unwrap();
+    m.nudge_selected(1, 0, 1.0).unwrap();
+    let (id, _) = decode_move(&a);
+    assert!(m.apply_rejection(&Rejection {
+        client_intent_id: id,
+        code: "c".into(),
+        message: "m".into(),
+    }));
+    assert!(m.has_pending("mine"));
+}
+
+#[test]
+fn nudge_needs_a_selected_token_the_viewer_controls() {
+    let mut m = player_model();
+    assert!(m.nudge_selected(1, 0, 0.0).is_none());
+    // Selecting someone else's token does not let a player move it.
+    select_at(&mut m, 385.0, 245.0);
+    assert_eq!(m.selected(), Some("theirs"));
+    assert!(m.nudge_selected(1, 0, 0.0).is_none());
+    // A spectator never moves anything.
+    let mut s = model_as(
+        "s",
+        Role::Spectator,
+        vec![token("t", 105.0, 105.0, CreatureSize::Medium, &["s"])],
+    );
+    select_at(&mut s, 105.0, 105.0);
+    assert!(s.nudge_selected(1, 0, 0.0).is_none());
+    // The GM moves any token.
+    let mut g = model_as(
+        "g",
+        Role::Gm,
+        vec![token("t", 105.0, 105.0, CreatureSize::Medium, &[])],
+    );
+    select_at(&mut g, 105.0, 105.0);
+    assert!(g.nudge_selected(0, -1, 0.0).is_some());
+}
+
+#[test]
+fn nudge_ignores_zero_steps_and_bad_clock() {
+    let mut m = player_model();
+    select_at(&mut m, 105.0, 105.0);
+    assert!(m.nudge_selected(0, 0, 0.0).is_none());
+    assert!(m.nudge_selected(1, 0, f64::NAN).is_none());
+    assert!(!m.has_pending("mine"));
+}
+
+#[test]
+fn nudge_snaps_even_sized_tokens_to_corners() {
+    let mut m = model_as(
+        "p",
+        Role::Player,
+        vec![token("big", 140.0, 140.0, CreatureSize::Large, &["p"])],
+    );
+    select_at(&mut m, 140.0, 140.0);
+    let bytes = m.nudge_selected(0, 1, 0.0).unwrap();
+    assert_eq!(nudge_path(&bytes), (140.0, 210.0));
+}
+
+#[test]
+fn nudge_is_capped_while_the_server_is_slow() {
+    let mut m = player_model();
+    select_at(&mut m, 105.0, 105.0);
+    for i in 0..MAX_PENDING_STEPS {
+        assert!(m.nudge_selected(1, 0, i as f64).is_some(), "step {i}");
+    }
+    assert!(m.nudge_selected(1, 0, 99.0).is_none());
+}
+
+#[test]
+fn nudge_is_ignored_during_a_drag() {
+    let mut m = player_model();
+    m.pointer_down(105.0, 105.0, 0);
+    m.pointer_move(200.0, 105.0);
+    assert!(m.is_dragging());
+    assert!(m.nudge_selected(1, 0, 0.0).is_none());
+}
+
+#[test]
+fn nudge_large_steps_are_clamped() {
+    let mut m = player_model();
+    select_at(&mut m, 105.0, 105.0);
+    let bytes = m.nudge_selected(i32::MAX, 0, 0.0).unwrap();
+    assert_eq!(nudge_path(&bytes).0, 105.0 + 16.0 * 70.0);
 }
 
 #[test]
@@ -2411,6 +2623,21 @@ fn a_resumed_replay_of_old_events_does_not_play() {
 }
 
 #[test]
+fn a_clock_step_does_not_silence_effects_after_the_next_snapshot() {
+    let mut m = effects_model();
+    m.apply_event(resolved(7, "first", "a", vec![hit_on("b", None)]));
+    // The device clock steps forward 10 s.
+    m.set_time(T0 + 10_000.0);
+    m.apply_event(resolved(8, "late", "a", vec![hit_on("b", None)]));
+    assert!(!m.is_animating(), "looks like a replay until a snapshot");
+    let mut s = snapshot("u", Role::Gm, vec![named("a", "", "Aria", 105.0, 105.0)]);
+    s.tokens.push(named("b", "", "Bandit", 455.0, 105.0));
+    m.apply_snapshot(s);
+    m.apply_event(resolved(9, "after", "a", vec![hit_on("b", None)]));
+    assert!(m.is_animating(), "live effects play again");
+}
+
+#[test]
 fn a_hidden_source_is_never_revealed_to_a_player() {
     // The player's renderer never received the hidden token "lurker".
     let mut m = model_as(
@@ -2505,6 +2732,81 @@ fn an_undo_drops_effects_that_have_not_started() {
     })));
     // The bolt in flight finishes; the pulse that had not begun is gone.
     assert_eq!(m.effects().instances().len(), 1);
+}
+
+#[test]
+fn held_effects_wait_for_release_and_then_play() {
+    let mut m = effects_model();
+    m.set_effects_held(true);
+    m.apply_event(resolved(7, "r", "a", vec![hit_on("b", None)]));
+    assert!(glows(&m.draw_list()).is_empty());
+    // A long hold does not use the effect up.
+    m.set_time(T0 + 5000.0);
+    assert!(glows(&m.draw_list()).is_empty());
+    assert!(m.is_animating());
+    m.set_effects_held(false);
+    m.set_time(T0 + 5300.0);
+    assert!(!glows(&m.draw_list()).is_empty());
+    m.set_time(T0 + 15_000.0);
+    assert!(!m.is_animating());
+}
+
+#[test]
+fn a_snapshot_while_held_drops_held_effects() {
+    let mut m = effects_model();
+    m.set_effects_held(true);
+    m.apply_event(resolved(7, "r", "a", vec![hit_on("b", None)]));
+    assert!(m.is_animating());
+    m.apply_snapshot(snapshot("u", Role::Gm, vec![]));
+    assert!(!m.is_animating());
+    m.set_effects_held(false);
+    assert!(!m.is_animating());
+}
+
+#[test]
+fn an_undo_while_held_drops_held_effects() {
+    let mut m = effects_model();
+    m.set_effects_held(true);
+    m.apply_event(resolved(7, "r", "a", vec![hit_on("b", None)]));
+    m.apply_event(event_of(event::Kind::EventUndone(EventUndone {
+        undone_seq: 7,
+    })));
+    assert!(!m.is_animating());
+}
+
+#[test]
+fn holding_does_not_stop_effects_already_playing() {
+    let mut m = effects_model();
+    m.apply_event(resolved(7, "r", "a", vec![hit_on("b", None)]));
+    m.set_time(T0 + crate::effects::HOLD_GRACE_MS + 50.0);
+    m.set_effects_held(true);
+    assert!(!glows(&m.draw_list()).is_empty());
+}
+
+#[test]
+fn a_hold_raised_just_after_the_resolution_holds_its_effects() {
+    // The host's order: the DONE resolution plans its effects first, and the
+    // dice player raises the hold a few ms later.
+    let mut m = effects_model();
+    m.apply_event(resolved(7, "r", "a", vec![hit_on("b", None)]));
+    m.set_time(T0 + 8.0);
+    m.set_effects_held(true);
+    assert!(glows(&m.draw_list()).is_empty());
+    m.set_time(T0 + 4000.0);
+    assert!(glows(&m.draw_list()).is_empty());
+    assert!(m.is_animating());
+    m.set_effects_held(false);
+    let first = m
+        .effects()
+        .instances()
+        .iter()
+        .map(|i| i.start_ms)
+        .fold(f64::MAX, f64::min);
+    assert_eq!(first, T0 + 4000.0);
+    m.set_time(T0 + 4050.0);
+    assert!(!glows(&m.draw_list()).is_empty());
+    m.set_time(T0 + 15_000.0);
+    assert!(!m.is_animating());
 }
 
 #[test]

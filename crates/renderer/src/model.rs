@@ -25,6 +25,11 @@ use crate::effects::{Effects, Placement, PlanInput};
 pub const DEFAULT_CELL: f64 = 70.0;
 /// A move preview that the server has not answered within this long is dropped.
 pub const PENDING_TIMEOUT_MS: f64 = 5000.0;
+/// Most unanswered keyboard steps one token may have in flight; further steps
+/// are ignored until the server catches up.
+pub const MAX_PENDING_STEPS: usize = 12;
+/// Most grid cells one `nudge_selected` call may move along an axis.
+pub const MAX_NUDGE_CELLS: i32 = 16;
 /// Pointer travel (CSS px) before a press on a token becomes a drag.
 pub const DRAG_THRESHOLD_PX: f64 = 3.0;
 /// Pointer travel (CSS px) a press on a token may wander while picking and still
@@ -281,6 +286,7 @@ impl Model {
         // Effects play only for live events; `history` (the chat log) is never
         // animated, and whatever was playing belongs to the replaced world.
         self.effects.clear();
+        self.effects.reset_lag();
         self.last_seq = s.seq;
         self.selected = None;
         self.interaction = Interaction::Idle;
@@ -304,6 +310,7 @@ impl Model {
     /// reconnect starts from a fresh snapshot. `seq` is only recorded.
     pub fn apply_event(&mut self, e: Event) {
         self.last_seq = self.last_seq.max(e.seq);
+        let intent_id = e.client_intent_id.clone();
         let live = self.effects.observe(e.at_ms, self.clock_ms);
         match e.kind {
             Some(event::Kind::TokenUpserted(u)) => {
@@ -335,8 +342,26 @@ impl Model {
                     if !m.level_id.is_empty() {
                         t.level_id = m.level_id;
                     }
-                    // The server has answered for this token.
-                    self.pending.retain(|p| p.token_id != t.token_id);
+                    // The server has answered for this token. Keyboard steps can
+                    // leave several moves in flight. If the answer echoes one of
+                    // this renderer's own steps, that step and every older one
+                    // for the token are done and newer steps keep their preview.
+                    // Any other answer (a move by the GM or another client, or a
+                    // step that already timed out) clears every preview, as the
+                    // real position is the best thing to draw then.
+                    let own = if intent_id.is_empty() {
+                        None
+                    } else {
+                        self.pending.iter().position(|p| {
+                            p.token_id == t.token_id && p.client_intent_id == intent_id
+                        })
+                    };
+                    let mut idx = 0usize;
+                    self.pending.retain(|p| {
+                        let i = idx;
+                        idx += 1;
+                        p.token_id != t.token_id || own.is_some_and(|o| i > o)
+                    });
                 }
             }
             Some(event::Kind::CreatureUpserted(u)) => {
@@ -454,6 +479,14 @@ impl Model {
     /// stops the ones playing. On by default.
     pub fn set_effects_enabled(&mut self, enabled: bool) {
         self.effects.set_enabled(enabled);
+    }
+
+    /// Hold effects back (while something else is drawn over the map, such as
+    /// 3D dice) or release them; held ones start on release. A hold also
+    /// catches effects planned at most `HOLD_GRACE_MS` before it (the event
+    /// that threw the dice); effects well under way are not stopped.
+    pub fn set_effects_held(&mut self, held: bool) {
+        self.effects.set_held(held, self.clock_ms);
     }
 
     pub fn effects_enabled(&self) -> bool {
@@ -597,7 +630,7 @@ impl Model {
                 return *preview;
             }
         }
-        if let Some(p) = self.pending.iter().find(|p| p.token_id == t.token_id) {
+        if let Some(p) = self.pending.iter().rfind(|p| p.token_id == t.token_id) {
             return p.dest;
         }
         t.position.as_ref().and_then(vec2_to_pt).unwrap_or_default()
@@ -891,6 +924,66 @@ impl Model {
         let client_intent_id = format!("ci-{:x}-{}", self.nonce, self.next_intent);
         self.next_intent += 1;
         self.pending.retain(|p| p.token_id != token_id);
+        self.pending.push(Pending {
+            client_intent_id: client_intent_id.clone(),
+            token_id: token_id.clone(),
+            dest,
+            sent_ms: now_ms,
+        });
+        Some(encode_move(client_intent_id, token_id, level_id, dest))
+    }
+
+    /// Move the selected token `dx` columns and `dy` rows (positive is right and
+    /// down; each clamped to +-`MAX_NUDGE_CELLS`) from where it is drawn, so steps
+    /// sent before the server answers add up. Returns the encoded `ClientMessage`
+    /// for the host to send, like `pointer_up`; the token itself does not move
+    /// until the server's event arrives (ADR 0004). Returns `None`, sending
+    /// nothing, when target picking is on, nothing is selected, the viewer may not move the token, it is
+    /// off the drawn scene or level, a drag is under way, it already has
+    /// `MAX_PENDING_STEPS` unanswered moves, or the step lands where it already is.
+    pub fn nudge_selected(&mut self, dx: i32, dy: i32, now_ms: f64) -> Option<Vec<u8>> {
+        if (dx == 0 && dy == 0) || !now_ms.is_finite() || self.picking {
+            return None;
+        }
+        if matches!(self.interaction, Interaction::Drag { moved: true, .. }) {
+            return None;
+        }
+        let token_id = self.selected.clone()?;
+        let t = self.token(&token_id)?;
+        if !self.can_move(t) || !self.on_view(t) {
+            return None;
+        }
+        if self
+            .pending
+            .iter()
+            .filter(|p| p.token_id == token_id)
+            .count()
+            >= MAX_PENDING_STEPS
+        {
+            return None;
+        }
+        let cell = self.grid().cell;
+        let from = self.display_pos(t);
+        let step = |d: i32| f64::from(d.clamp(-MAX_NUDGE_CELLS, MAX_NUDGE_CELLS)) * cell;
+        let dest = self.snap(
+            Pt::new(
+                clamp_coord(from.x + step(dx)),
+                clamp_coord(from.y + step(dy)),
+            ),
+            size_cells(t.size),
+        );
+        if (dest.x - from.x).abs() < 1e-3 && (dest.y - from.y).abs() < 1e-3 {
+            return None;
+        }
+        let level_id = if t.level_id.is_empty() {
+            self.current_level()
+                .map(|l| l.level_id.clone())
+                .unwrap_or_default()
+        } else {
+            t.level_id.clone()
+        };
+        let client_intent_id = format!("ci-{:x}-{}", self.nonce, self.next_intent);
+        self.next_intent += 1;
         self.pending.push(Pending {
             client_intent_id: client_intent_id.clone(),
             token_id: token_id.clone(),
