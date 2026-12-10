@@ -15,9 +15,9 @@ use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 use tt_contracts::v1::{
     client_message, event, intent, server_message, ChatIntent, ClientMessage, CreateTokenIntent,
     EndEncounterIntent, EndTurnIntent, Event, HealthState, Hello, HitOutcome, Intent,
-    IntentRejected, RemoveTokenIntent, Resolution, RollPurpose, ServerMessage, SetConditionsIntent,
-    SetHitPointsIntent, SetInitiativeIntent, Snapshot, StartEncounterIntent, Token, UndoIntent,
-    UseAbilityIntent, Vec2,
+    IntentRejected, MoveTokenIntent, RemoveTokenIntent, Resolution, RollPurpose, ServerMessage,
+    SetConditionsIntent, SetHitPointsIntent, SetInitiativeIntent, Snapshot, StartEncounterIntent,
+    Token, UndoIntent, UseAbilityIntent, Vec2,
 };
 use tt_mock_server::dice::Rng;
 
@@ -943,6 +943,44 @@ async fn encounter_start_end_turn_and_round_two() {
     }
     end_turn(&mut gm, "t4", "encounter-nope").await;
     assert_rejected(&mut gm, "unknown_encounter").await;
+}
+
+#[tokio::test]
+async fn a_player_moves_a_combatant_only_on_its_turn() {
+    // Goblin d20 12 + 2 = 14; Brannoch d20 5 + 2 = 7, so the goblin goes first.
+    let addr = start(faces(&[12, 5])).await;
+    let (mut gm, _) = join(addr, "gm").await;
+    let (mut player, _) = join(addr, "player").await;
+    start_encounter(
+        &mut gm,
+        "e1",
+        "scene-mock",
+        &["token-goblin", "token-brannoch"],
+    )
+    .await;
+    for _ in 0..3 {
+        event(&mut gm).await;
+        event(&mut player).await;
+    }
+    let mv = |token: &str| {
+        intent::Kind::MoveToken(MoveTokenIntent {
+            token_id: token.into(),
+            path: vec![Vec2 { x: 315.0, y: 315.0 }],
+            level_id: String::new(),
+        })
+    };
+
+    // The goblin's turn: Brannoch stays put, and only the player hears of it.
+    send_intent(&mut player, "m1", mv("token-brannoch")).await;
+    assert_rejected(&mut player, "not_your_turn").await;
+    // Tamsin is not in the fight and moves freely. Its move is the next
+    // event either side gets: the refusal used no seq and reached no one else.
+    send_intent(&mut player, "m2", mv("token-tamsin")).await;
+    for ws in [&mut player, &mut gm] {
+        let e = event(ws).await;
+        assert_eq!((e.seq, e.client_intent_id.as_str()), (4, "m2"), "{e:?}");
+        assert!(matches!(e.kind, Some(event::Kind::TokenMoved(_))), "{e:?}");
+    }
 }
 
 #[tokio::test]
