@@ -484,12 +484,15 @@ describe('top and bottom docks that hold more than initiative', () => {
 			expect(dockSize(grown, 'right', tiny)).toBe(capW - leftBefore);
 			expect(dockSize(grown, 'right', tiny)).toBeGreaterThan(MIN_DOCK.right);
 			expect(both(grown, 'left', 'right')).toBeLessThanOrEqual(capW);
-			// With the left shrunk by the user, the right can then grow into the room it freed.
+			// With the left shrunk by the user, the right grows into the room it freed, toward its saved size.
 			const shrunk = setDockSize(s, 'left', MIN_DOCK.left, tiny);
-			const rightBefore = dockSize(shrunk, 'right', tiny);
-			const nudged = nudgeDock(shrunk, 'right', 10, tiny);
-			expect(dockSize(nudged, 'right', tiny)).toBe(rightBefore + 10);
-			expect(both(nudged, 'left', 'right')).toBeLessThanOrEqual(capW);
+			expect(shrunk.docks.right).toBe(s.docks.right);
+			expect(dockSize(shrunk, 'right', tiny)).toBe(capW - MIN_DOCK.left);
+			// The pair now fills the share, so pushing the right further saves nothing.
+			expect(nudgeDock(shrunk, 'right', 10, tiny)).toBe(shrunk);
+			const back = nudgeDock(shrunk, 'right', -10, tiny);
+			expect(dockSize(back, 'right', tiny)).toBe(capW - MIN_DOCK.left - 10);
+			expect(both(back, 'left', 'right')).toBeLessThanOrEqual(capW);
 			// A pair that saved less than the share leaves free room, and the right can take it.
 			const d = defaultLayout();
 			const roomy = { ...d, docks: { ...d.docks, left: MIN_DOCK.left, right: 250 } };
@@ -499,18 +502,45 @@ describe('top and bottom docks that hold more than initiative', () => {
 			expect(dockSize(more, 'left', tiny)).toBe(MIN_DOCK.left);
 		});
 
-		it('does not change how the opposite dock is drawn while one is dragged', () => {
+		it('never saves the opposite dock while one is dragged or nudged', () => {
 			const s = defaultLayout();
-			const left = dockSize(s, 'left', tiny);
-			const right = dockSize(s, 'right', tiny);
-			for (const px of [210, 260, 400, 1000]) {
-				expect(dockSize(setDockSize(s, 'right', px, tiny), 'left', tiny)).toBe(left);
+			const big = { width: 1280, height: 720 };
+			const touched = [
+				nudgeDock(s, 'right', 1, tiny),
+				nudgeDock(s, 'right', -1, tiny),
+				setDockSize(s, 'right', dockSize(s, 'right', tiny) + 1, tiny),
+				setDockSize(s, 'right', dockSize(s, 'right', tiny) - 1, tiny),
+				...[210, 260, 400, 1000].map((px) => setDockSize(s, 'right', px, tiny))
+			];
+			for (const t of touched) {
+				expect(t.docks.left).toBe(DEFAULT_DOCKS.left);
+				expect(dockSize(t, 'left', big)).toBe(DEFAULT_DOCKS.left);
+				expect(both(t, 'left', 'right')).toBeLessThanOrEqual(capW);
 			}
 			for (const px of [210, 260, 400, 1000]) {
-				expect(dockSize(setDockSize(s, 'left', px, tiny), 'right', tiny)).toBe(right);
+				expect(setDockSize(s, 'left', px, tiny).docks.right).toBe(DEFAULT_DOCKS.right);
 			}
-			expect(dockSize(nudgeDock(s, 'right', 15, tiny), 'left', tiny)).toBe(left);
-			expect(dockSize(nudgeDock(s, 'left', 15, tiny), 'right', tiny)).toBe(right);
+			expect(nudgeDock(s, 'left', -1, tiny).docks.right).toBe(DEFAULT_DOCKS.right);
+		});
+
+		it('does not save a squeeze when a dock is pushed against its limit', () => {
+			const s = defaultLayout();
+			// Both are drawn at their half of the room, below their saved sizes.
+			expect(nudgeDock(s, 'right', 1, tiny)).toBe(s);
+			expect(nudgeDock(s, 'left', 1, tiny)).toBe(s);
+		});
+
+		it('lets a dock saved below its half grow to its half while the other overflows', () => {
+			const d = defaultLayout();
+			const s = { ...d, docks: { ...d.docks, left: 210, right: 300 } };
+			expect(dockSize(s, 'left', tiny)).toBe(210);
+			expect(dockSize(s, 'right', tiny)).toBe(capW - 210);
+			const half = MIN_DOCK.left + Math.ceil((capW - MIN_DOCK.left - MIN_DOCK.right) / 2);
+			expect(dockLimits(s, 'left', tiny).max).toBe(half);
+			const grown = setDockSize(s, 'left', 1000, tiny);
+			expect(dockSize(grown, 'left', tiny)).toBe(half);
+			expect(grown.docks.right).toBe(300);
+			expect(both(grown, 'left', 'right')).toBeLessThanOrEqual(capW);
 		});
 
 		it('is symmetric when both saved sizes overflow', () => {
