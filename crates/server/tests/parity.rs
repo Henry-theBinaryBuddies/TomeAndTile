@@ -2188,6 +2188,8 @@ async fn wire_replies(addr: SocketAddr, token: &str) -> Vec<(String, String)> {
         match message {
             server_message::Kind::Snapshot(_) => snapshot_seen = true,
             server_message::Kind::IntentRejected(r) => replies.push((r.code, r.client_intent_id)),
+            // Both servers send these on a joined connection (#209).
+            server_message::Kind::Heartbeat(_) => {}
             other => panic!("unexpected message {other:?}"),
         }
     }

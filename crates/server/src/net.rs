@@ -20,7 +20,7 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio::time::Instant;
 use tt_contracts::v1::{
-    client_message, server_message, ClientMessage, Event, Hello, Intent, IntentRejected,
+    client_message, server_message, ClientMessage, Event, Heartbeat, Hello, Intent, IntentRejected,
     ServerMessage, Snapshot,
 };
 
@@ -42,6 +42,10 @@ pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 const BROADCAST_CAPACITY: usize = 256;
 /// How long a new socket may take to send its Hello.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often a joined connection gets a Heartbeat (#209). The first one goes
+/// right after the Snapshot or the replayed events: it tells the client it is
+/// caught up, since a resume with nothing missed sends nothing else.
+pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(2);
 
 /// Intents a connection may send in one burst (token bucket capacity, #136).
 pub const RATE_BURST: u32 = 40;
@@ -347,10 +351,20 @@ async fn connection(mut socket: WebSocket, shared: Arc<Shared>) {
         }
     }
 
-    // Phase 2: intents up, filtered events down.
+    // Phase 2: intents up, filtered events down, a Heartbeat every
+    // HEARTBEAT_EVERY. Created only now, so its first tick (which fires at
+    // once) follows the Snapshot or the last replayed event.
     let mut limiter = RateLimiter::new(Instant::now());
+    let mut heartbeat = tokio::time::interval(HEARTBEAT_EVERY);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
+            _ = heartbeat.tick() => {
+                let bytes = encode(server_message::Kind::Heartbeat(Heartbeat {}));
+                if socket.send(Message::Binary(bytes)).await.is_err() {
+                    return;
+                }
+            }
             incoming = socket.recv() => {
                 let bytes = match incoming {
                     Some(Ok(Message::Binary(bytes))) => bytes,
