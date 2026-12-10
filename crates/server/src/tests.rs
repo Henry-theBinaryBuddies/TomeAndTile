@@ -5354,6 +5354,8 @@ mod audit_132 {
 
     #[test]
     fn the_max_targets_warning_stays_a_warning() {
+        // The sword is not a levelled spell: ADR 0005's warning stands. A
+        // levelled spell is refused instead (mod spell_levels, ADR 0020).
         let mut c = world();
         let alice = c.creatures.iter_mut().find(|x| x.creature_id == "c-alice");
         let alice = alice.expect("c-alice");
@@ -6447,6 +6449,307 @@ fn replay_since_refuses_what_it_cannot_prove() {
     seeded.seq = 10;
     assert_eq!(seeded.replay_since(5, &gm), None);
     assert_eq!(seeded.replay_since(10, &gm), Some(vec![]));
+}
+
+// ------------------------------------------- spell levels (#210, ADR 0020)
+
+mod spell_levels {
+    use super::*;
+    use tt_contracts::v1 as pb;
+    use tt_contracts::v1::{Ability, EffectStep, Resource};
+
+    fn save_spell(id: &str, spell_level: u32, key: &str, max: u32, extra: u32) -> Ability {
+        Ability {
+            ability_id: id.into(),
+            name: id.into(),
+            targeting: Some(pb::Targeting {
+                shape: pb::TargetShape::Creatures as i32,
+                range_feet: 60.0,
+                max_targets: max,
+                extra_targets_per_slot_level: extra,
+                ..Default::default()
+            }),
+            steps: vec![EffectStep {
+                step: Some(pb::effect_step::Step::Save(pb::SaveStep {
+                    ability: pb::AbilityScore::Wisdom as i32,
+                    dc: 13,
+                    damage: Vec::new(),
+                    half_on_success: false,
+                })),
+            }],
+            resource_key: key.into(),
+            resource_amount: 1,
+            spell_level,
+            ..Default::default()
+        }
+    }
+
+    fn attack(bonus: i32) -> EffectStep {
+        EffectStep {
+            step: Some(pb::effect_step::Step::Attack(pb::AttackStep {
+                to_hit_bonus: bonus,
+                damage: vec![pb::DamagePart {
+                    dice: "1d6".into(),
+                    r#type: pb::DamageType::Fire as i32,
+                }],
+            })),
+        }
+    }
+
+    fn pool(key: &str, current: i32) -> Resource {
+        Resource {
+            key: key.into(),
+            label: key.into(),
+            current,
+            max: 1,
+        }
+    }
+
+    /// Alice's sheet: `hold` (level 2 from pact_slot_2, 1 target +1 per
+    /// level), `charm` (level 1 from pact_slot_2, the same), `boost` (level
+    /// 1 from spell_slot_1, 1 target +1 per level), `rays` (a level 2
+    /// multiattack), `mm` (a slot spell with no spell level, 1 target) and
+    /// one of each pool. t-bob is a second visible target.
+    fn world() -> Campaign {
+        let mut c = campaign();
+        c.tokens
+            .push(token("t-bob", "c-bob", &["bob"], false, 245.0));
+        let alice = c
+            .creatures
+            .iter_mut()
+            .find(|x| x.creature_id == "c-alice")
+            .expect("c-alice");
+        let mut rays = save_spell("rays", 2, "spell_slot_2", 3, 0);
+        rays.steps = vec![attack(5), attack(5)];
+        alice.abilities = vec![
+            save_spell("hold", 2, "pact_slot_2", 1, 1),
+            save_spell("charm", 1, "pact_slot_2", 1, 1),
+            save_spell("boost", 1, "spell_slot_1", 1, 1),
+            rays,
+            save_spell("mm", 0, "spell_slot_1", 1, 0),
+        ];
+        alice.resources = vec![
+            pool("spell_slot_1", 1),
+            pool("spell_slot_2", 1),
+            pool("pact_slot_2", 1),
+        ];
+        live(&mut c);
+        c
+    }
+
+    fn cast(ability: &str, targets: &[&str], slot_level: u32) -> Intent {
+        intent_of(intent::Kind::UseAbility(pb::UseAbilityIntent {
+            source_token_id: "t-alice".into(),
+            ability_id: ability.into(),
+            target_token_ids: targets.iter().map(|s| s.to_string()).collect(),
+            slot_level,
+            ..Default::default()
+        }))
+    }
+
+    fn slot(c: &Campaign, key: &str) -> i32 {
+        let t = c.tokens.iter().find(|t| t.token_id == "t-alice").unwrap();
+        t.resources.iter().find(|r| r.key == key).unwrap().current
+    }
+
+    fn set_slot(c: &mut Campaign, key: &str, current: i32) {
+        let t = c.tokens.iter_mut().find(|t| t.token_id == "t-alice");
+        let t = t.unwrap();
+        t.resources
+            .iter_mut()
+            .find(|r| r.key == key)
+            .unwrap()
+            .current = current;
+    }
+
+    /// Refused with `expect`, with nothing rolled, logged or changed.
+    fn refuse(c: &mut Campaign, actor: &str, i: Intent, expect: &str) {
+        let (seq, log, tokens) = (c.seq, c.log.len(), c.tokens.clone());
+        let mut rng = Scripted::new(&[10]);
+        let r = run_with(c, actor, i, &mut rng);
+        assert_eq!(code(r), expect);
+        assert_eq!(rng.i, 0, "nothing rolled");
+        assert_untouched(c, seq, log, &tokens);
+    }
+
+    fn warnings(events: &[Event]) -> Vec<String> {
+        match events[0].kind.as_ref() {
+            Some(event::Kind::ResolutionUpdated(u)) => u
+                .resolution
+                .as_ref()
+                .unwrap()
+                .warnings
+                .iter()
+                .map(|w| w.code.clone())
+                .collect(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn outcomes(events: &[Event]) -> usize {
+        match events[0].kind.as_ref() {
+            Some(event::Kind::ResolutionUpdated(u)) => {
+                u.resolution.as_ref().unwrap().outcomes.len()
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn hold_person_with_two_targets_is_refused_and_one_target_resolves() {
+        let mut c = world();
+        refuse(
+            &mut c,
+            "alice",
+            cast("hold", &["t-goblin", "t-bob"], 0),
+            "over_target_limit",
+        );
+        let events = run(&mut c, "alice", cast("hold", &["t-goblin"], 0)).unwrap();
+        assert!(warnings(&events).is_empty());
+        assert_eq!(slot(&c, "pact_slot_2"), 0);
+    }
+
+    #[test]
+    fn the_gm_is_refused_like_a_player() {
+        let mut c = world();
+        refuse(
+            &mut c,
+            "gm",
+            cast("hold", &["t-goblin", "t-hidden"], 0),
+            "over_target_limit",
+        );
+    }
+
+    #[test]
+    fn the_limit_is_checked_before_the_targets_are_looked_up() {
+        // A player naming a hidden token learns nothing: the count alone
+        // refuses it, as it would any other id.
+        let mut c = world();
+        refuse(
+            &mut c,
+            "alice",
+            cast("hold", &["t-goblin", "nobody"], 0),
+            "over_target_limit",
+        );
+        // Within the limit, an unknown id is still unknown_target.
+        refuse(
+            &mut c,
+            "alice",
+            cast("hold", &["nobody"], 0),
+            "unknown_target",
+        );
+    }
+
+    #[test]
+    fn charm_person_from_a_2nd_level_pact_slot_takes_two_targets() {
+        let mut c = world();
+        let events = run(&mut c, "alice", cast("charm", &["t-goblin", "t-bob"], 0)).unwrap();
+        assert_eq!(outcomes(&events), 2);
+        assert_eq!(slot(&c, "pact_slot_2"), 0);
+        assert_eq!(slot(&c, "spell_slot_2"), 1, "the family's slot paid");
+    }
+
+    #[test]
+    fn casting_at_level_2_raises_the_limit_and_spends_a_2nd_level_slot() {
+        let mut c = world();
+        refuse(
+            &mut c,
+            "alice",
+            cast("boost", &["t-goblin", "t-bob"], 0),
+            "over_target_limit",
+        );
+        let events = run(&mut c, "alice", cast("boost", &["t-goblin", "t-bob"], 2)).unwrap();
+        assert_eq!(outcomes(&events), 2);
+        assert_eq!(slot(&c, "spell_slot_1"), 1, "not the 1st-level slot");
+        assert_eq!(slot(&c, "spell_slot_2"), 0);
+        assert_eq!(slot(&c, "pact_slot_2"), 1);
+        // The source token's upsert carries the spent slot.
+        assert!(events.iter().any(|e| matches!(
+            e.kind.as_ref(),
+            Some(event::Kind::TokenUpserted(u))
+                if u.token.as_ref().is_some_and(|t| t.token_id == "t-alice")
+        )));
+    }
+
+    #[test]
+    fn a_slot_level_with_no_slot_left_is_refused() {
+        let mut c = world();
+        refuse(
+            &mut c,
+            "alice",
+            cast("boost", &["t-goblin"], 3),
+            "bad_slot_level",
+        );
+        // At the spell's own level with that slot used up.
+        set_slot(&mut c, "spell_slot_1", 0);
+        refuse(
+            &mut c,
+            "alice",
+            cast("boost", &["t-goblin"], 0),
+            "bad_slot_level",
+        );
+        refuse(
+            &mut c,
+            "gm",
+            cast("boost", &["t-goblin"], 1),
+            "bad_slot_level",
+        );
+    }
+
+    #[test]
+    fn slot_levels_below_the_spell_above_9_or_on_a_non_spell_are_refused() {
+        let mut c = world();
+        for level in [1, 10] {
+            refuse(
+                &mut c,
+                "alice",
+                cast("hold", &["t-goblin"], level),
+                "bad_slot_level",
+            );
+        }
+        refuse(
+            &mut c,
+            "alice",
+            cast("mm", &["t-goblin"], 1),
+            "bad_slot_level",
+        );
+    }
+
+    #[test]
+    fn a_slot_level_refusal_comes_before_the_target_limit() {
+        let mut c = world();
+        refuse(
+            &mut c,
+            "alice",
+            cast("boost", &["t-goblin", "t-bob", "t-alice"], 3),
+            "bad_slot_level",
+        );
+    }
+
+    #[test]
+    fn a_levelled_multiattack_keeps_extra_targets_ignored() {
+        let mut c = world();
+        let events = run(
+            &mut c,
+            "alice",
+            cast("rays", &["t-goblin", "t-bob", "t-goblin"], 0),
+        )
+        .unwrap();
+        assert_eq!(warnings(&events), ["extra_targets_ignored"]);
+        assert_eq!(slot(&c, "spell_slot_2"), 0);
+    }
+
+    #[test]
+    fn a_slot_spell_without_a_spell_level_keeps_its_warnings() {
+        let mut c = world();
+        set_slot(&mut c, "spell_slot_1", 0);
+        let events = run(&mut c, "alice", cast("mm", &["t-goblin", "t-bob"], 0)).unwrap();
+        assert_eq!(
+            warnings(&events),
+            ["not_enough_resource", "too_many_targets"]
+        );
+        assert_eq!(outcomes(&events), 2);
+    }
 }
 
 // ------------------------------------------------------------ rate limit (#136)

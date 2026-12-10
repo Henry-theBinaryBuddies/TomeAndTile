@@ -17,7 +17,7 @@ use tt_contracts::v1::{
     Snapshot, StartEncounterIntent, Token, TokenMoved, TokenRemoved, TokenResource, TokenUpserted,
     UndoIntent, UseAbilityIntent, Vec2, Warning,
 };
-use tt_rules::ability::{attack_step_count, resolve_ability, ResolveError};
+use tt_rules::ability::{attack_step_count, plan_cast, resolve_ability_at, ResolveError};
 use tt_rules::conditions::expire_timers;
 use tt_rules::damage::health_state;
 use tt_rules::dice::{self, Expr};
@@ -627,7 +627,9 @@ impl Campaign {
     /// leak), `unknown_token` (GM), `no_creature`, `unknown_ability`,
     /// `too_many_targets` (more than [`MAX_TARGETS`] ids), `duplicate_target`
     /// (an id more often than the ability has attack steps, at least once),
-    /// `unknown_target`, then the engine's `no_targets` / `not_implemented`,
+    /// then for a levelled spell `bad_slot_level` and `over_target_limit`
+    /// (ADR 0020, [`plan_cast`]; the GM too), `unknown_target`, then the
+    /// engine's `no_targets` / `not_implemented`,
     /// then `rng_unavailable`. A dice error in the ability's own data is
     /// reported as `not_implemented`: the client's request was fine.
     fn use_ability(
@@ -702,6 +704,13 @@ impl Campaign {
                 ));
             }
         }
+        // A levelled spell (ADR 0020): the slot level, a slot of that level
+        // with uses left, and the target limit at that level, before any
+        // target lookup or roll. The GM is not exempt. `source` carries the
+        // token's live pools. Other abilities keep 0005's warnings.
+        if let Err(e) = plan_cast(ability, &source, u.slot_level, u.target_token_ids.len()) {
+            return Err(Rejection::new(e.code(), e.to_string()));
+        }
         // Targets, in the order listed. A hidden token is unknown to a player.
         let mut targets: Vec<(Token, Creature)> = Vec::with_capacity(u.target_token_ids.len());
         for id in &u.target_token_ids {
@@ -738,7 +747,7 @@ impl Campaign {
             .find(|e| e.scene_id == source_token.scene_id);
         let turn = encounter.map(|e| (e.encounter_id.as_str(), e.round));
         let mode = RollMode::try_from(u.mode).unwrap_or(RollMode::Unspecified);
-        let resolved = resolve_ability(
+        let resolved = resolve_ability_at(
             &source_token,
             &source,
             &u.ability_id,
@@ -746,6 +755,7 @@ impl Campaign {
             &grid,
             mode,
             turn,
+            u.slot_level,
             rng,
         )
         .map_err(|e| match e {
@@ -753,6 +763,10 @@ impl Campaign {
             ResolveError::NoTargets => Rejection::new("no_targets", e.to_string()),
             ResolveError::NotImplemented | ResolveError::Dice(_) => {
                 Rejection::new("not_implemented", e.to_string())
+            }
+            // Already refused above by plan_cast; kept for completeness.
+            ResolveError::BadSlotLevel | ResolveError::OverTargetLimit => {
+                Rejection::new(e.code(), e.to_string())
             }
         })?;
         // Checked after rolling and before any state change: a failed
