@@ -460,15 +460,101 @@ describe('top and bottom docks that hold more than initiative', () => {
 		expect(dockSize(s, 'top', big) + dockSize(s, 'bottom', big)).toBeLessThanOrEqual(cap);
 	});
 
-	it('keeps drawn left plus right inside the map share, and lets the right dock grow past 200 when the left is saved at its minimum', () => {
+	describe('with the default saved sizes in a small window', () => {
 		const tiny = { width: 683, height: 325 };
-		const cap = Math.floor(tiny.width * MAX_DOCK_SHARE);
-		const d = defaultLayout();
-		const s = { ...d, docks: { ...d.docks, left: MIN_DOCK.left } };
-		expect(dockSize(s, 'left', tiny) + dockSize(s, 'right', tiny)).toBeLessThanOrEqual(cap);
-		const grown = setDockSize(s, 'right', 400, tiny);
-		expect(dockSize(grown, 'right', tiny)).toBeGreaterThan(200);
-		expect(dockSize(grown, 'left', tiny) + dockSize(grown, 'right', tiny)).toBeLessThanOrEqual(cap);
+		const capW = Math.floor(tiny.width * MAX_DOCK_SHARE); // 478
+		const capH = Math.floor(tiny.height * MAX_DOCK_SHARE); // 227
+		const both = (s: LayoutState, a: 'left' | 'top', b: 'right' | 'bottom') =>
+			dockSize(s, a, tiny) + dockSize(s, b, tiny);
+
+		it('draws left plus right inside the map share', () => {
+			const s = defaultLayout();
+			expect(s.docks.left + s.docks.right).toBeGreaterThan(capW);
+			expect(both(s, 'left', 'right')).toBeLessThanOrEqual(capW);
+			expect(dockSize(s, 'left', tiny)).toBeGreaterThanOrEqual(MIN_DOCK.left);
+			expect(dockSize(s, 'right', tiny)).toBeGreaterThanOrEqual(MIN_DOCK.right);
+		});
+
+		it('lets the right dock grow past 200 into room the left does not use', () => {
+			const s = defaultLayout();
+			const leftBefore = dockSize(s, 'left', tiny);
+			// The two docks share the whole map share, and the right can use all that the left leaves.
+			expect(both(s, 'left', 'right')).toBe(capW);
+			const grown = setDockSize(s, 'right', 400, tiny);
+			expect(dockSize(grown, 'right', tiny)).toBe(capW - leftBefore);
+			expect(dockSize(grown, 'right', tiny)).toBeGreaterThan(MIN_DOCK.right);
+			expect(both(grown, 'left', 'right')).toBeLessThanOrEqual(capW);
+			// With the left shrunk by the user, the right can then grow into the room it freed.
+			const shrunk = setDockSize(s, 'left', MIN_DOCK.left, tiny);
+			const rightBefore = dockSize(shrunk, 'right', tiny);
+			const nudged = nudgeDock(shrunk, 'right', 10, tiny);
+			expect(dockSize(nudged, 'right', tiny)).toBe(rightBefore + 10);
+			expect(both(nudged, 'left', 'right')).toBeLessThanOrEqual(capW);
+			// A pair that saved less than the share leaves free room, and the right can take it.
+			const d = defaultLayout();
+			const roomy = { ...d, docks: { ...d.docks, left: MIN_DOCK.left, right: 250 } };
+			expect(dockSize(roomy, 'right', tiny)).toBe(250);
+			const more = nudgeDock(roomy, 'right', 20, tiny);
+			expect(dockSize(more, 'right', tiny)).toBe(270);
+			expect(dockSize(more, 'left', tiny)).toBe(MIN_DOCK.left);
+		});
+
+		it('does not change how the opposite dock is drawn while one is dragged', () => {
+			const s = defaultLayout();
+			const left = dockSize(s, 'left', tiny);
+			const right = dockSize(s, 'right', tiny);
+			for (const px of [210, 260, 400, 1000]) {
+				expect(dockSize(setDockSize(s, 'right', px, tiny), 'left', tiny)).toBe(left);
+			}
+			for (const px of [210, 260, 400, 1000]) {
+				expect(dockSize(setDockSize(s, 'left', px, tiny), 'right', tiny)).toBe(right);
+			}
+			expect(dockSize(nudgeDock(s, 'right', 15, tiny), 'left', tiny)).toBe(left);
+			expect(dockSize(nudgeDock(s, 'left', 15, tiny), 'right', tiny)).toBe(right);
+		});
+
+		it('is symmetric when both saved sizes overflow', () => {
+			const d = defaultLayout();
+			const s = { ...d, docks: { ...d.docks, left: 900, right: 900 } };
+			expect(dockSize(s, 'left', tiny)).toBe(dockSize(s, 'right', tiny));
+			expect(both(s, 'left', 'right')).toBeLessThanOrEqual(capW);
+			const grown = setDockSize(s, 'right', 400, tiny);
+			expect(dockSize(grown, 'left', tiny)).toBe(dockSize(s, 'left', tiny));
+			expect(both(grown, 'left', 'right')).toBeLessThanOrEqual(capW);
+		});
+
+		it('never passes the sum of the minimums when the cap is below it', () => {
+			const squeezed = { width: 400, height: 325 };
+			const s = defaultLayout();
+			expect(dockSize(s, 'left', squeezed)).toBe(MIN_DOCK.left);
+			expect(dockSize(s, 'right', squeezed)).toBe(MIN_DOCK.right);
+		});
+
+		it('does the same for top and bottom', () => {
+			const d = dockPanel(dockPanel(defaultLayout(), 'chat', 'top'), 'sheet', 'bottom');
+			const s = { ...d, docks: { ...d.docks, top: 300, bottom: 300 } };
+			const min = MIN_DOCK_WITH_CONTENT;
+			expect(both(s, 'top', 'bottom')).toBeLessThanOrEqual(Math.max(capH, 2 * min));
+			expect(dockSize(s, 'top', tiny)).toBe(dockSize(s, 'bottom', tiny));
+			const bottom = dockSize(s, 'bottom', tiny);
+			const t = setDockSize(s, 'top', 100, tiny); // down to the minimum
+			expect(dockSize(t, 'bottom', tiny)).toBe(bottom);
+			const roomy = { width: 683, height: 800 };
+			const cap = Math.floor(roomy.height * MAX_DOCK_SHARE);
+			const o = { ...d, docks: { ...d.docks, top: 400, bottom: 400 } };
+			const before = dockSize(o, 'top', roomy);
+			expect(dockSize(o, 'top', roomy) + dockSize(o, 'bottom', roomy)).toBeLessThanOrEqual(cap);
+			const g = setDockSize(o, 'bottom', 1000, roomy);
+			expect(dockSize(g, 'top', roomy)).toBe(before);
+			expect(dockSize(g, 'top', roomy) + dockSize(g, 'bottom', roomy)).toBeLessThanOrEqual(cap);
+			const grown = setDockSize(
+				{ ...d, docks: { ...d.docks, top: min, bottom: min } },
+				'bottom',
+				1000,
+				roomy
+			);
+			expect(dockSize(grown, 'bottom', roomy)).toBe(cap - min);
+		});
 	});
 });
 

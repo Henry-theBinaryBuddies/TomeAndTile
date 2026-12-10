@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { installPinchGuard, type PinchTarget } from './pinch';
 
 interface Registration {
@@ -48,13 +48,26 @@ describe('installPinchGuard', () => {
 		expect(fire(target, 'wheel', { ctrlKey: false }).defaultPrevented).toBe(false);
 	});
 
-	it('does not stop propagation, so the map canvas still sees the pinch', () => {
+	it('does not stop propagation: a ctrl-wheel from a child is cancelled and still reaches every listener', () => {
 		const { win, target } = fakeWindow(false);
 		installPinchGuard(win);
-		let later = false;
-		target.addEventListener('wheel', () => (later = true));
-		fire(target, 'wheel', { ctrlKey: true });
-		expect(later).toBe(true);
+		// The child stands for a panel or the Reset layout button. It bubbles to the guard's target.
+		const child = new EventTarget();
+		const seen: string[] = [];
+		child.addEventListener('wheel', () => seen.push('child'));
+		target.addEventListener('wheel', () => seen.push('later'));
+		const e = new Event('wheel', { cancelable: true, bubbles: true });
+		Object.defineProperty(e, 'ctrlKey', { value: true });
+		const stop = vi.spyOn(e, 'stopPropagation');
+		const stopNow = vi.spyOn(e, 'stopImmediatePropagation');
+		// The node test environment has no DOM tree, so bubble by hand: the child first, then the
+		// guard's target, unless something stopped propagation (the DOM would not go on either).
+		child.dispatchEvent(e);
+		if (!e.cancelBubble) target.dispatchEvent(e);
+		expect(e.defaultPrevented).toBe(true);
+		expect(stop).not.toHaveBeenCalled();
+		expect(stopNow).not.toHaveBeenCalled();
+		expect(seen).toEqual(['child', 'later']);
 	});
 
 	it('cancels Safari gesture events only with a fine pointer', () => {
