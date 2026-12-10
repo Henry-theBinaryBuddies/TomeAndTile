@@ -886,3 +886,188 @@ async fn a_monsters_sheet_warnings_are_stripped_for_the_player() {
     assert!(seen.warnings.is_empty());
     assert!(resolution(&seen).warnings.is_empty());
 }
+
+// ---- Levelled spells (#210, ADR 0020), through the mock's game logic with
+// the seed's spells given spell levels (the seed itself has none yet).
+
+mod spell_levels {
+    use super::*;
+    use tt_contracts::v1::{Creature, Token};
+    use tt_mock_server::parity::ParityGame;
+
+    const GM: &str = "mock-gm";
+    const PL: &str = "mock-player";
+
+    fn level(cs: &mut [Creature], creature: &str, ability: &str, spell_level: u32, extra: u32) {
+        let a = cs
+            .iter_mut()
+            .find(|c| c.creature_id == creature)
+            .and_then(|c| c.abilities.iter_mut().find(|a| a.ability_id == ability))
+            .expect("the seed has that ability");
+        a.spell_level = spell_level;
+        if let Some(t) = a.targeting.as_mut() {
+            t.extra_targets_per_slot_level = extra;
+        }
+    }
+
+    /// Bless (1st, +1 per level), cure wounds (1st), cure wounds at 2nd
+    /// (2nd), magic missile (1st) and scorching ray (2nd).
+    fn levelled(cs: &mut Vec<Creature>, _: &mut Vec<Token>) {
+        level(cs, "creature-maribel", "bless", 1, 1);
+        level(cs, "creature-maribel", "cure-wounds", 1, 0);
+        level(cs, "creature-maribel", "cure-wounds-2", 2, 0);
+        level(cs, "creature-korvath", "cure-wounds", 1, 0);
+        level(cs, "creature-ilvaren", "magic-missile", 1, 0);
+        level(cs, "creature-ilvaren", "scorching-ray", 2, 0);
+    }
+
+    fn game() -> ParityGame {
+        ParityGame::new(Box::new(faces(&[])), levelled)
+    }
+
+    fn cast(source: &str, ability: &str, targets: &[&str], slot_level: u32) -> Intent {
+        Intent {
+            client_intent_id: "c1".into(),
+            kind: Some(intent::Kind::UseAbility(UseAbilityIntent {
+                source_token_id: source.into(),
+                ability_id: ability.into(),
+                target_token_ids: targets.iter().map(|s| s.to_string()).collect(),
+                slot_level,
+                ..Default::default()
+            })),
+        }
+    }
+
+    fn slot(g: &ParityGame, token: &str, key: &str) -> i32 {
+        let s = g.snapshot(GM);
+        let t = s.tokens.iter().find(|t| t.token_id == token).unwrap();
+        t.resources.iter().find(|r| r.key == key).unwrap().current
+    }
+
+    /// Refused with `code`, with no event and no change.
+    fn refused(g: &mut ParityGame, who: &str, i: Intent, code: &str) {
+        let before = g.snapshot(GM);
+        let (got, message) = g.apply(who, i).expect_err("refused");
+        assert_eq!(got, code, "{message}");
+        assert!(!message.is_empty());
+        assert_eq!(g.snapshot(GM), before, "nothing changed");
+    }
+
+    fn warning_codes(events: &[Event]) -> Vec<&str> {
+        events[0].warnings.iter().map(|w| w.code.as_str()).collect()
+    }
+
+    const FOUR: [&str; 4] = [
+        "token-brannoch",
+        "token-tamsin",
+        "token-korvath",
+        "token-ilvaren",
+    ];
+
+    #[test]
+    fn bless_on_four_targets_is_refused_for_the_player_and_the_gm() {
+        let mut g = game();
+        refused(
+            &mut g,
+            PL,
+            cast("token-maribel", "bless", &FOUR, 0),
+            "over_target_limit",
+        );
+        refused(
+            &mut g,
+            GM,
+            cast("token-maribel", "bless", &FOUR, 0),
+            "over_target_limit",
+        );
+        // The limit comes before the target lookup.
+        let junk = ["a", "b", "c", "d"];
+        refused(
+            &mut g,
+            PL,
+            cast("token-maribel", "bless", &junk, 0),
+            "over_target_limit",
+        );
+        let events = g
+            .apply(PL, cast("token-maribel", "bless", &FOUR[..3], 0))
+            .unwrap();
+        assert!(warning_codes(&events).is_empty());
+        assert_eq!(slot(&g, "token-maribel", "spell_slot_1"), 3);
+    }
+
+    #[test]
+    fn bless_at_level_2_takes_four_targets_and_spends_a_2nd_level_slot() {
+        let mut g = game();
+        let events = g
+            .apply(PL, cast("token-maribel", "bless", &FOUR, 2))
+            .unwrap();
+        assert!(warning_codes(&events).is_empty());
+        assert_eq!(slot(&g, "token-maribel", "spell_slot_1"), 4);
+        assert_eq!(slot(&g, "token-maribel", "spell_slot_2"), 1);
+    }
+
+    #[test]
+    fn a_slot_level_with_no_slot_is_refused() {
+        let mut g = game();
+        refused(
+            &mut g,
+            PL,
+            cast("token-maribel", "bless", &FOUR[..1], 3),
+            "bad_slot_level",
+        );
+        // Korvath has three 1st-level slots: the fourth cure wounds at its
+        // own level is refused, not warned.
+        for _ in 0..3 {
+            g.apply(
+                PL,
+                cast("token-korvath", "cure-wounds", &["token-tamsin"], 0),
+            )
+            .unwrap();
+        }
+        refused(
+            &mut g,
+            PL,
+            cast("token-korvath", "cure-wounds", &["token-tamsin"], 0),
+            "bad_slot_level",
+        );
+    }
+
+    #[test]
+    fn slot_levels_below_the_spell_above_9_or_on_a_non_spell_are_refused() {
+        let mut g = game();
+        let one = ["token-tamsin"];
+        refused(
+            &mut g,
+            PL,
+            cast("token-maribel", "cure-wounds-2", &one, 1),
+            "bad_slot_level",
+        );
+        refused(
+            &mut g,
+            PL,
+            cast("token-maribel", "cure-wounds", &one, 10),
+            "bad_slot_level",
+        );
+        refused(
+            &mut g,
+            PL,
+            cast("token-maribel", "cantrip-sacred-flame", &one, 1),
+            "bad_slot_level",
+        );
+    }
+
+    #[test]
+    fn magic_missile_on_four_targets_is_refused_and_scorching_ray_ignores_extras() {
+        let mut g = game();
+        refused(
+            &mut g,
+            PL,
+            cast("token-ilvaren", "magic-missile", &FOUR, 0),
+            "over_target_limit",
+        );
+        let events = g
+            .apply(PL, cast("token-ilvaren", "scorching-ray", &FOUR, 0))
+            .unwrap();
+        assert_eq!(warning_codes(&events), ["extra_targets_ignored"]);
+        assert_eq!(slot(&g, "token-ilvaren", "spell_slot_2"), 1);
+    }
+}

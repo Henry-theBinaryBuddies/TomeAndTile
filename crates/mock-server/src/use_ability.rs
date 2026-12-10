@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use tt_contracts::v1::{
     effect_step, event, Ability, AbilityScore, AbilityScores, Creature, DamageApplied, DamagePart,
     HitOutcome, Modifier, Resolution, ResolutionState, ResolutionUpdated, RollMode, RollPurpose,
-    RollResult, TargetOutcome, TargetShape, Token, TokenUpserted, UseAbilityIntent, Warning,
+    RollResult, TargetOutcome, TargetShape, Token, TokenResource, TokenUpserted, UseAbilityIntent,
+    Warning,
 };
 
 use crate::dice::{self, Notation};
@@ -114,6 +115,106 @@ fn bad_dice(e: dice::ParseError) -> Rejection {
     // As in the real server: bad dice in the ability's own data is not the
     // client's fault, so it is `not_implemented`, not a `dice_*` code.
     ("not_implemented", format!("ability dice: {}", e.message()))
+}
+
+/// How a levelled spell is cast (ADR 0020), mirroring the real server's
+/// `tt_rules::ability::plan_cast`.
+struct Cast {
+    slot_key: String,
+    amount: i32,
+}
+
+/// The level N of a `spell_slot_N` or `pact_slot_N` key, and whether it is a
+/// pact slot.
+fn slot_key_level(key: &str) -> Option<(u32, bool)> {
+    let (rest, pact) = if let Some(r) = key.strip_prefix("spell_slot_") {
+        (r, false)
+    } else if let Some(r) = key.strip_prefix("pact_slot_") {
+        (r, true)
+    } else {
+        return None;
+    };
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse().ok().map(|n| (n, pact))
+}
+
+/// As in the real server (ADR 0020): `None` for an ability with
+/// `spell_level` 0 and `slot_level` 0 (it keeps the warnings). Otherwise
+/// `bad_slot_level` for `slot_level` on a non-spell, a cast level (slot_level,
+/// else the `resource_key` slot's level, else `spell_level`) below
+/// `spell_level` or above 9, or no `spell_slot_<n>` / `pact_slot_<n>` of that
+/// level on the token with `resource_amount` (at least 1) uses left; then
+/// `over_target_limit` past `max_targets + extra_targets_per_slot_level x
+/// (cast level - spell_level)` (CREATURES or UNSPECIFIED, not a multiattack,
+/// `max_targets` above 0). The family `resource_key` names pays first.
+fn plan_cast(
+    ability: &Ability,
+    pools: &[TokenResource],
+    slot_level: u32,
+    listed: usize,
+    attacks: usize,
+) -> Result<Option<Cast>, Rejection> {
+    if ability.spell_level == 0 {
+        if slot_level == 0 {
+            return Ok(None);
+        }
+        return Err((
+            "bad_slot_level",
+            "slot_level is only for a levelled spell".to_string(),
+        ));
+    }
+    let own = slot_key_level(&ability.resource_key);
+    let level = if slot_level != 0 {
+        slot_level
+    } else {
+        own.map_or(ability.spell_level, |(n, _)| n)
+    };
+    if level < ability.spell_level || level > 9 {
+        return Err((
+            "bad_slot_level",
+            format!(
+                "cannot cast a level {} spell at slot level {level}",
+                ability.spell_level
+            ),
+        ));
+    }
+    let amount = ability.resource_amount.max(1);
+    let spell_key = format!("spell_slot_{level}");
+    let pact_key = format!("pact_slot_{level}");
+    let order = if own.is_some_and(|(_, pact)| pact) {
+        [pact_key, spell_key]
+    } else {
+        [spell_key, pact_key]
+    };
+    let Some(slot_key) = order
+        .into_iter()
+        .find(|key| pools.iter().any(|r| &r.key == key && r.current >= amount))
+    else {
+        return Err((
+            "bad_slot_level",
+            format!("no level {level} spell slot or pact slot with {amount} use(s) left"),
+        ));
+    };
+    if let Some(t) = ability.targeting.as_ref() {
+        let shape = TargetShape::try_from(t.shape).unwrap_or(TargetShape::Unspecified);
+        let checked = matches!(shape, TargetShape::Creatures | TargetShape::Unspecified);
+        if checked && t.max_targets > 0 && attacks <= 1 {
+            let extra = u64::from(t.extra_targets_per_slot_level)
+                .saturating_mul(u64::from(level - ability.spell_level));
+            let limit = u64::from(t.max_targets).saturating_add(extra);
+            if u64::try_from(listed).unwrap_or(u64::MAX) > limit {
+                return Err((
+                    "over_target_limit",
+                    format!(
+                        "{listed} targets listed; at slot level {level} the spell allows {limit}"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(Some(Cast { slot_key, amount }))
 }
 
 fn parse_parts(parts: &[DamagePart]) -> Result<Parts, Rejection> {
@@ -601,6 +702,16 @@ impl Game {
                 ));
             }
         }
+        // A levelled spell (ADR 0020), as in the real server: the slot level,
+        // a slot of it on the token, then the target limit, before any
+        // target lookup or roll. The GM is not exempt.
+        let cast = plan_cast(
+            &ability,
+            &source_token.resources,
+            u.slot_level,
+            u.target_token_ids.len(),
+            attacks,
+        )?;
         // Every listed id is checked first, whatever the shape (a SELF
         // ability still refuses a missing target), as in the real server.
         let is_gm = user_id == crate::GM_USER;
@@ -671,7 +782,13 @@ impl Game {
                     .push(ability.ability_id.clone());
             }
         }
-        if !ability.resource_key.is_empty() {
+        if let Some(c) = &cast {
+            // plan_cast found the slot with enough uses left; it is spent
+            // instead of resource_key, with no not_enough_resource.
+            if let Some(r) = paid.resources.iter_mut().find(|r| r.key == c.slot_key) {
+                r.current = r.current.saturating_sub(c.amount).max(0);
+            }
+        } else if !ability.resource_key.is_empty() {
             let amount = ability.resource_amount.max(0);
             match paid
                 .resources
@@ -715,13 +832,15 @@ impl Game {
                 ));
             }
         } else if !steps.is_empty()
+            && cast.is_none()
             && matches!(
                 shape,
                 Some(TargetShape::Creatures | TargetShape::Unspecified)
             )
         {
-            // Any ability that is not a multiattack, whatever its steps; not
-            // for area shapes, SELF or no targeting.
+            // Any ability that is not a multiattack or a levelled spell (whose
+            // limit plan_cast enforced), whatever its steps; not for area
+            // shapes, SELF or no targeting.
             let max = ability.targeting.as_ref().map_or(0, |t| t.max_targets);
             if max > 0 && listed_count > max as usize {
                 warnings.push(warning(
