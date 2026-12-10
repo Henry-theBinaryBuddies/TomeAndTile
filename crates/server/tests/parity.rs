@@ -1081,6 +1081,50 @@ fn scenarios() -> Vec<Scenario> {
                 (PL, mv("token-aria", vec![(1.0, 1.0)], "nope")),
             ],
         ),
+        // #208 (ADR 0018): a player moves a combatant only on its turn.
+        s(
+            "M10 player: combatants move only on their turn",
+            &c0,
+            none,
+            vec![
+                // All roll 1: goblin 3, brannoch 3 (after the goblin by list
+                // order), aria 1. The player has brannoch, aria and tamsin.
+                (GM, start(&["token-goblin", "token-brannoch", "token-aria"])),
+                (PL, mv("token-brannoch", vec![(315.0, 315.0)], "")),
+                (PL, mv("token-aria", vec![(105.0, 175.0)], "")),
+                // Tamsin is not in the fight.
+                (PL, mv("token-tamsin", vec![(175.0, 245.0)], "")),
+                (GM, mv("token-brannoch", vec![(315.0, 175.0)], "")),
+                (GM, end_turn("$ENC")),
+                (PL, mv("token-brannoch", vec![(315.0, 245.0)], "")),
+                (PL, mv("token-aria", vec![(105.0, 175.0)], "")),
+                (GM, end_enc("$ENC")),
+                (PL, mv("token-aria", vec![(105.0, 175.0)], "")),
+            ],
+        ),
+        s(
+            "M11 player: permission, then the turn, then the path",
+            &c0,
+            none,
+            vec![
+                (GM, start(&["token-goblin", "token-brannoch"])),
+                (PL, mv("token-goblin", vec![(385.0, 315.0)], "")),
+                (PL, mv("token-brannoch", vec![], "")),
+            ],
+        ),
+        s(
+            "M12 hidden goblin's turn: no player combatant moves",
+            &c0,
+            |_, t| hide(t, "token-goblin"),
+            vec![
+                (GM, start(&["token-goblin", "token-brannoch", "token-aria"])),
+                (PL, mv("token-brannoch", vec![(315.0, 315.0)], "")),
+                (PL, mv("token-aria", vec![(105.0, 175.0)], "")),
+                (GM, end_turn("$ENC")),
+                (PL, mv("token-brannoch", vec![(315.0, 315.0)], "")),
+                (PL, mv("token-aria", vec![(105.0, 175.0)], "")),
+            ],
+        ),
         // ---- CreateTokenIntent
         s(
             "T01 create, the GM as a controller",
@@ -1982,6 +2026,47 @@ fn the_scenarios_cover_the_items_of_the_issue() {
     assert!(run("M06 ").contains("REJECTED path_too_long"));
     assert!(run("M05c").contains("REJECTED bad_coordinate"));
     assert!(run("M04 ").contains("REJECTED unknown_level"));
+    // #208: out-of-turn moves, the refusal order, and a hidden turn.
+    let t = run("M10 ");
+    for (step, result) in [
+        ("step2 ", "REJECTED not_your_turn"),
+        ("step3 ", "REJECTED not_your_turn"),
+        ("step4 ", "ok, 1 events"),
+        ("step5 ", "ok, 1 events"),
+        ("step7 ", "ok, 1 events"),
+        ("step8 ", "REJECTED not_your_turn"),
+        ("step10 ", "ok, 1 events"),
+    ] {
+        let line = t.lines().find(|l| l.starts_with(step)).expect("step");
+        assert!(
+            line.contains(result),
+            "{step}: {line}
+{t}"
+        );
+    }
+    let t = run("M11 ");
+    assert!(
+        t.contains("step2 mock-player: REJECTED not_permitted"),
+        "{t}"
+    );
+    assert!(
+        t.contains("step3 mock-player: REJECTED not_your_turn"),
+        "{t}"
+    );
+    let t = run("M12 ");
+    assert!(
+        t.contains("step2 mock-player: REJECTED not_your_turn"),
+        "{t}"
+    );
+    assert!(
+        t.contains("step3 mock-player: REJECTED not_your_turn"),
+        "{t}"
+    );
+    assert!(!t.contains("step5 mock-player: REJECTED"), "{t}");
+    assert!(
+        t.contains("step6 mock-player: REJECTED not_your_turn"),
+        "{t}"
+    );
     assert!(run("C01 ").contains("REJECTED empty_chat"));
     assert!(run("E02 ").contains("REJECTED not_permitted"));
     assert!(run("N01 ").contains("REJECTED malformed_intent"));
