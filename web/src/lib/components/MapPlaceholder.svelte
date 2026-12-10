@@ -10,6 +10,7 @@
 	import {
 		createMapController,
 		createStepThrottle,
+		mapEffectsHeld,
 		shouldBlurOnMapPress,
 		startRenderer,
 		stepForKeyEvent,
@@ -115,6 +116,13 @@
 		);
 		target.addEventListener('pointerdown', leaveOtherFocus);
 		const stopPicking = followTargeting(controller);
+		// Reduced motion turns the renderer's spell and attack effects off, and follows changes.
+		const motion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+		const onMotionChange = () => controller.setReducedMotion(motion?.matches ?? false);
+		onMotionChange();
+		motion?.addEventListener?.('change', onMotionChange);
+		// The 3D dice hold the map's effects back while they are over it, so the two never overlap.
+		const stopHold = mapEffectsHeld.subscribe((held) => controller.setEffectsHeld(held));
 		const stopWatching = endTargetingWhenGone(getGameClient().state);
 		const observer = new ResizeObserver(() => controller.resize());
 		observer.observe(box);
@@ -126,6 +134,8 @@
 			target.removeEventListener('pointerdown', leaveOtherFocus);
 			stopPicking();
 			stopWatching();
+			stopHold();
+			motion?.removeEventListener?.('change', onMotionChange);
 			window.removeEventListener('resize', onWindowResize);
 			observer.disconnect();
 			if (refusalTimer) clearTimeout(refusalTimer);

@@ -2623,6 +2623,21 @@ fn a_resumed_replay_of_old_events_does_not_play() {
 }
 
 #[test]
+fn a_clock_step_does_not_silence_effects_after_the_next_snapshot() {
+    let mut m = effects_model();
+    m.apply_event(resolved(7, "first", "a", vec![hit_on("b", None)]));
+    // The device clock steps forward 10 s.
+    m.set_time(T0 + 10_000.0);
+    m.apply_event(resolved(8, "late", "a", vec![hit_on("b", None)]));
+    assert!(!m.is_animating(), "looks like a replay until a snapshot");
+    let mut s = snapshot("u", Role::Gm, vec![named("a", "", "Aria", 105.0, 105.0)]);
+    s.tokens.push(named("b", "", "Bandit", 455.0, 105.0));
+    m.apply_snapshot(s);
+    m.apply_event(resolved(9, "after", "a", vec![hit_on("b", None)]));
+    assert!(m.is_animating(), "live effects play again");
+}
+
+#[test]
 fn a_hidden_source_is_never_revealed_to_a_player() {
     // The player's renderer never received the hidden token "lurker".
     let mut m = model_as(
@@ -2717,6 +2732,81 @@ fn an_undo_drops_effects_that_have_not_started() {
     })));
     // The bolt in flight finishes; the pulse that had not begun is gone.
     assert_eq!(m.effects().instances().len(), 1);
+}
+
+#[test]
+fn held_effects_wait_for_release_and_then_play() {
+    let mut m = effects_model();
+    m.set_effects_held(true);
+    m.apply_event(resolved(7, "r", "a", vec![hit_on("b", None)]));
+    assert!(glows(&m.draw_list()).is_empty());
+    // A long hold does not use the effect up.
+    m.set_time(T0 + 5000.0);
+    assert!(glows(&m.draw_list()).is_empty());
+    assert!(m.is_animating());
+    m.set_effects_held(false);
+    m.set_time(T0 + 5300.0);
+    assert!(!glows(&m.draw_list()).is_empty());
+    m.set_time(T0 + 15_000.0);
+    assert!(!m.is_animating());
+}
+
+#[test]
+fn a_snapshot_while_held_drops_held_effects() {
+    let mut m = effects_model();
+    m.set_effects_held(true);
+    m.apply_event(resolved(7, "r", "a", vec![hit_on("b", None)]));
+    assert!(m.is_animating());
+    m.apply_snapshot(snapshot("u", Role::Gm, vec![]));
+    assert!(!m.is_animating());
+    m.set_effects_held(false);
+    assert!(!m.is_animating());
+}
+
+#[test]
+fn an_undo_while_held_drops_held_effects() {
+    let mut m = effects_model();
+    m.set_effects_held(true);
+    m.apply_event(resolved(7, "r", "a", vec![hit_on("b", None)]));
+    m.apply_event(event_of(event::Kind::EventUndone(EventUndone {
+        undone_seq: 7,
+    })));
+    assert!(!m.is_animating());
+}
+
+#[test]
+fn holding_does_not_stop_effects_already_playing() {
+    let mut m = effects_model();
+    m.apply_event(resolved(7, "r", "a", vec![hit_on("b", None)]));
+    m.set_time(T0 + crate::effects::HOLD_GRACE_MS + 50.0);
+    m.set_effects_held(true);
+    assert!(!glows(&m.draw_list()).is_empty());
+}
+
+#[test]
+fn a_hold_raised_just_after_the_resolution_holds_its_effects() {
+    // The host's order: the DONE resolution plans its effects first, and the
+    // dice player raises the hold a few ms later.
+    let mut m = effects_model();
+    m.apply_event(resolved(7, "r", "a", vec![hit_on("b", None)]));
+    m.set_time(T0 + 8.0);
+    m.set_effects_held(true);
+    assert!(glows(&m.draw_list()).is_empty());
+    m.set_time(T0 + 4000.0);
+    assert!(glows(&m.draw_list()).is_empty());
+    assert!(m.is_animating());
+    m.set_effects_held(false);
+    let first = m
+        .effects()
+        .instances()
+        .iter()
+        .map(|i| i.start_ms)
+        .fold(f64::MAX, f64::min);
+    assert_eq!(first, T0 + 4000.0);
+    m.set_time(T0 + 4050.0);
+    assert!(!glows(&m.draw_list()).is_empty());
+    m.set_time(T0 + 15_000.0);
+    assert!(!m.is_animating());
 }
 
 #[test]

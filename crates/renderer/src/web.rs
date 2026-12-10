@@ -223,6 +223,24 @@ impl Renderer {
         Ok(())
     }
 
+    /// Hold new spell and attack effects back (`true`) while something else,
+    /// such as 3D dice, is drawn over the map, and release them (`false`):
+    /// held ones then play from the moment of release. A hold also catches the
+    /// effects of an event that began at most 250 ms earlier (call it as the
+    /// dice start, just after the event that threw them); effects well under
+    /// way are not stopped (unlike `setEffectsEnabled(false)`).
+    #[wasm_bindgen(js_name = setEffectsHeld)]
+    pub fn set_effects_held(&self, held: bool) -> Result<(), JsError> {
+        let mut inner = self
+            .shared
+            .inner
+            .try_borrow_mut()
+            .map_err(|_| js_err("renderer is busy (re-entrant call)"))?;
+        inner.model.set_time(now_ms());
+        inner.model.set_effects_held(held);
+        Ok(())
+    }
+
     /// True while a spell or attack effect is playing or about to start. A
     /// host that draws only on change must keep calling `render` every
     /// animation frame while this is true.

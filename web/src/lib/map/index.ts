@@ -19,3 +19,4 @@ export {
 	type Step,
 	type StepResult
 } from './keys';
+export { holdMapEffects, mapEffectsHeld } from './hold';
