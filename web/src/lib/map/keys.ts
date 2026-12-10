@@ -21,6 +21,8 @@ export interface KeyLike {
 	metaKey: boolean;
 	isComposing?: boolean;
 	defaultPrevented?: boolean;
+	/** True when the press is the key repeating while held (`KeyboardEvent.repeat`). */
+	repeat?: boolean;
 	target: unknown;
 }
 
@@ -86,14 +88,16 @@ export function stepForKeyEvent(e: KeyLike): Step | null {
 }
 
 /**
- * Passes a step on at most once per `NUDGE_INTERVAL_MS`. A key held down repeats faster than
- * that, and the extra presses are dropped, not queued, so the token stops when the key is
- * released. `now` is the clock in milliseconds.
+ * Each fresh press is one step and always goes to `send`. A key held down repeats about 30
+ * times a second; those repeats (`repeat` true, from `KeyboardEvent.repeat`) are passed on at
+ * most once per `NUDGE_INTERVAL_MS` after the last step that went out. Extra repeats are
+ * dropped, not queued, so the token stops when the key is released. Human tapping speed
+ * keeps fresh presses well under the server's 20 intents a second. `now` is the clock in
+ * milliseconds.
  *
  * `send` says whether a step really went out. Only then does the press use up the slot:
- * a refused step (nothing selected, not allowed) leaves the next press free to try.
- * The result is 'sent', 'dropped' (a step went out within the interval, so this is
- * most likely a held key repeating) or 'refused'.
+ * a refused step (nothing selected, not allowed) leaves the next repeat free to try.
+ * The result is 'sent', 'dropped' (a held key's repeat within the interval) or 'refused'.
  */
 export type StepResult = 'sent' | 'dropped' | 'refused';
 
@@ -101,12 +105,12 @@ export function createStepThrottle(
 	send: (dx: number, dy: number) => boolean,
 	now: () => number,
 	intervalMs: number = NUDGE_INTERVAL_MS
-): (step: Step) => StepResult {
+): (step: Step, repeat?: boolean) => StepResult {
 	let last = Number.NEGATIVE_INFINITY;
-	return (step) => {
+	return (step, repeat = false) => {
 		const t = now();
 		// A clock that went backwards must not freeze the keys.
-		if (t >= last && t - last < intervalMs) return 'dropped';
+		if (repeat && t >= last && t - last < intervalMs) return 'dropped';
 		if (!send(step.dx, step.dy)) return 'refused';
 		last = t;
 		return 'sent';

@@ -43,7 +43,7 @@
 	let refusalTimer: ReturnType<typeof setTimeout> | null = null;
 	// Passes the arrow keys and WASD on to the renderer, about 6 steps a second. Null while
 	// the map is not mounted.
-	let stepToken: ((step: Step) => StepResult) | null = null;
+	let stepToken: ((step: Step, repeat?: boolean) => StepResult) | null = null;
 	// Picking targets for an ability from the Sheet: tokens can be clicked on the map too.
 	const picking = $derived(mapPickingFor($targetingSession).enabled);
 
@@ -65,9 +65,10 @@
 	function onMapKey(e: KeyboardEvent): void {
 		const step = stepForKeyEvent(e);
 		if (!step || !stepToken) return;
-		// Stop the page scrolling only when a step went out, or when a held key's repeat was
-		// dropped by the throttle. With nothing selected the arrow keys keep scrolling.
-		if (stepToken(step) !== 'refused') e.preventDefault();
+		// Every fresh press is a step; only a held key's repeats are throttled. Stop the page
+		// scrolling only when a step went out, or when a held key's repeat was dropped by the
+		// throttle. With nothing selected the arrow keys keep scrolling.
+		if (stepToken(step, e.repeat) !== 'refused') e.preventDefault();
 	}
 
 	// The renderer stops the default on pointerdown, so the browser would leave focus where it was

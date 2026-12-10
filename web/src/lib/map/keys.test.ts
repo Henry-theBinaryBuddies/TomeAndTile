@@ -122,19 +122,40 @@ describe('createStepThrottle', () => {
 		};
 	}
 
-	it('sends the first step at once and about six a second after that', () => {
+	it('sends the first step at once and repeats about six a second after that', () => {
 		const t = setup();
 		expect(t.step({ dx: 1, dy: 0 })).toBe('sent');
 		t.at(1050);
-		expect(t.step({ dx: 1, dy: 0 })).toBe('dropped');
+		expect(t.step({ dx: 1, dy: 0 }, true)).toBe('dropped');
 		t.at(1000 + NUDGE_INTERVAL_MS - 1);
-		expect(t.step({ dx: 1, dy: 0 })).toBe('dropped');
+		expect(t.step({ dx: 1, dy: 0 }, true)).toBe('dropped');
 		t.at(1000 + NUDGE_INTERVAL_MS);
-		expect(t.step({ dx: 0, dy: 1 })).toBe('sent');
+		expect(t.step({ dx: 0, dy: 1 }, true)).toBe('sent');
 		expect(t.sent).toEqual([
 			[1, 0],
 			[0, 1]
 		]);
+	});
+
+	it('sends every fresh press, even quick taps 100 ms apart', () => {
+		const t = setup();
+		expect(t.step({ dx: 1, dy: 0 }, false)).toBe('sent');
+		t.at(1100);
+		expect(t.step({ dx: 1, dy: 0 }, false)).toBe('sent');
+		t.at(1200);
+		expect(t.step({ dx: 1, dy: 0 })).toBe('sent');
+		expect(t.sent).toEqual([
+			[1, 0],
+			[1, 0],
+			[1, 0]
+		]);
+	});
+
+	it('throttles a repeat that follows a fresh press', () => {
+		const t = setup();
+		expect(t.step({ dx: 1, dy: 0 })).toBe('sent');
+		t.at(1033);
+		expect(t.step({ dx: 1, dy: 0 }, true)).toBe('dropped');
 	});
 
 	it('limits a held key (30 repeats a second) to the interval', () => {
@@ -142,7 +163,8 @@ describe('createStepThrottle', () => {
 		let sentCount = 0;
 		for (let ms = 0; ms < 3000; ms += 33) {
 			t.at(1000 + ms);
-			if (t.step({ dx: 1, dy: 0 }) === 'sent') sentCount++;
+			// The first event is the press itself; the rest are the key repeating.
+			if (t.step({ dx: 1, dy: 0 }, ms > 0) === 'sent') sentCount++;
 		}
 		// 3 seconds at 6 a second, plus the first.
 		expect(sentCount).toBeLessThanOrEqual(19);
