@@ -6,6 +6,7 @@ import {
 	EncounterSchema,
 	HitOutcome,
 	ResolutionSchema,
+	RollPurpose,
 	RollResultSchema,
 	TargetOutcomeSchema,
 	TokenSchema,
@@ -179,6 +180,24 @@ describe('createSoundWatcher', () => {
 		const w = createSoundWatcher();
 		w.observe(state());
 		const cues = w.observe(state({ log: [d3Entry(1)] }));
+		expect(cues).toEqual([{ sound: 'dice', delayMs: 0 }]);
+	});
+
+	it('does not wait for a landing for an initiative roll, which the 3D dice never throw', () => {
+		const w = createSoundWatcher();
+		w.observe(state());
+		const initiative: LogEntry = {
+			kind: 'roll',
+			seq: 1n,
+			atMs: 0,
+			roll: create(RollResultSchema, {
+				rollId: 'init',
+				purpose: RollPurpose.INITIATIVE,
+				dice: [create(DieSchema, { sides: 20, value: 15 })]
+			}),
+			undone: false
+		};
+		const cues = w.observe(state({ log: [initiative] }));
 		expect(cues).toEqual([{ sound: 'dice', delayMs: 0 }]);
 	});
 

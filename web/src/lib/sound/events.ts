@@ -2,7 +2,7 @@
 // panel state and never changes it, and it knows nothing about audio. Everything already in
 // the state when the viewer joins (or rejoins after a drop) is history and stays silent.
 import { HitOutcome, type RollResult } from '@tomeandtile/contracts';
-import { rollToAnimation } from '../dice3d';
+import { isShown, rollToAnimation } from '../dice3d';
 import { currentEncounter, turnKey } from '../initiative';
 import type { PanelState } from '../net';
 
@@ -70,12 +70,12 @@ export interface SoundWatcher {
 	observe(state: WatchedState): Cue[];
 }
 
-/** Every roll with dice, and whether the 3D dice can throw it (the test the dice watcher uses). */
+/** Every roll with dice, and whether the 3D dice will throw it (the same tests the dice watcher uses). */
 function rollKeys(state: WatchedState): Array<{ key: string; animates: boolean }> {
 	const keys: Array<{ key: string; animates: boolean }> = [];
 	const add = (r: RollResult | undefined, fallback: string) => {
 		if (r && r.dice.length > 0) {
-			keys.push({ key: `roll:${r.rollId || fallback}`, animates: rollToAnimation(r) !== null });
+			keys.push({ key: `roll:${r.rollId || fallback}`, animates: isShown(r) && rollToAnimation(r) !== null });
 		}
 	};
 	for (const entry of state.log) {
