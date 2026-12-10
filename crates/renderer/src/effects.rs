@@ -44,9 +44,10 @@ const SLASH_MS: f64 = 400.0;
 /// The slash arc's radius, as a multiple of the target token's radius.
 const SLASH_RADIUS_FACTOR: f64 = 1.7;
 /// How fast the replay guard's base lag may rise toward recent lags: ms of
-/// rise per ms of host time. A late burst (a resume's replay) arrives in far
-/// less time than this lets the base move; a lasting shift of the lag
-/// (hotspot, clock step) is absorbed in a few minutes.
+/// rise per ms of host time. The rise is credited only for the time between
+/// two consecutive observations that were both stale-looking, so an idle gap
+/// before a resume's replay burst moves nothing; a lasting shift of the lag
+/// (hotspot, clock step) is absorbed in a few minutes of events.
 const LAG_RISE_PER_MS: f64 = 0.02;
 const AURA_MS: f64 = 900.0;
 const HEAL_MS: f64 = 1000.0;
@@ -143,6 +144,10 @@ pub struct Instance {
     /// `seq` of the event that started it, so an undo can cancel it before
     /// it begins.
     pub seq: u64,
+    /// Set while the effects are held back: the host time the effect was
+    /// planned at. It is not drawn, and on release it starts that much later
+    /// than planned, so its stagger and follow-ups keep their spacing.
+    pub held_from: Option<f64>,
 }
 
 /// One glow quad, in world space. `half_len` runs along `angle`; for round
@@ -199,6 +204,7 @@ pub fn plan(res: &Resolution, input: &PlanInput) -> Vec<Instance> {
             cell,
             color: color_of(o, input),
             seq: input.seq,
+            held_from: None,
         };
         let healing_only = o.healing > 0 && o.damage.is_empty() && o.damage_rolls.is_empty();
         let distinct = source.filter(|_| o.token_id != res.source_token_id);
@@ -573,11 +579,15 @@ pub struct Effects {
     seen: HashSet<String>,
     seen_order: VecDeque<String>,
     enabled: bool,
+    /// Effects planned now wait (do not draw) until released.
+    held: bool,
     /// Smallest (host clock - server `at_ms`) seen: clock skew plus the best
     /// latency, so `lag - min_lag` is how late an event is.
     min_lag: Option<f64>,
-    /// Host time when `min_lag` was last set or moved.
-    min_lag_at: f64,
+    /// Host time of the last observation whose lag was stale-looking (more
+    /// than `STALE_MS` above the base); None when the last one was in range.
+    /// The base rises only over the time between two such observations.
+    elevated_at: Option<f64>,
 }
 
 impl Default for Effects {
@@ -587,8 +597,9 @@ impl Default for Effects {
             seen: HashSet::new(),
             seen_order: VecDeque::new(),
             enabled: true,
+            held: false,
             min_lag: None,
-            min_lag_at: 0.0,
+            elevated_at: None,
         }
     }
 }
@@ -607,6 +618,30 @@ impl Effects {
         }
     }
 
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
+    /// Hold new effects back, or release them. While held, an effect that is
+    /// planned waits instead of playing (the host shows something else, such
+    /// as 3D dice, over the map); ones already playing carry on. On release
+    /// the waiting ones start, each as late as it waited. A Snapshot or an
+    /// undo still drops waiting effects, and the cap still applies.
+    pub fn set_held(&mut self, held: bool, now_ms: f64) {
+        if self.held == held {
+            return;
+        }
+        self.held = held;
+        if held || !now_ms.is_finite() {
+            return;
+        }
+        for inst in &mut self.instances {
+            if let Some(from) = inst.held_from.take() {
+                inst.start_ms += (now_ms - from).max(0.0);
+            }
+        }
+    }
+
     /// Note an event's server time. Returns true if it is live, false if it
     /// is much older than the freshest seen (a replay). An event without a
     /// time counts as live.
@@ -617,16 +652,26 @@ impl Effects {
         let lag = now_ms - at_ms as f64;
         // The base lag drops at once to a smaller lag and rises only slowly
         // toward a larger one, so a lasting change of lag (a clock step, a
-        // slow link) stops looking like a replay after a while.
+        // slow link) stops looking like a replay after a while. The rise is
+        // credited only while lags stay high: the gap before the first high
+        // observation (a quiet spell, then a resume burst) earns nothing.
         let min = match self.min_lag {
-            Some(m) if m <= lag => {
-                let risen = m + (now_ms - self.min_lag_at).max(0.0) * LAG_RISE_PER_MS;
-                risen.min(lag)
+            Some(m) if lag > m && lag - m > STALE_MS => {
+                let credit = self.elevated_at.map_or(0.0, |t| (now_ms - t).max(0.0));
+                let risen = (m + credit * LAG_RISE_PER_MS).min(lag);
+                self.elevated_at = (lag - risen > STALE_MS).then_some(now_ms);
+                risen
             }
-            _ => lag,
+            Some(m) if lag > m => {
+                self.elevated_at = None;
+                m
+            }
+            _ => {
+                self.elevated_at = None;
+                lag
+            }
         };
         self.min_lag = Some(min);
-        self.min_lag_at = now_ms;
         lag - min <= STALE_MS
     }
 
@@ -648,9 +693,12 @@ impl Effects {
         if !live || !self.enabled {
             return;
         }
-        for inst in plan(res, input) {
+        for mut inst in plan(res, input) {
             if self.instances.len() >= MAX_INSTANCES {
                 break;
+            }
+            if self.held {
+                inst.held_from = Some(input.now_ms);
             }
             self.instances.push(inst);
         }
@@ -660,12 +708,13 @@ impl Effects {
     /// Ones already playing finish.
     pub fn on_undone(&mut self, seq: u64, now_ms: f64) {
         self.instances
-            .retain(|i| i.seq != seq || i.start_ms <= now_ms);
+            .retain(|i| i.seq != seq || (i.held_from.is_none() && i.start_ms <= now_ms));
     }
 
     /// Drop finished effects. Call once per frame.
     pub fn prune(&mut self, now_ms: f64) {
-        self.instances.retain(|i| i.end_ms() > now_ms);
+        self.instances
+            .retain(|i| i.held_from.is_some() || i.end_ms() > now_ms);
     }
 
     /// Stop everything playing (a new snapshot). What was seen stays seen.
@@ -677,6 +726,7 @@ impl Effects {
     /// again, so a clock step or a slower link cannot silence effects.
     pub fn reset_lag(&mut self) {
         self.min_lag = None;
+        self.elevated_at = None;
     }
 
     /// Is anything playing or waiting to start? The host keeps drawing frames
@@ -693,6 +743,7 @@ impl Effects {
     pub fn quads_at(&self, now_ms: f64) -> Vec<Quad> {
         self.instances
             .iter()
+            .filter(|i| i.held_from.is_none())
             .flat_map(|i| i.quads_at(now_ms))
             .collect()
     }

@@ -556,6 +556,46 @@ fn concurrent_instances_are_capped() {
 }
 
 #[test]
+fn held_effects_do_not_draw_or_expire_and_start_late_on_release() {
+    let b = board();
+    let res = resolution("r", "src", vec![outcome("far", HitOutcome::Hit, None)]);
+    let mut fx = Effects::default();
+    fx.set_held(true, NOW);
+    feed(&mut fx, &b, &res, NOW);
+    let planned = fx.instances()[0].start_ms;
+    assert!(fx.is_active());
+    assert!(fx.quads_at(planned + 100.0).is_empty());
+    // A long hold: pruning leaves it alone.
+    fx.prune(NOW + 60_000.0);
+    assert_eq!(fx.instances().len(), 1);
+    fx.set_held(false, NOW + 3000.0);
+    assert_eq!(fx.instances()[0].start_ms, planned + 3000.0);
+    assert!(fx.instances()[0].held_from.is_none());
+    assert!(!fx.quads_at(NOW + 3000.0 + 100.0).is_empty());
+    // Ones already playing are not stopped by a hold.
+    fx.set_held(true, NOW + 3100.0);
+    assert!(!fx.quads_at(NOW + 3000.0 + 100.0).is_empty());
+}
+
+#[test]
+fn held_effects_count_against_the_cap_and_an_undo_drops_them() {
+    let b = board();
+    let mut fx = Effects::default();
+    fx.set_held(true, NOW);
+    for n in 0..50 {
+        let res = resolution(
+            &format!("r{n}"),
+            "src",
+            vec![outcome("far", HitOutcome::Hit, None)],
+        );
+        feed(&mut fx, &b, &res, NOW);
+    }
+    assert_eq!(fx.instances().len(), MAX_INSTANCES);
+    fx.on_undone(9, NOW + 10_000.0);
+    assert!(fx.instances().is_empty());
+}
+
+#[test]
 fn disabled_plays_nothing_and_stops_what_plays() {
     let b = board();
     let mut fx = Effects::default();
@@ -632,6 +672,37 @@ fn the_replay_base_rises_slowly_and_resets() {
     fx.reset_lag();
     assert!(fx.observe(60_000, 71_000.0));
     assert!(!fx.observe(40_000, 71_100.0));
+}
+
+#[test]
+fn a_quiet_spell_does_not_raise_the_base_before_a_resume_burst() {
+    let mut fx = Effects::default();
+    // Base lag 1 s, then five quiet minutes, then a resume delivers a missed
+    // event that is 10 s old: it is history, not news.
+    assert!(fx.observe(50_000, 51_000.0));
+    assert!(!fx.observe(341_000, 351_000.0));
+    // After ten quiet minutes, still so.
+    let mut fx = Effects::default();
+    assert!(fx.observe(50_000, 51_000.0));
+    assert!(!fx.observe(641_000, 651_000.0));
+    // The burst right behind it stays old too.
+    assert!(!fx.observe(641_500, 651_100.0));
+}
+
+#[test]
+fn repeated_high_lags_still_catch_up_after_a_clock_step() {
+    let mut fx = Effects::default();
+    assert!(fx.observe(50_000, 51_000.0));
+    // The lag steps up by 10 s; an event every minute.
+    let mut live = false;
+    for i in 1..=12 {
+        let now = 51_000.0 + f64::from(i) * 60_000.0;
+        live = fx.observe(now as i64 - 11_000, now);
+        if live {
+            break;
+        }
+    }
+    assert!(live, "the base never caught up");
 }
 
 #[test]
