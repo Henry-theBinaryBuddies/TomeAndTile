@@ -1,7 +1,8 @@
-// Plays animations one after another through a renderer that is loaded only when it is first
-// needed. It never throws into the page: a renderer that fails to load (no WebGL, say) turns
-// the animation off for the rest of the visit and the roll cards carry on unchanged.
-import type { DiceAnimation } from './request';
+// Plays animations, everything waiting merged into one throw, through a renderer that is
+// loaded only when it is first needed. It never throws into the page: a renderer that fails to
+// load (no WebGL, say) turns the animation off for the rest of the visit and the roll cards
+// carry on unchanged.
+import { mergeAnimations, type DiceAnimation } from './request';
 
 /** What the 3D library is wrapped to. Nothing library-specific appears in it. */
 export interface DiceRenderer {
@@ -22,20 +23,19 @@ export interface DicePlayerOptions {
 	holdMs?: number;
 	/** The longest an animation may take before the next one starts anyway. */
 	maxThrowMs?: number;
-	/** Animations waiting behind the one playing. The oldest are dropped past this. */
-	maxQueue?: number;
 }
 
 export interface DicePlayer {
 	play(animations: DiceAnimation[]): void;
+	/** Take rolls that are still waiting (not yet thrown) out of the queue, by roll id. */
+	remove(rollIds: string[]): void;
 	/** Stop now and forget anything queued (the switch was turned off, or the page is closing). */
 	stop(): void;
 }
 
 export function createDicePlayer(options: DicePlayerOptions): DicePlayer {
-	const holdMs = options.holdMs ?? 2200;
-	const maxThrowMs = options.maxThrowMs ?? 7000;
-	const maxQueue = options.maxQueue ?? 3;
+	const holdMs = options.holdMs ?? 1000;
+	const maxThrowMs = options.maxThrowMs ?? 3500;
 	let renderer: DiceRenderer | undefined;
 	let broken = false;
 	let queue: DiceAnimation[] = [];
@@ -68,7 +68,6 @@ export function createDicePlayer(options: DicePlayerOptions): DicePlayer {
 		const mine = generation;
 		try {
 			while (queue.length > 0 && mine === generation) {
-				const next = queue.shift()!;
 				if (!options.isEnabled()) {
 					queue = [];
 					break;
@@ -76,6 +75,11 @@ export function createDicePlayer(options: DicePlayerOptions): DicePlayer {
 				options.onActive?.(true);
 				renderer ??= await options.load();
 				if (mine !== generation) break;
+				// Everything waiting goes out as one throw. Merged after the load, so rolls that
+				// arrived (or were undone) while the library loaded are included (or left out).
+				const next = mergeAnimations(queue);
+				queue = [];
+				if (!next) break;
 				let timer: ReturnType<typeof setTimeout> | undefined;
 				const cap = new Promise<void>((resolve) => (timer = setTimeout(resolve, maxThrowMs)));
 				await Promise.race([renderer.throw(next), cap]).finally(() => clearTimeout(timer));
@@ -98,9 +102,14 @@ export function createDicePlayer(options: DicePlayerOptions): DicePlayer {
 	return {
 		play(animations) {
 			if (broken || animations.length === 0 || !options.isEnabled()) return;
-			queue = [...queue, ...animations].slice(-maxQueue);
+			queue = [...queue, ...animations];
 			if (running) wake?.();
 			else void run();
+		},
+		remove(rollIds) {
+			if (rollIds.length === 0) return;
+			const gone = new Set(rollIds);
+			queue = queue.filter((a) => !gone.has(a.rollId));
 		},
 		stop() {
 			generation++;

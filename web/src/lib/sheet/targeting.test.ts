@@ -23,6 +23,7 @@ const ability = (over: Partial<AbilityView> = {}): AbilityView => ({
 	rangeText: '5 ft',
 	targetText: 'Up to 1 target',
 	resourceText: '',
+	spendText: '',
 	stepLines: [],
 	shape: TargetShape.CREATURES,
 	attackSteps: 1,
