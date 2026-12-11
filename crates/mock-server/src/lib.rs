@@ -66,6 +66,11 @@ pub const MAX_LABEL_CHARS: usize = 120;
 pub const MAX_PATH_POINTS: usize = 256;
 /// Largest absolute coordinate accepted for a token position or path point.
 pub const MAX_COORDINATE: f32 = 1_000_000.0;
+/// Most pings one user may send in [`PING_WINDOW_MS`], as in `tt-server`
+/// (#218); more are refused with `ping_throttled`.
+pub const PING_BURST: usize = 3;
+/// The window [`PING_BURST`] counts over, in milliseconds.
+pub const PING_WINDOW_MS: i64 = 1_000;
 /// Largest accepted asset upload; matches `tt_asset_pipeline::MAX_FILE_BYTES`.
 pub const MAX_ASSET_BYTES: usize = 20 * 1024 * 1024;
 /// Most distinct assets kept in memory; a new one beyond this is refused.
@@ -118,6 +123,9 @@ struct Game {
     /// unchanged; players are not sent them (as `withheld_from_players` in
     /// `tt-server`, #207).
     withheld_from_players: HashSet<u64>,
+    /// Clock time of each user's accepted pings within the last
+    /// [`PING_WINDOW_MS`], for `ping_throttled` (#218).
+    recent_pings: HashMap<String, Vec<i64>>,
     /// Every event so far, unfiltered, in seq order: an `EventUndone` is
     /// filtered like the event it undid.
     log: Vec<Event>,
@@ -152,6 +160,7 @@ impl Game {
             removed_token_hidden: HashMap::new(),
             removed_encounter_visible: HashMap::new(),
             withheld_from_players: HashSet::new(),
+            recent_pings: HashMap::new(),
             log: Vec::new(),
         }
     }
@@ -671,8 +680,9 @@ impl Game {
             Some(intent::Kind::RemoveToken(r)) => self.remove_token(user_id, r),
             Some(intent::Kind::SetConditions(c)) => self.set_conditions(user_id, c),
             Some(intent::Kind::EndEncounter(e)) => self.end_encounter(user_id, e),
+            Some(intent::Kind::Ping(p)) => self.ping(user_id, p, now_ms()).map(Group::one),
             None => Err(("malformed_intent", "the intent has no kind".to_string())),
-            Some(intent::Kind::SetControllers(_)) | Some(intent::Kind::Ping(_)) => Err((
+            Some(intent::Kind::SetControllers(_)) => Err((
                 "not_supported_by_mock",
                 "the mock server does not support this intent".to_string(),
             )),
@@ -699,6 +709,14 @@ impl Game {
                 event::Kind::SceneUpserted(u) => u
                     .scene
                     .as_ref()
+                    .map(|s| s.scene_id.clone())
+                    .unwrap_or_default(),
+                // The scene of the pinged level, as in `tt-server`.
+                event::Kind::Pinged(p) => self
+                    .template
+                    .scenes
+                    .iter()
+                    .find(|s| s.levels.iter().any(|l| l.level_id == p.level_id))
                     .map(|s| s.scene_id.clone())
                     .unwrap_or_default(),
                 _ => self
@@ -1215,6 +1233,55 @@ impl Game {
         }))
     }
 
+    /// `PingIntent` (#218), for the GM and the player alike (the mock has no
+    /// spectators). Refusals in the real server's order: `unknown_level` (no
+    /// scene has it), `bad_coordinate` (no position, or not finite and within
+    /// [`MAX_COORDINATE`]), `ping_throttled` (already [`PING_BURST`] pings in
+    /// the last [`PING_WINDOW_MS`] by `now_ms`). Not undoable.
+    fn ping(
+        &mut self,
+        user_id: &str,
+        p: &tt_contracts::v1::PingIntent,
+        now_ms: i64,
+    ) -> Result<event::Kind, Rejection> {
+        let known = self
+            .template
+            .scenes
+            .iter()
+            .any(|s| s.levels.iter().any(|l| l.level_id == p.level_id));
+        if !known {
+            return Err(("unknown_level", format!("no level {:?}", p.level_id)));
+        }
+        let in_range = |v: f32| v.is_finite() && v.abs() <= MAX_COORDINATE;
+        let position = match p.position {
+            Some(v) if in_range(v.x) && in_range(v.y) => v,
+            _ => {
+                return Err((
+                    "bad_coordinate",
+                    format!("the position must be finite and within {MAX_COORDINATE} units"),
+                ))
+            }
+        };
+        let recent = |t: &i64| now_ms.saturating_sub(*t) < PING_WINDOW_MS;
+        let count = self
+            .recent_pings
+            .get(user_id)
+            .map_or(0, |ts| ts.iter().filter(|t| recent(t)).count());
+        if count >= PING_BURST {
+            return Err((
+                "ping_throttled",
+                format!("at most {PING_BURST} pings per {PING_WINDOW_MS} ms"),
+            ));
+        }
+        let stamps = self.recent_pings.entry(user_id.to_string()).or_default();
+        stamps.retain(recent);
+        stamps.push(now_ms);
+        Ok(event::Kind::Pinged(tt_contracts::v1::Pinged {
+            level_id: p.level_id.clone(),
+            position: Some(position),
+        }))
+    }
+
     fn set_level_background(
         &mut self,
         user_id: &str,
@@ -1498,5 +1565,98 @@ mod tests {
         let p = |x, y| Vec2 { x, y };
         let feet = path_distance_feet(&p(0.0, 0.0), &[p(70.0, 0.0), p(70.0, 140.0)], 70.0, 5.0);
         assert_eq!(feet, 15.0);
+    }
+
+    fn ping_intent(level: &str, at: Option<Vec2>) -> Intent {
+        Intent {
+            client_intent_id: "p1".to_string(),
+            kind: Some(intent::Kind::Ping(tt_contracts::v1::PingIntent {
+                level_id: level.to_string(),
+                position: at,
+            })),
+        }
+    }
+
+    #[test]
+    fn a_ping_is_logged_for_every_viewer_and_is_not_an_undo_target() {
+        let mut game = game();
+        let at = Some(Vec2 { x: 10.0, y: -4.5 });
+        let events = game
+            .apply_intent("mock-player", ping_intent("level-ground", at))
+            .expect("the ping is accepted");
+        assert_eq!(events.len(), 1);
+        let e = &events[0];
+        assert_eq!((e.seq, e.scene_id.as_str()), (1, "scene-mock"));
+        assert_eq!(e.actor_user_id, "mock-player");
+        match e.kind.as_ref() {
+            Some(event::Kind::Pinged(p)) => {
+                assert_eq!((p.level_id.as_str(), p.position), ("level-ground", at));
+            }
+            other => panic!("not a ping: {other:?}"),
+        }
+        assert_eq!(game.log.last(), Some(e));
+        let gm = Viewer {
+            user_id: GM_USER,
+            role: Role::Gm,
+        };
+        let player = Viewer {
+            user_id: "mock-player",
+            role: Role::Player,
+        };
+        assert_eq!(game.event_for(e, gm).as_ref(), Some(e));
+        assert_eq!(game.event_for(e, player).as_ref(), Some(e));
+        assert!(game.history_for(gm).is_empty(), "not in the chat history");
+        let undo = Intent {
+            client_intent_id: "u1".to_string(),
+            kind: Some(intent::Kind::Undo(tt_contracts::v1::UndoIntent {
+                event_seq: 1,
+            })),
+        };
+        let refused = game.apply_intent(GM_USER, undo).unwrap_err();
+        assert_eq!(refused.0, "not_undoable");
+    }
+
+    #[test]
+    fn ping_refusals_follow_the_real_server_order() {
+        let mut game = game();
+        let code = |game: &mut Game, level: &str, at: Option<Vec2>| {
+            game.apply_intent(GM_USER, ping_intent(level, at))
+                .unwrap_err()
+                .0
+        };
+        assert_eq!(code(&mut game, "nope", None), "unknown_level");
+        assert_eq!(code(&mut game, "level-ground", None), "bad_coordinate");
+        let nan = Some(Vec2 {
+            x: f32::NAN,
+            y: 0.0,
+        });
+        assert_eq!(code(&mut game, "level-ground", nan), "bad_coordinate");
+        let far = Some(Vec2 {
+            x: 0.0,
+            y: MAX_COORDINATE * 2.0,
+        });
+        assert_eq!(code(&mut game, "level-ground", far), "bad_coordinate");
+        assert_eq!(game.seq, 0);
+        assert!(game.recent_pings.is_empty());
+    }
+
+    #[test]
+    fn rapid_pings_are_throttled_per_user() {
+        let mut game = game();
+        let p = tt_contracts::v1::PingIntent {
+            level_id: "level-ground".to_string(),
+            position: Some(Vec2 { x: 1.0, y: 1.0 }),
+        };
+        for _ in 0..PING_BURST {
+            game.ping("mock-player", &p, 5_000).unwrap();
+        }
+        assert_eq!(
+            game.ping("mock-player", &p, 5_999).unwrap_err().0,
+            "ping_throttled"
+        );
+        game.ping(GM_USER, &p, 5_999).unwrap();
+        game.ping("mock-player", &p, 5_000 + PING_WINDOW_MS)
+            .unwrap();
+        assert_eq!(game.recent_pings["mock-player"], [5_000 + PING_WINDOW_MS]);
     }
 }
