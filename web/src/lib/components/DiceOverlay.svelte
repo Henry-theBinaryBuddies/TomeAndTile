@@ -29,7 +29,8 @@
 
 	// Every state is watched, so rolls are marked as seen even while the switch is off.
 	$effect(() => {
-		const fresh = watcher.observe($panelState);
+		const { fresh, undone } = watcher.observe($panelState);
+		player.remove(undone);
 		if (fresh.length > 0) player.play(fresh);
 	});
 
@@ -55,7 +56,7 @@
 	}
 	@media (prefers-reduced-motion: no-preference) {
 		.stage {
-			transition: opacity 0.4s ease;
+			transition: opacity 0.2s ease;
 		}
 	}
 	.stage :global(canvas) {
