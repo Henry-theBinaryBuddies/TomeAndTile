@@ -43,6 +43,7 @@ Loopback means `localhost`, anything in `127.0.0.0/8`, or `::1`. `0.0.0.0`, `::`
 | Limit | Value | Where | Over the limit |
 |---|---|---|---|
 | intents per connection | burst 40, 20 per second (`RATE_BURST`, `RATE_PER_SEC`) | `net.rs`, one bucket per socket, every message after Hello | `rate_limited`; over 200 in 10 s the socket is closed |
+| pings per member | 3 per second (`PING_BURST` in `PING_WINDOW_MS`, #218) | `campaign.rs`, by user id, on top of the socket bucket | `ping_throttled` |
 | event log | newest 5000 events (`MAX_LOG_EVENTS`) | `campaign.rs` | oldest dropped; undo of one is `unknown_event`; an old resume gets a Snapshot |
 | creature data per campaign | 16 MiB encoded (`MAX_CREATURE_BYTES_TOTAL`) | `campaign.rs` | import refused: `campaign_full` (HTTP 409) |
 | creatures per campaign | 500 | `campaign.rs` | `too_many_creatures` |
@@ -100,7 +101,7 @@ There are no accounts yet (ADR 0008). For anything reachable from the internet u
 ## Behaviour
 
 - Reconnect (#126): see "Reconnect and chat history" below.
-- An intent copies the tokens and creatures (for undo and change detection) only when it could change them. Chat, dice rolls and `set_level_background` never do, so they skip the copy (#136); every other intent keeps it.
+- An intent copies the tokens and creatures (for undo and change detection) only when it could change them. Chat, dice rolls, `set_level_background` and pings never do, so they skip the copy (#136, #218); every other intent keeps it.
 - Events are broadcast unfiltered inside the process; each connection filters for its own viewer (using current state, under a brief lock) before encoding. Rejections go only to the sender.
 - Heartbeat (#209): a joined connection gets an empty `Heartbeat` every `HEARTBEAT_EVERY` = 2 s (`net.rs`), the first right after the Snapshot or the last replayed event, so a resume with nothing missed still gets a "caught up" signal. The timer starts only after that first reply (tokio interval, `MissedTickBehavior::Delay`); a failed send ends the connection. A socket that has not sent a valid Hello gets none. It carries nothing, so there is nothing to filter. The server does not watch for client silence; the client uses the heartbeat to notice a dead connection, and the steady traffic keeps the Cloudflare tunnel from closing a quiet socket.
 - The event log is in memory only; nothing is persisted. It keeps the newest `MAX_LOG_EVENTS` = 5000 events (`campaign.rs`, #136): older ones are dropped, together with the undo groups whose first event was dropped, so `undo` of such an event answers `unknown_event`. A resume that needs a dropped event gets a Snapshot, and the chat history (the newest 200 chat-log events) works as before. Recent history is all undo needs.
@@ -294,6 +295,12 @@ The event has `actor_user_id` = the GM, an empty `client_intent_id`, the active 
 
 With `TT_DEV_AUTH=1` anyone who can reach the server can claim to be the GM and import: NOT SECURITY. On a reachable server use invite sign-in (`TT_MEMBERS_FILE`); the secret is then the Bearer value, and only the GM's works.
 
+## Pings (#218)
+
+`PingIntent` marks a spot on a level for everyone. Any GM or player may ping; a spectator or non-member gets `not_permitted`. The answer is one `Pinged` event (level id and position as sent), logged with a `seq` like any other event so the web state does not drop it, with `scene_id` the scene that has the level and `actor_user_id` the sender. Every viewer of the campaign gets it, spectators included (`event_for`), and a resume replays it from the log (the renderer skips replayed effects). It is not in `Snapshot.history`, changes no state, skips the before-state copy and cannot be undone (`not_undoable`).
+
+Refusals, in order: `not_permitted`, `unknown_level` (no scene has a level with that id), `bad_coordinate` (no position, or not finite and within 1,000,000 units), `ping_throttled`. The throttle (`PING_BURST` = 3 pings in `PING_WINDOW_MS` = 1000 ms per member, `Campaign.recent_pings`) counts only accepted pings, by the server clock passed to `apply`; a clock that steps back counts the later stamps as recent. It sits under the per-socket bucket (`rate_limited`), which still bounds everything else.
+
 ## Rejection codes (`IntentRejected.code`)
 
 | Code | When |
@@ -323,14 +330,15 @@ With `TT_DEV_AUTH=1` anyone who can reach the server can claim to be the GM and 
 | `unknown_target` | `use_ability`: a target token that does not exist, is hidden from a player sender, or has no creature |
 | `unknown_event` | `undo`: no event with that `seq` in the log (the log keeps the newest 5000 events, so an old group is unknown too) |
 | `not_first_event` | `undo`: the event belongs to a group but is not its first |
-| `not_undoable` | `undo`: the group is a chat, roll, set controllers, set level background, encounter intent or undo |
+| `not_undoable` | `undo`: the group is a chat, roll, set controllers, set level background, ping, encounter intent or undo |
 | `already_undone` | `undo`: the group was already undone |
 | `undo_blocked` | `undo`: a later group not undone changed one of the same tokens or creatures; the message names its first `seq` |
 | `campaign_full` | creature import: the creatures would total over 16 MiB (`MAX_CREATURE_BYTES_TOTAL`); HTTP 409 (#136) |
 | `empty_path` | move with no waypoints |
 | `path_too_long` | more than 256 waypoints |
-| `bad_coordinate` | NaN, infinite, or beyond 1,000,000 units (also `create_token` with no position) |
-| `unknown_level` | `level_id` not a level of the token's scene (move) or of the named scene (set_level_background, create_token) |
+| `bad_coordinate` | NaN, infinite, or beyond 1,000,000 units (also `create_token` or `ping` with no position) |
+| `unknown_level` | `level_id` not a level of the token's scene (move) or of the named scene (set_level_background, create_token), or of any scene (ping) |
+| `ping_throttled` | `ping`: the sender already had 3 accepted pings in the last second (#218) |
 | `empty_chat` | blank after trimming |
 | `chat_too_long` | over 2000 characters |
 | `label_too_long` | roll label over 120 characters |
@@ -370,7 +378,7 @@ See ADR 0006 and `view.rs`. Where the contract is silent the more restrictive be
 The core is tested in `src/tests.rs`. `tests/serve.rs` checks `/healthz` and `/` over raw TCP. `tests/socket.rs` connects real WebSocket clients (dev-dependencies `tokio-tungstenite` and `futures-util`) to a server on an ephemeral port and covers:
 
 - join: Snapshot identity and role; dev auth off; unknown user, malformed token, wrong campaign id; first frame not a Hello (an intent, garbage, empty); a text frame before the Hello; the 10 second Hello timeout (run on a paused tokio clock, so it takes no real time);
-- broadcast: chat reaches everyone with the same `seq`; a rejection goes only to the sender, with its `client_intent_id` and code, and uses no `seq`; `seq` strictly increases;
+- broadcast: chat reaches everyone with the same `seq`; a rejection goes only to the sender, with its `client_intent_id` and code, and uses no `seq`; `seq` strictly increases; a player's ping reaches the GM, the other player and a spectator as the same `Pinged`, and a spectator's ping is refused `not_permitted` (#218);
 - filtering over the wire: hidden tokens and hp in the Snapshot; a `GM_ONLY` roll and a hidden-token move reach the GM only; `set_controllers` delivers the token and creature to the new controller, who can then move it;
 - use_ability: with the pregen seed and a fixed roller, a player's longsword hit for 6 reaches the GM and the player as the same `ResolutionUpdated` (a `DamageApplied` of 6), then a `TokenUpserted` for the goblin with `HEALTH_STATE_BLOODIED`: `hp_current` 3 for the GM, no hit point fields for the player, and no goblin sheet or other event;
 - encounters: with the pregen seed and a fixed roller, the GM starts an encounter with Brannoch and the goblin; both clients receive the two `PUBLIC` initiative rolls and the `EncounterUpdated`; the player ends Brannoch's turn when it is current and gets `not_permitted` (to the sender alone) when it is the goblin's; a later join has the encounter in its Snapshot; with a hidden combatant (#207), the player gets one `DiceRolled` and an `EncounterUpdated` listing only their token (a gap in `seq` for the hidden roll) while the GM gets both rolls and the whole encounter;
