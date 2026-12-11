@@ -13,11 +13,35 @@ export interface TrackParams {
 	kind: TrackKind;
 	/** Change this to re-attach, e.g. when a camera is switched on after the tile appeared. */
 	version?: unknown;
+	/** Called after each attach with whether a track was there. Used to look at the attached stream. */
+	onAttach?: (element: HTMLMediaElement, attached: boolean) => void;
+}
+
+/**
+ * Whether the picture on this element comes from a phone's back camera (`facingMode` is
+ * "environment"). A stream that does not say (most laptop cameras) counts as a front camera.
+ */
+export function isBackCamera(element: Pick<HTMLMediaElement, 'srcObject'>): boolean {
+	const stream = element.srcObject;
+	if (!stream || typeof (stream as MediaStream).getVideoTracks !== 'function') return false;
+	for (const t of (stream as MediaStream).getVideoTracks()) {
+		if (t.getSettings?.().facingMode === 'environment') return true;
+	}
+	return false;
+}
+
+/** Your own tile is shown like a mirror, except for a back camera. Others' tiles never are. */
+export function mirrorSelfView(isLocal: boolean, element: Pick<HTMLMediaElement, 'srcObject'>): boolean {
+	return isLocal && !isBackCamera(element);
 }
 
 export function track(element: HTMLMediaElement, initial: TrackParams) {
 	let current = initial;
-	current.media.attachTrack(current.participantId, current.kind, element);
+	const attach = () => {
+		const attached = current.media.attachTrack(current.participantId, current.kind, element);
+		current.onAttach?.(element, attached);
+	};
+	attach();
 	return {
 		update(next: TrackParams) {
 			if (
@@ -30,7 +54,7 @@ export function track(element: HTMLMediaElement, initial: TrackParams) {
 			}
 			current.media.detachTrack(current.participantId, current.kind, element);
 			current = next;
-			current.media.attachTrack(current.participantId, current.kind, element);
+			attach();
 		},
 		destroy() {
 			current.media.detachTrack(current.participantId, current.kind, element);
@@ -51,14 +75,16 @@ type CallLook = Pick<MediaClientState, 'micEnabled' | 'cameraEnabled'>;
 export function videoTrackParams(
 	media: TrackParams['media'],
 	participant: ParticipantInfo,
-	call: CallLook
+	call: CallLook,
+	onAttach?: TrackParams['onAttach']
 ): TrackParams {
 	const shown = shownParticipant(participant, call);
 	return {
 		media,
 		participantId: participant.id,
 		kind: 'video',
-		version: `${shown.cameraEnabled}|${shown.camera.published}|${shown.camera.subscribed}`
+		version: `${shown.cameraEnabled}|${shown.camera.published}|${shown.camera.subscribed}`,
+		onAttach
 	};
 }
 
