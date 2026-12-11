@@ -174,7 +174,7 @@ const FOUR: [&str; 4] = [
 /// Spell levels on the seed's spells (#210; the seed has none yet): bless
 /// 1st (+1 target per level), cure wounds 1st (Maribel and Korvath), cure
 /// wounds at 2nd 2nd, magic missile 1st, scorching ray 2nd.
-fn levelled(cs: &mut Vec<Creature>, _: &mut Vec<Token>) {
+fn levelled(cs: &mut [Creature]) {
     for (creature, ability, level, extra) in [
         ("creature-maribel", "bless", 1, 1),
         ("creature-maribel", "cure-wounds", 1, 0),
@@ -1527,7 +1527,7 @@ fn scenarios() -> Vec<Scenario> {
         s(
             "L01 bless on four targets at its own level: over_target_limit, GM too",
             &c0,
-            levelled,
+            |cs, _| levelled(cs),
             vec![
                 (PL, ua("token-maribel", "bless", &FOUR)),
                 (GM, ua("token-maribel", "bless", &FOUR)),
@@ -1538,19 +1538,19 @@ fn scenarios() -> Vec<Scenario> {
         s(
             "L02 bless at slot level 2: four targets, a 2nd-level slot spent",
             &c0,
-            levelled,
+            |cs, _| levelled(cs),
             vec![(PL, ua_at("token-maribel", "bless", &FOUR, 2))],
         ),
         s(
             "L03 slot level 3 with no 3rd-level slot: bad_slot_level",
             &c0,
-            levelled,
+            |cs, _| levelled(cs),
             vec![(PL, ua_at("token-maribel", "bless", &FOUR[..1], 3))],
         ),
         s(
             "L04 cure wounds with the 1st-level slots used up: refused",
             &c19,
-            levelled,
+            |cs, _| levelled(cs),
             vec![
                 (PL, ua("token-korvath", "cure-wounds", &["token-tamsin"])),
                 (PL, ua("token-korvath", "cure-wounds", &["token-tamsin"])),
@@ -1561,7 +1561,7 @@ fn scenarios() -> Vec<Scenario> {
         s(
             "L05 slot levels below the spell, above 9, on a non-spell",
             &c0,
-            levelled,
+            |cs, _| levelled(cs),
             vec![
                 (
                     PL,
@@ -1585,7 +1585,7 @@ fn scenarios() -> Vec<Scenario> {
         s(
             "L06 magic missile on four targets refused; scorching ray ignores extras",
             &c0,
-            levelled,
+            |cs, _| levelled(cs),
             vec![
                 (PL, ua("token-ilvaren", "magic-missile", &FOUR)),
                 (PL, ua("token-ilvaren", "scorching-ray", &FOUR)),

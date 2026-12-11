@@ -127,12 +127,9 @@ struct Cast {
 /// The level N of a `spell_slot_N` or `pact_slot_N` key, and whether it is a
 /// pact slot.
 fn slot_key_level(key: &str) -> Option<(u32, bool)> {
-    let (rest, pact) = if let Some(r) = key.strip_prefix("spell_slot_") {
-        (r, false)
-    } else if let Some(r) = key.strip_prefix("pact_slot_") {
-        (r, true)
-    } else {
-        return None;
+    let (rest, pact) = match key.strip_prefix("spell_slot_") {
+        Some(r) => (r, false),
+        None => (key.strip_prefix("pact_slot_")?, true),
     };
     if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
         return None;

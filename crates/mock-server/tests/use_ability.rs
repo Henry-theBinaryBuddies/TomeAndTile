@@ -892,7 +892,7 @@ async fn a_monsters_sheet_warnings_are_stripped_for_the_player() {
 
 mod spell_levels {
     use super::*;
-    use tt_contracts::v1::{Creature, Token};
+    use tt_contracts::v1::Creature;
     use tt_mock_server::parity::ParityGame;
 
     const GM: &str = "mock-gm";
@@ -912,7 +912,7 @@ mod spell_levels {
 
     /// Bless (1st, +1 per level), cure wounds (1st), cure wounds at 2nd
     /// (2nd), magic missile (1st) and scorching ray (2nd).
-    fn levelled(cs: &mut Vec<Creature>, _: &mut Vec<Token>) {
+    fn levelled(cs: &mut [Creature]) {
         level(cs, "creature-maribel", "bless", 1, 1);
         level(cs, "creature-maribel", "cure-wounds", 1, 0);
         level(cs, "creature-maribel", "cure-wounds-2", 2, 0);
@@ -922,7 +922,7 @@ mod spell_levels {
     }
 
     fn game() -> ParityGame {
-        ParityGame::new(Box::new(faces(&[])), levelled)
+        ParityGame::new(Box::new(faces(&[])), |cs, _| levelled(cs))
     }
 
     fn cast(source: &str, ability: &str, targets: &[&str], slot_level: u32) -> Intent {
