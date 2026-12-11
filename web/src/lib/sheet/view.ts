@@ -140,6 +140,102 @@ export function liveState(
 	};
 }
 
+// ---- spell slots ----
+
+/**
+ * Spell slots are found by their key, never by their label: the labels differ from one source to
+ * the next ("1st-level slots", "Pact Magic (2nd level)", "Level 1 Slots"). `spell_slot_N` and
+ * `pact_slot_N` with N from 1 to 9 are slots; any other key is some other pool and is left to the
+ * "Resources" line.
+ */
+export interface SlotKey {
+	level: number;
+	/** Pact magic: the slots come back on a short rest and are all of one level. */
+	pact: boolean;
+}
+
+export function parseSlotKey(key: string): SlotKey | null {
+	const m = /^(spell|pact)_slot_([1-9])$/.exec(key);
+	return m ? { level: Number(m[2]), pact: m[1] === 'pact' } : null;
+}
+
+/** 1 -> "1st", 2 -> "2nd", 3 -> "3rd", 4 -> "4th", 11 -> "11th". */
+export function ordinal(n: number): string {
+	const last = n % 10;
+	const teen = n % 100 >= 11 && n % 100 <= 13;
+	const suffix = teen ? 'th' : last === 1 ? 'st' : last === 2 ? 'nd' : last === 3 ? 'rd' : 'th';
+	return `${n}${suffix}`;
+}
+
+/** "1st-level slot", "2nd-level pact slot", and the plural for an amount above one. */
+function slotNoun(slot: SlotKey, plural = false): string {
+	return `${ordinal(slot.level)}-level ${slot.pact ? 'pact ' : ''}slot${plural ? 's' : ''}`;
+}
+
+/** "a 1st-level slot", "an 8th-level slot", or "2 1st-level slots" for an amount above one. */
+function slotPhrase(slot: SlotKey, amount: number): string {
+	if (amount > 1) return `${amount} ${slotNoun(slot, true)}`;
+	return `${slot.level === 8 ? 'an' : 'a'} ${slotNoun(slot)}`;
+}
+
+/** One level of slots, as the Spell slots row shows it. */
+export interface SlotChip {
+	key: string;
+	level: number;
+	pact: boolean;
+	/** Short name on the chip: "1st", or "2nd, pact". */
+	name: string;
+	/** True when the numbers are the token's own (see `liveState`); false for the stat block's. */
+	live: boolean;
+	/** Slots left. Only meaningful when `live`. */
+	current: number;
+	max: number;
+	/** Pips to draw, filled first. Empty when the numbers are not live, or when there are too many. */
+	pips: boolean[];
+	/** What the chip says in words, for the chip as a whole and for a screen reader. */
+	text: string;
+}
+
+/** More pips than this are not drawn; the count says it. */
+const MAX_PIPS = 12;
+
+/**
+ * The Spell slots row: one chip per level, lowest level first (a spell level before a pact level of
+ * the same number). The numbers are the token's pools when this viewer may see them, never worked
+ * out here: the sheet does not spend a slot, the server's update does. Without live pools only the
+ * stat block's maximums are known, so the chip says "up to N" and draws no pips that could look live.
+ * A level whose maximum is zero is not a slot level at all and is left out; a level that is spent
+ * (0 left) stays, all hollow.
+ */
+export function spellSlotsView(creature: Pick<Creature, 'resources'>, live?: LiveState): SlotChip[] {
+	const pools = live?.resources ?? creature.resources;
+	const chips: SlotChip[] = [];
+	for (const pool of pools) {
+		const slot = parseSlotKey(pool.key);
+		if (!slot || pool.max <= 0) continue;
+		const isLive = live?.resources !== undefined;
+		const max = pool.max;
+		// A count outside 0..max is not something to draw; clamp it rather than draw nonsense.
+		const current = isLive ? Math.min(Math.max((pool as { current: number }).current, 0), max) : 0;
+		const noun = slotNoun(slot, true);
+		chips.push({
+			key: pool.key,
+			level: slot.level,
+			pact: slot.pact,
+			name: `${ordinal(slot.level)}${slot.pact ? ', pact' : ''}`,
+			live: isLive,
+			current,
+			max,
+			pips:
+				isLive && max <= MAX_PIPS
+					? Array.from({ length: max }, (_, i) => i < current)
+					: [],
+			text: isLive ? `${noun}: ${current} of ${max} left` : `${noun}: up to ${max}`
+		});
+	}
+	return chips.sort((a, b) => a.level - b.level || Number(a.pact) - Number(b.pact));
+}
+
 // ---- the stat block ----
 
 export interface Labelled {
@@ -216,12 +312,17 @@ export function statBlockView(c: Creature, token?: HealthInfo, live?: LiveState)
 				]
 			: null,
 		lists,
+		// Spell slots have their own row (spellSlotsView), so they are not listed here again.
 		resources: live?.resources
-			? live.resources.map((r) => ({
-					label: r.label.trim() || UNKNOWN,
-					value: `${r.current} of ${r.max}`
-				}))
-			: c.resources.map((r) => ({ label: r.label.trim() || UNKNOWN, value: `up to ${r.max}` })),
+			? live.resources
+					.filter((r) => parseSlotKey(r.key) === null)
+					.map((r) => ({
+						label: r.label.trim() || UNKNOWN,
+						value: `${r.current} of ${r.max}`
+					}))
+			: c.resources
+					.filter((r) => parseSlotKey(r.key) === null)
+					.map((r) => ({ label: r.label.trim() || UNKNOWN, value: `up to ${r.max}` })),
 		resourcesLive: live?.resources !== undefined
 	};
 }
@@ -243,6 +344,8 @@ export interface AbilityView {
 	targetText: string;
 	/** For example "Uses 1 Second Wind (2 of 2 left)". Empty if it uses nothing. */
 	resourceText: string;
+	/** For example "Spends a 2nd-level pact slot (1 of 2 left)." Empty if it spends no spell slot. */
+	spendText: string;
 	/** One line per step: to-hit and damage as the server sent them. */
 	stepLines: string[];
 	shape: TargetShape;
@@ -326,6 +429,8 @@ function targetText(shape: TargetShape, attackSteps: number, maxTargets: number)
 
 function resourceText(a: Ability, creature: Creature, live: LiveState | undefined): string {
 	if (a.resourceKey === '') return '';
+	const slot = parseSlotKey(a.resourceKey);
+	if (slot) return slotUseText(a, slot, 'Uses', creature, live, true);
 	const uses = a.resourceAmount > 0 ? `Uses ${a.resourceAmount}` : 'Uses';
 	const template = creature.resources.find((r) => r.key === a.resourceKey);
 	if (live?.resources) {
@@ -340,6 +445,32 @@ function resourceText(a: Ability, creature: Creature, live: LiveState | undefine
 	if (!template) return `${uses} (amount left unknown)`;
 	const label = template.label.trim() || 'a resource';
 	return `${uses} ${label} (stat block maximum ${template.max})`;
+}
+
+/**
+ * "Uses a 1st-level slot (3 of 4 left)" on the ability's info line, and "Spends a 2nd-level pact slot
+ * (1 of 2 left)." in the targeting box. The words come from the key, not from the label. What is left
+ * is the token's own count when this viewer may see it; otherwise the stat block's maximum (info
+ * line) or nothing (targeting box), so no count looks live when it is not.
+ */
+function slotUseText(
+	a: Ability,
+	slot: SlotKey,
+	verb: 'Uses' | 'Spends',
+	creature: Pick<Creature, 'resources'>,
+	live: LiveState | undefined,
+	infoLine: boolean
+): string {
+	const what = `${verb} ${slotPhrase(slot, a.resourceAmount)}`;
+	const stop = infoLine ? '' : '.';
+	if (live?.resources) {
+		const pool = live.resources.find((r) => r.key === a.resourceKey);
+		if (!pool) return infoLine ? `${what} (amount left unknown)` : `${what}.`;
+		return `${what} (${pool.current} of ${pool.max} left)${stop}`;
+	}
+	if (!infoLine) return `${what}.`;
+	const template = creature.resources.find((r) => r.key === a.resourceKey);
+	return template ? `${what} (stat block maximum ${template.max})` : `${what} (amount left unknown)`;
 }
 
 export function abilityView(a: Ability, creature: Creature, live?: LiveState): AbilityView {
@@ -368,6 +499,9 @@ export function abilityView(a: Ability, creature: Creature, live?: LiveState): A
 		rangeText: rangeText(a),
 		targetText: targetText(shape, attackSteps, a.targeting?.maxTargets ?? 0),
 		resourceText: resourceText(a, creature, live),
+		spendText: parseSlotKey(a.resourceKey)
+			? slotUseText(a, parseSlotKey(a.resourceKey)!, 'Spends', creature, live, false)
+			: '',
 		stepLines: a.steps.map(stepLine),
 		shape,
 		attackSteps,
