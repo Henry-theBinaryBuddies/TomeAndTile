@@ -23,6 +23,14 @@ class FakeRenderer implements MapRenderer {
 	picking: boolean[] = [];
 	highlights: string[][] = [];
 	pick: ((tokenId: string) => void) | null = null;
+	nudges: Array<[number, number]> = [];
+	nudgeResult = true;
+	throwOnNudge = false;
+	nudgeSelected(dx: number, dy: number) {
+		if (this.throwOnNudge) throw new Error('renderer is busy');
+		this.nudges.push([dx, dy]);
+		return this.nudgeResult;
+	}
 	effects: boolean[] = [];
 	holds: boolean[] = [];
 	applyServerMessage(bytes: Uint8Array) {
@@ -442,6 +450,40 @@ describe('resize and destroy', () => {
 		t.controller.destroy();
 		t.reject(new Error('no adapter'));
 		await flush();
+		expect(t.events.unavailable).not.toHaveBeenCalled();
+	});
+});
+
+describe('keyboard steps', () => {
+	it('passes a step to the renderer and reports whether a move was sent', async () => {
+		const t = setup();
+		t.resolve(t.renderer);
+		await flush();
+		expect(t.controller.nudgeSelected(1, 0)).toBe(true);
+		t.renderer.nudgeResult = false;
+		expect(t.controller.nudgeSelected(0, -1)).toBe(false);
+		expect(t.renderer.nudges).toEqual([
+			[1, 0],
+			[0, -1]
+		]);
+	});
+
+	it('does nothing before the renderer starts or after it is destroyed', async () => {
+		const t = setup();
+		expect(t.controller.nudgeSelected(1, 0)).toBe(false);
+		t.resolve(t.renderer);
+		await flush();
+		t.controller.destroy();
+		expect(t.controller.nudgeSelected(1, 0)).toBe(false);
+		expect(t.renderer.nudges).toEqual([]);
+	});
+
+	it('survives the renderer throwing', async () => {
+		const t = setup();
+		t.resolve(t.renderer);
+		await flush();
+		t.renderer.throwOnNudge = true;
+		expect(t.controller.nudgeSelected(1, 0)).toBe(false);
 		expect(t.events.unavailable).not.toHaveBeenCalled();
 	});
 });

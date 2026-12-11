@@ -37,6 +37,7 @@ r.destroy();                                       // removes the canvas listene
 | `setRejectionHandler(f)` | `f(code, message, clientIntentId)`. Optional. Called only when the server refuses one of this renderer's own token moves (one that still has a preview); a refusal of a chat or dice intent is not reported here. A move refused after its preview timed out is not reported either. |
 | `setPicking(enabled)` | Picking mode on or off (off by default). Off is exactly the normal select and drag behaviour. Turning it on abandons a drag in progress without sending anything. |
 | `onPick(f)` | `f(tokenId)` is called when a token is clicked while picking is on. Called on pointer release, outside any internal borrow, so `f` may call `setPicking` and `setHighlights`. A click on empty ground does nothing. The renderer only reports the id. |
+| `nudgeSelected(dx, dy)` | Moves the selected token `dx` columns and `dy` rows (right and down are positive; each clamped to 16) and sends the move through the intent handler. Returns `true` if a move was sent. See "Keyboard steps". |
 | `setHighlights(tokenIds)` | Marks exactly these tokens as picked. Replaces the whole set each call (it does not add); `[]` clears. Ids not on the map are ignored. Highlights are drawn whether or not picking is on. |
 | `setEffectsHeld(held)` | Hold new spell and attack effects back (`true`) while something else, such as 3D dice, covers the map; `false` releases them and they play from that moment, keeping their spacing. A hold also catches the effects of an event whose first effect began at most 250 ms earlier or has not begun, so calling it as the dice start, just after the event that threw them, holds that event's effects. Effects well under way are not stopped, a Snapshot or an undo still drops waiting ones, and the 32-effect cap still counts them. |
 | `setEffectsEnabled(enabled)` | Spell and attack effects on (the default) or off. Pass `false` when the user prefers reduced motion; turning them off also stops any playing. |
@@ -67,6 +68,15 @@ The model never moves a token itself (ADR 0004). A drag works like this:
 4. The token is then drawn at the snapped destination (the "pending preview") while its real position is unchanged.
 
 **Preview rule (the simplest correct one).** A pending preview ends at the first of: any `TokenMoved`, `TokenUpserted` or `TokenRemoved` for that token (the server has answered, so the real position is drawn); an `IntentRejected` whose `client_intent_id` matches (the token snaps back); or 5 s after release (`PENDING_TIMEOUT_MS`). A token with a pending preview cannot be grabbed again. `client_intent_id` is `ci-<random hex per page load>-<counter>`.
+
+### Keyboard steps
+
+`nudgeSelected(dx, dy)` is the keyboard path for a move; `web/` maps the arrow keys and WASD to it. The selection is the one a click made, so a player selects a token first.
+
+- The step starts from where the token is drawn (its pending destination if a move is unanswered), snaps like a drag (odd sizes centre in a cell, even sizes sit on corners), and sends one `MoveTokenIntent` with a one-point path. Several quick steps therefore add up instead of each starting from the old position.
+- Nothing is sent, and `false` is returned, when target picking is on, nothing is selected, the viewer may not move the token (same rule as a drag), the token is off the drawn scene or level, a drag is under way, `dx` and `dy` are both 0, the step would land where the token already is, or the token already has 12 unanswered moves.
+- The token still does not move until the server's event arrives (ADR 0004). Unlike a drag, keyboard steps may leave several moves in flight for one token: the token is drawn at the newest destination, a `TokenMoved` whose `client_intent_id` is one of this renderer's steps retires that step and every older one for the token (newer steps keep their preview), a rejection retires only its own, and each expires 5 s after it was sent. A `TokenMoved` with any other id (the GM or another client moved the token, or the step already timed out), a new Snapshot, `TokenUpserted` or `TokenRemoved` clears them all.
+- The renderer does not throttle. The host should send at most about 8 steps a second (`web/` sends every fresh press and passes a held key's repeats at most once per 1000/6 ms; the server allows 20 intents a second).
 
 ### Picking targets
 

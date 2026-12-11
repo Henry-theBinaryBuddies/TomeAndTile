@@ -7,7 +7,16 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { rejectionText } from '../chat';
-	import { createMapController, mapEffectsHeld, startRenderer } from '../map';
+	import {
+		createMapController,
+		createStepThrottle,
+		mapEffectsHeld,
+		shouldBlurOnMapPress,
+		startRenderer,
+		stepForKeyEvent,
+		type Step,
+		type StepResult
+	} from '../map';
 	import { getGameClient } from '../net';
 	import { noMapText } from '../status';
 	import {
@@ -33,6 +42,9 @@
 	// The last refusal of a token move, shown for a few seconds.
 	let refusal = $state<string | null>(null);
 	let refusalTimer: ReturnType<typeof setTimeout> | null = null;
+	// Passes the arrow keys and WASD on to the renderer, about 6 steps a second. Null while
+	// the map is not mounted.
+	let stepToken: ((step: Step, repeat?: boolean) => StepResult) | null = null;
 	// Picking targets for an ability from the Sheet: tokens can be clicked on the map too.
 	const picking = $derived(mapPickingFor($targetingSession).enabled);
 
@@ -47,6 +59,25 @@
 		refusalTimer = setTimeout(() => {
 			refusal = null;
 		}, 6000);
+	}
+
+	// Arrow keys and WASD step the selected token. The renderer checks the selection and the
+	// viewer's permission; keys are ignored while typing or while focus is on a panel control.
+	function onMapKey(e: KeyboardEvent): void {
+		const step = stepForKeyEvent(e);
+		if (!step || !stepToken) return;
+		// Every fresh press is a step; only a held key's repeats are throttled. Stop the page
+		// scrolling only when a step went out, or when a held key's repeat was dropped by the
+		// throttle. With nothing selected the arrow keys keep scrolling.
+		if (stepToken(step, e.repeat) !== 'refused') e.preventDefault();
+	}
+
+	// The renderer stops the default on pointerdown, so the browser would leave focus where it was
+	// after a click on the map (a chat box, a button, a link, a panel grip, the Splitter) and the
+	// next W would go there. Move focus off anything outside the map so the keys reach the token.
+	function leaveOtherFocus(): void {
+		const active = document.activeElement;
+		if (active instanceof HTMLElement && shouldBlurOnMapPress(active)) active.blur();
 	}
 
 	onMount(() => {
@@ -79,6 +110,11 @@
 		});
 		// Follows the Sheet's picks: picking on or off, and which tokens are ringed. Also ends
 		// picking if its character goes away while the Sheet is closed.
+		stepToken = createStepThrottle(
+			(dx, dy) => controller.nudgeSelected(dx, dy),
+			() => performance.now()
+		);
+		target.addEventListener('pointerdown', leaveOtherFocus);
 		const stopPicking = followTargeting(controller);
 		// Reduced motion turns the renderer's spell and attack effects off, and follows changes.
 		const motion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
@@ -94,6 +130,8 @@
 		const onWindowResize = () => controller.resize();
 		window.addEventListener('resize', onWindowResize);
 		return () => {
+			stepToken = null;
+			target.removeEventListener('pointerdown', leaveOtherFocus);
 			stopPicking();
 			stopWatching();
 			stopHold();
@@ -107,7 +145,7 @@
 </script>
 
 <!-- Escape ends target picking even while the Sheet is closed (it is, on a phone). -->
-<svelte:window onkeydowncapture={endTargetingOnEscape} />
+<svelte:window onkeydowncapture={endTargetingOnEscape} onkeydown={onMapKey} />
 
 <main id="map" class="map" aria-label="Map">
 	<div id="map-canvas-slot" class="map-slot" data-map-canvas-slot bind:this={slot}>
