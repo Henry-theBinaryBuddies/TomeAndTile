@@ -281,6 +281,7 @@ impl Model {
         // Effects play only for live events; `history` (the chat log) is never
         // animated, and whatever was playing belongs to the replaced world.
         self.effects.clear();
+        self.effects.reset_lag();
         self.last_seq = s.seq;
         self.selected = None;
         self.interaction = Interaction::Idle;
@@ -454,6 +455,14 @@ impl Model {
     /// stops the ones playing. On by default.
     pub fn set_effects_enabled(&mut self, enabled: bool) {
         self.effects.set_enabled(enabled);
+    }
+
+    /// Hold effects back (while something else is drawn over the map, such as
+    /// 3D dice) or release them; held ones start on release. A hold also
+    /// catches effects planned at most `HOLD_GRACE_MS` before it (the event
+    /// that threw the dice); effects well under way are not stopped.
+    pub fn set_effects_held(&mut self, held: bool) {
+        self.effects.set_held(held, self.clock_ms);
     }
 
     pub fn effects_enabled(&self) -> bool {
