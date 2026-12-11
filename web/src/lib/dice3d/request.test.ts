@@ -1,7 +1,7 @@
 import { create } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
 import { DieSchema, RollResultSchema } from '@tomeandtile/contracts';
-import { MAX_DICE, percentileFaces, rollToAnimation, toNotation } from './request';
+import { MAX_DICE, mergeAnimations, percentileFaces, rollToAnimation, toNotation } from './request';
 
 const die = (sides: number, value: number, dropped = false) =>
 	create(DieSchema, { sides, value, dropped });
@@ -95,5 +95,21 @@ describe('toNotation', () => {
 	it('writes a percentile roll as a tens die and a ones die', () => {
 		const animation = rollToAnimation(roll([die(100, 100)]))!;
 		expect(toNotation(animation).notation).toBe('1d100+1d10@100,10');
+	});
+});
+
+describe('mergeAnimations', () => {
+	it('is null for nothing', () => {
+		expect(mergeAnimations([])).toBeNull();
+	});
+
+	it('puts kept dice before dropped ones and caps at MAX_DICE', () => {
+		const a = rollToAnimation(roll([die(20, 5, true), die(20, 9)], 'a'))!;
+		const b = rollToAnimation(roll(Array.from({ length: 14 }, () => die(6, 3)), 'b'))!;
+		const merged = mergeAnimations([a, b])!;
+		expect(merged.dice).toHaveLength(MAX_DICE);
+		expect(merged.dice[0]).toEqual({ sides: 20, face: 9, dropped: false });
+		expect(merged.dice.some((d) => d.dropped)).toBe(false);
+		expect(merged.rollId).toBe('a+b');
 	});
 });

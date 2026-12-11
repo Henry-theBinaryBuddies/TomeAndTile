@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	ActionCost,
 	HealthState,
+	ResourceSchema,
 	Role,
 	TargetShape,
 	TokenResourceSchema,
@@ -16,8 +17,11 @@ import {
 	abilityView,
 	actingTokenId,
 	liveState,
+	ordinal,
+	parseSlotKey,
 	sheetChoices,
 	signed,
+	spellSlotsView,
 	statBlockView,
 	type LiveState
 } from './view';
@@ -432,5 +436,201 @@ describe('live pools and recharge from the token', () => {
 	it('hides recharging from a viewer who cannot see the token state', () => {
 		const c = brannoch();
 		expect(ability(c, 'second-wind').recharging).toBe(false);
+	});
+});
+
+describe('spell slots (#211)', () => {
+	const pool = (key: string, label: string, max: number, current = max) =>
+		create(ResourceSchema, { key, label, current, max });
+	const pools = (...p: [string, string, number, number?][]) => p.map(([k, l, m, c]) => pool(k, l, m, c));
+	const names = (chips: ReturnType<typeof spellSlotsView>) => chips.map((c) => c.name);
+
+	it('reads a slot from its key, and nothing else', () => {
+		expect(parseSlotKey('spell_slot_1')).toEqual({ level: 1, pact: false });
+		expect(parseSlotKey('spell_slot_9')).toEqual({ level: 9, pact: false });
+		expect(parseSlotKey('pact_slot_2')).toEqual({ level: 2, pact: true });
+		for (const key of ['second_wind', 'spell_slot_0', 'spell_slot_10', 'spell_slot_', 'xspell_slot_1', 'spell_slot_1x', 'Spell_Slot_1', 'pact_slot', 'rage', '']) {
+			expect(parseSlotKey(key)).toBeNull();
+		}
+	});
+
+	it('names levels the way people say them', () => {
+		expect([1, 2, 3, 4, 8, 9, 11, 12, 13, 21, 22].map(ordinal)).toEqual([
+			'1st', '2nd', '3rd', '4th', '8th', '9th', '11th', '12th', '13th', '21st', '22nd'
+		]);
+	});
+
+	it("shows Ilvaren's slots live, lowest level first, with pips filled first", () => {
+		const c = ilvaren();
+		const l = live([
+			['spell_slot_2', '2nd-level spell slots', 1, 2],
+			['spell_slot_1', '1st-level spell slots', 3, 4]
+		]);
+		const chips = spellSlotsView(c, l);
+		expect(names(chips)).toEqual(['1st', '2nd']);
+		expect(chips[0]).toMatchObject({ live: true, current: 3, max: 4, text: '1st-level slots: 3 of 4 left' });
+		expect(chips[0].pips).toEqual([true, true, true, false]);
+		expect(chips[1].pips).toEqual([true, false]);
+	});
+
+	it('goes by the key, not the label: three different labels for the same levels', () => {
+		const labels = [
+			['spell_slot_1', '1st-level slots'],
+			['spell_slot_1', 'Level 1 Slots'],
+			['spell_slot_1', 'Whatever the importer wrote']
+		] as const;
+		for (const [key, label] of labels) {
+			const chips = spellSlotsView({ resources: [] }, live([[key, label, 4, 4]]));
+			expect(names(chips)).toEqual(['1st']);
+			expect(chips[0].text).toBe('1st-level slots: 4 of 4 left');
+		}
+		// A label that says "slots" on a key that is not a slot is not a slot.
+		expect(spellSlotsView({ resources: [] }, live([['rage', 'Spell slots', 3, 3]]))).toEqual([]);
+	});
+
+	it('marks pact slots, and puts a spell level before a pact level of the same number', () => {
+		const chips = spellSlotsView(
+			ilvaren(),
+			live([
+				['pact_slot_2', 'Pact Magic (2nd level)', 1, 2],
+				['spell_slot_2', '2nd-level spell slots', 2, 2],
+				['spell_slot_1', '1st-level spell slots', 4, 4]
+			])
+		);
+		expect(names(chips)).toEqual(['1st', '2nd', '2nd, pact']);
+		expect(chips[2]).toMatchObject({ pact: true, current: 1, max: 2, text: '2nd-level pact slots: 1 of 2 left' });
+	});
+
+	it('shows no row for a character without slots, and ignores other pools', () => {
+		const c = brannoch();
+		expect(spellSlotsView(c)).toEqual([]);
+		expect(spellSlotsView(c, live([['second_wind', 'Second Wind', 1, 2], ['action_surge', 'Action Surge', 1, 1]]))).toEqual([]);
+		expect(spellSlotsView({ resources: [] }, live([]))).toEqual([]);
+	});
+
+	it('keeps a level with none left, all hollow, and leaves out a level with no slots at all', () => {
+		const chips = spellSlotsView(
+			ilvaren(),
+			live([
+				['spell_slot_1', '1st', 0, 4],
+				['spell_slot_2', '2nd', 0, 0]
+			])
+		);
+		expect(names(chips)).toEqual(['1st']);
+		expect(chips[0]).toMatchObject({ current: 0, max: 4, text: '1st-level slots: 0 of 4 left' });
+		expect(chips[0].pips).toEqual([false, false, false, false]);
+	});
+
+	it('does not draw a count outside 0..max, or an endless row of pips', () => {
+		const chips = spellSlotsView(
+			ilvaren(),
+			live([
+				['spell_slot_1', '1st', 9, 4],
+				['spell_slot_2', '2nd', -3, 2],
+				['spell_slot_3', '3rd', 1, 40]
+			])
+		);
+		expect(chips.map((c) => c.current)).toEqual([4, 0, 1]);
+		expect(chips[2].pips).toEqual([]);
+		expect(chips[2].text).toBe('3rd-level slots: 1 of 40 left');
+	});
+
+	it('shows only "up to" the stat block maximum, and no pips, without live pools', () => {
+		const chips = spellSlotsView(ilvaren());
+		expect(names(chips)).toEqual(['1st', '2nd']);
+		for (const chip of chips) {
+			expect(chip.live).toBe(false);
+			expect(chip.pips).toEqual([]);
+		}
+		expect(chips[0].text).toBe('1st-level slots: up to 4');
+	});
+
+	it('uses the token pools when they are there, not the stat block', () => {
+		const c = ilvaren();
+		const liveChips = spellSlotsView(c, live([['spell_slot_1', '1st', 1, 4]]));
+		expect(names(liveChips)).toEqual(['1st']);
+		expect(liveChips[0].current).toBe(1);
+	});
+
+	it('takes the slots out of the Resources line, and keeps the other pools', () => {
+		const c = ilvaren();
+		c.resources = [...c.resources, pool('arcane_recovery', 'Arcane Recovery', 1)];
+		const l = live([
+			['spell_slot_1', '1st-level spell slots', 3, 4],
+			['arcane_recovery', 'Arcane Recovery', 1, 1]
+		]);
+		expect(statBlockView(c, undefined, l).resources).toEqual([{ label: 'Arcane Recovery', value: '1 of 1' }]);
+		expect(statBlockView(c).resources).toEqual([{ label: 'Arcane Recovery', value: 'up to 1' }]);
+		const noOther = ilvaren();
+		expect(statBlockView(noOther).resources).toEqual([]);
+	});
+
+	it('writes the info line from the key: "Uses a 1st-level slot (3 of 4 left)"', () => {
+		const c = ilvaren();
+		const l = live([['spell_slot_1', '1st-level spell slots', 3, 4], ['spell_slot_2', '2nd-level spell slots', 1, 2]]);
+		const view = (id: string, lv?: LiveState) => abilityView(c.abilities.find((a) => a.abilityId === id)!, c, lv);
+		expect(view('magic-missile', l).resourceText).toBe('Uses a 1st-level slot (3 of 4 left)');
+		expect(view('scorching-ray', l).resourceText).toBe('Uses a 2nd-level slot (1 of 2 left)');
+		expect(view('magic-missile').resourceText).toBe('Uses a 1st-level slot (stat block maximum 4)');
+	});
+
+	it('says the amount is unknown when the token has no pool for the slot', () => {
+		const c = ilvaren();
+		const l = live([['spell_slot_2', '2nd', 1, 2]]);
+		const v = abilityView(c.abilities.find((a) => a.abilityId === 'magic-missile')!, c, l);
+		expect(v.resourceText).toBe('Uses a 1st-level slot (amount left unknown)');
+		expect(v.spendText).toBe('Spends a 1st-level slot.');
+	});
+
+	it('says "a pact slot", "an 8th-level slot" and "2 slots" correctly', () => {
+		const c = ilvaren();
+		const ab = c.abilities.find((a) => a.abilityId === 'scorching-ray')!;
+		const asking = (key: string, amount: number, pools: [string, string, number, number][]) => {
+			ab.resourceKey = key;
+			ab.resourceAmount = amount;
+			return abilityView(ab, c, live(pools));
+		};
+		expect(asking('pact_slot_2', 1, [['pact_slot_2', 'Pact', 1, 2]]).resourceText).toBe('Uses a 2nd-level pact slot (1 of 2 left)');
+		expect(asking('spell_slot_8', 1, [['spell_slot_8', '8th', 1, 1]]).resourceText).toBe('Uses an 8th-level slot (1 of 1 left)');
+		expect(asking('spell_slot_2', 2, [['spell_slot_2', '2nd', 2, 2]]).resourceText).toBe('Uses 2 2nd-level slots (2 of 2 left)');
+		// An amount that was not stated is one slot.
+		expect(asking('spell_slot_2', 0, [['spell_slot_2', '2nd', 2, 2]]).resourceText).toBe('Uses a 2nd-level slot (2 of 2 left)');
+	});
+
+	it('tells the targeting box what the spell spends and what is left', () => {
+		const c = ilvaren();
+		const l = live([['spell_slot_1', '1st', 3, 4], ['spell_slot_2', '2nd', 1, 2]]);
+		const view = (id: string, lv?: LiveState) => abilityView(c.abilities.find((a) => a.abilityId === id)!, c, lv);
+		expect(view('magic-missile', l).spendText).toBe('Spends a 1st-level slot (3 of 4 left).');
+		// Without live pools the count is not known, so none is given.
+		expect(view('magic-missile').spendText).toBe('Spends a 1st-level slot.');
+		// A spell that costs no slot says nothing.
+		const wizard = ilvaren();
+		const cantrip = wizard.abilities.find((a) => a.resourceKey === '');
+		if (cantrip) expect(abilityView(cantrip, wizard, l).spendText).toBe('');
+	});
+
+	it('says nothing about slots for a pool that is not a slot', () => {
+		const c = brannoch();
+		const l = live([['second_wind', 'Second Wind', 1, 2]]);
+		const v = abilityView(c.abilities.find((a) => a.abilityId === 'second-wind')!, c, l);
+		expect(v.spendText).toBe('');
+		expect(v.resourceText).toBe('Uses 1 Second Wind (1 of 2 left)');
+	});
+
+	it('does not show live slots to a viewer who may not see the token state', () => {
+		const c = ilvaren();
+		const token = create(TokenSchema, {
+			tokenId: 't',
+			creatureId: 'c',
+			controllerUserIds: ['someone-else'],
+			resources: [create(TokenResourceSchema, { key: 'spell_slot_1', label: '1st', current: 1, max: 4 })]
+		});
+		const stranger = liveState(token, c, { userId: 'me', isGm: false });
+		expect(stranger).toBeUndefined();
+		const chips = spellSlotsView(c, stranger);
+		expect(chips.every((x) => !x.live && x.pips.length === 0)).toBe(true);
+		const owner = liveState(token, c, { userId: 'someone-else', isGm: false });
+		expect(spellSlotsView(c, owner)[0]).toMatchObject({ live: true, current: 1, max: 4 });
 	});
 });

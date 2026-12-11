@@ -143,6 +143,31 @@ impl Renderer {
         *self.shared.rejection_handler.borrow_mut() = Some(f);
     }
 
+    /// Move the selected token `dx` columns and `dy` rows (right and down are
+    /// positive) from where it is drawn, and send the move through the intent
+    /// handler. Sends nothing when no token is selected, the viewer may not move
+    /// it, or the step would not change its cell. Returns whether a move was sent.
+    /// The token moves on screen only when the server's event arrives.
+    #[wasm_bindgen(js_name = nudgeSelected)]
+    pub fn nudge_selected(&self, dx: i32, dy: i32) -> Result<bool, JsError> {
+        let sent = {
+            let mut inner = self
+                .shared
+                .inner
+                .try_borrow_mut()
+                .map_err(|_| js_err("renderer is busy (re-entrant call)"))?;
+            match inner.model.nudge_selected(dx, dy, now_ms()) {
+                Some(bytes) => {
+                    inner.outbox.push(bytes);
+                    true
+                }
+                None => false,
+            }
+        };
+        flush(&self.shared);
+        Ok(sent)
+    }
+
     /// Turn picking mode on or off. While on, a click on a token reports it to
     /// the `onPick` callback instead of selecting or dragging it. Off is the
     /// normal behaviour.
@@ -195,6 +220,24 @@ impl Renderer {
             .try_borrow_mut()
             .map_err(|_| js_err("renderer is busy (re-entrant call)"))?;
         inner.model.set_effects_enabled(enabled);
+        Ok(())
+    }
+
+    /// Hold new spell and attack effects back (`true`) while something else,
+    /// such as 3D dice, is drawn over the map, and release them (`false`):
+    /// held ones then play from the moment of release. A hold also catches the
+    /// effects of an event that began at most 250 ms earlier (call it as the
+    /// dice start, just after the event that threw them); effects well under
+    /// way are not stopped (unlike `setEffectsEnabled(false)`).
+    #[wasm_bindgen(js_name = setEffectsHeld)]
+    pub fn set_effects_held(&self, held: bool) -> Result<(), JsError> {
+        let mut inner = self
+            .shared
+            .inner
+            .try_borrow_mut()
+            .map_err(|_| js_err("renderer is busy (re-entrant call)"))?;
+        inner.model.set_time(now_ms());
+        inner.model.set_effects_held(held);
         Ok(())
     }
 

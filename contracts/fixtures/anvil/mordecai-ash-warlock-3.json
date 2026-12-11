@@ -242,6 +242,17 @@
             "ability": "ABILITY_SCORE_WISDOM",
             "dc": 13
           }
+        },
+        {
+          "applyEffect": {
+            "effectId": "paralyzed",
+            "duration": {
+              "unit": "DURATION_UNIT_ROUNDS",
+              "amount": 10,
+              "concentration": true
+            },
+            "onlyOnFailure": true
+          }
         }
       ],
       "provenance": {

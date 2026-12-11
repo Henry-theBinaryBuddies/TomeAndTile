@@ -7,8 +7,11 @@
 use std::fs;
 use std::path::PathBuf;
 
-use tt_contracts::v1::{Creature, Role, Snapshot, Token};
+use tt_contracts::v1::{event, intent, Creature, Intent, Role, Snapshot, Token, UseAbilityIntent};
+use tt_rules::dice::Rng;
 use tt_server::campaign::{validate_import, Campaign};
+use tt_server::ids::SequentialIds;
+use tt_server::rng::RollSource;
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contracts/fixtures")
@@ -222,4 +225,84 @@ fn the_server_loads_it() {
     let campaign = Campaign::from_snapshot(seed());
     assert_eq!(campaign.tokens.len(), PARTY.len() + 4);
     assert_eq!(campaign.creatures.len(), PARTY.len() + MONSTERS.len());
+}
+
+/// Fixed dice: a d-N die shows `value % N + 1`.
+struct FixedRolls(Vec<u64>, usize);
+
+impl Rng for FixedRolls {
+    fn next_u64(&mut self) -> u64 {
+        let v = self.0[self.1 % self.0.len()];
+        self.1 += 1;
+        v
+    }
+}
+
+impl RollSource for FixedRolls {
+    fn take_failure(&mut self) -> bool {
+        false
+    }
+}
+
+/// Mordecai casts Hold Person on the Hollowvale Hexer with the d20 showing
+/// `face`; returns the applied effects and the Hexer's resulting conditions.
+fn hold_person(face: u64) -> (Vec<String>, Vec<String>) {
+    let mut campaign = Campaign::from_snapshot(seed());
+    let intent = Intent {
+        client_intent_id: "hold".into(),
+        kind: Some(intent::Kind::UseAbility(UseAbilityIntent {
+            source_token_id: "token-mordecai".into(),
+            ability_id: "spell-hold-person".into(),
+            target_token_ids: vec!["token-hexer".into()],
+            ..Default::default()
+        })),
+    };
+    let events = campaign
+        .apply(
+            "mock-player",
+            intent,
+            0,
+            &mut FixedRolls(vec![face - 1], 0),
+            &mut SequentialIds::new(),
+        )
+        .unwrap_or_else(|e| panic!("Hold Person was refused: {e:?}"));
+    let applied = events
+        .iter()
+        .find_map(|e| match e.kind.as_ref() {
+            Some(event::Kind::ResolutionUpdated(u)) => u.resolution.as_ref(),
+            _ => None,
+        })
+        .expect("a resolution event")
+        .outcomes
+        .iter()
+        .flat_map(|o| o.effects_applied.clone())
+        .collect();
+    let conditions = token(&campaign_snapshot(&campaign), "token-hexer")
+        .conditions
+        .clone();
+    (applied, conditions)
+}
+
+fn campaign_snapshot(c: &Campaign) -> Snapshot {
+    Snapshot {
+        tokens: c.tokens.clone(),
+        creatures: c.creatures.clone(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn hold_person_paralyzes_a_target_that_fails_its_save() {
+    // Natural 1 against Wisdom DC 13: the save fails.
+    let (applied, conditions) = hold_person(1);
+    assert_eq!(applied, ["paralyzed"]);
+    assert_eq!(conditions, ["paralyzed"]);
+}
+
+#[test]
+fn hold_person_does_nothing_to_a_target_that_makes_its_save() {
+    // Natural 20: the save succeeds whatever the target's modifier.
+    let (applied, conditions) = hold_person(20);
+    assert!(applied.is_empty());
+    assert!(conditions.is_empty());
 }

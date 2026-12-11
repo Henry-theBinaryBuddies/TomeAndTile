@@ -20,7 +20,7 @@ export interface ThrownDie {
 }
 
 export interface DiceAnimation {
-	/** Matches `RollResult.rollId`, so the same roll is never animated twice. */
+	/** Matches `RollResult.rollId`, so the same roll is never animated twice. A merged throw joins its ids with "+". */
 	rollId: string;
 	dice: ThrownDie[];
 }
@@ -82,4 +82,16 @@ export function toNotation(animation: DiceAnimation): { notation: string; ordere
 	const sets = [...groups].map(([sides, dice]) => `${dice.length}d${sides}`).join('+');
 	const faces = ordered.map((d) => d.face);
 	return { notation: `${sets}@${faces.join(',')}`, ordered };
+}
+
+/**
+ * One animation for everything waiting: all their dice in one throw, kept dice before dropped
+ * ones, at most MAX_DICE. `null` when there is nothing to throw.
+ */
+export function mergeAnimations(animations: DiceAnimation[]): DiceAnimation | null {
+	if (animations.length === 0) return null;
+	const all = animations.flatMap((a) => a.dice);
+	const dice = [...all.filter((d) => !d.dropped), ...all.filter((d) => d.dropped)].slice(0, MAX_DICE);
+	if (dice.length === 0) return null;
+	return { rollId: animations.map((a) => a.rollId).join('+'), dice };
 }
