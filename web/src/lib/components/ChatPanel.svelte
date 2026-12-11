@@ -276,17 +276,33 @@
 		flex: 1;
 		min-height: 4rem;
 		overflow: auto;
-		background: var(--panel);
-		padding: 0.2rem;
-		border: 1px solid var(--border);
+		/* Darker than the panel around it, with a clear edge (3:1 or more against the panel), so the
+		   log reads as its own box. */
+		background: var(--bg);
+		padding: 0.4rem;
+		border: 1px solid #66739a;
 		border-radius: 8px;
 	}
+	/* Each chat message is its own framed unit, like the roll and result cards. The grey bar on the
+	   left tells a message from a card. */
 	.line {
-		margin: 0.25rem 0;
+		margin: 0.4rem 0;
+		padding: 0.35rem 0.6rem;
+		background: var(--panel);
+		border: 1px solid var(--border);
+		border-left: 3px solid #6b7590;
+		border-radius: 6px;
 		overflow-wrap: anywhere;
 	}
+	.line:first-child {
+		margin-top: 0;
+	}
+	/* Faded but still readable: the text stays above 4.5:1 on the panel colour. */
 	.line.undone {
-		opacity: 0.6;
+		opacity: 0.7;
+	}
+	.line.undone .note {
+		color: var(--text);
 	}
 	.who {
 		margin-right: 0.4rem;
