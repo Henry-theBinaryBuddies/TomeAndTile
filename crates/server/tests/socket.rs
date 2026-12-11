@@ -15,8 +15,8 @@ use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 use tt_contracts::v1::{
     client_message, event, intent, server_message, ChatIntent, ClientMessage, CreateTokenIntent,
     Creature, EndTurnIntent, Event, HealthState, Hello, HitOutcome, Intent, Level, MediaToken,
-    MediaTokenRequest, Member, MoveTokenIntent, RemoveTokenIntent, ResolutionState, Role,
-    RollDiceIntent, RollMode, RollPurpose, RollVisibility, Scene, ServerMessage,
+    MediaTokenRequest, Member, MoveTokenIntent, PingIntent, RemoveTokenIntent, ResolutionState,
+    Role, RollDiceIntent, RollMode, RollPurpose, RollVisibility, Scene, ServerMessage,
     SetControllersIntent, Snapshot, StartEncounterIntent, Token, UndoIntent, UseAbilityIntent,
     Vec2,
 };
@@ -503,6 +503,40 @@ async fn chat_reaches_everyone_with_the_same_seq() {
     assert_eq!(a.actor_user_id, "alice");
     assert_eq!(g.client_intent_id, "c1");
     assert_eq!(a, g);
+}
+
+#[tokio::test]
+async fn a_ping_reaches_every_viewer_and_a_spectator_may_not_ping() {
+    let server = start(true).await;
+    let (mut gm, _) = join(&server, "gm").await;
+    let (mut alice, _) = join(&server, "alice").await;
+    let (mut bob, _) = join(&server, "bob").await;
+    let (mut spec, _) = join(&server, "spec").await;
+    let ping = |x: f32| {
+        intent::Kind::Ping(PingIntent {
+            level_id: "l1".into(),
+            position: Some(Vec2 { x, y: 7.0 }),
+        })
+    };
+    spec.send_intent("sp-1", ping(1.0)).await;
+    let r = spec.recv_rejection().await;
+    assert_eq!(
+        (r.code.as_str(), r.client_intent_id.as_str()),
+        ("not_permitted", "sp-1")
+    );
+    alice.send_intent("p-1", ping(3.5)).await;
+    let mine = alice.recv_event().await;
+    assert_eq!((mine.seq, mine.actor_user_id.as_str()), (1, "alice"));
+    match mine.kind.as_ref() {
+        Some(event::Kind::Pinged(p)) => {
+            assert_eq!(p.level_id, "l1");
+            assert_eq!(p.position, Some(Vec2 { x: 3.5, y: 7.0 }));
+        }
+        other => panic!("expected a ping, got {other:?}"),
+    }
+    for other in [&mut gm, &mut bob, &mut spec] {
+        assert_eq!(other.recv_event().await, mine);
+    }
 }
 
 #[tokio::test]

@@ -11,11 +11,11 @@ use tt_contracts::v1::{
     effect_step, event, intent, AssetRef, ChatPosted, Combatant, CreateTokenIntent, Creature,
     CreatureSize, CreatureUpserted, DiceRolled, Encounter, EncounterEnded, EncounterUpdated,
     EndEncounterIntent, EndTurnIntent, Event, EventUndone, HitOutcome, Intent, Member, Modifier,
-    MoveTokenIntent, RemoveTokenIntent, ResolutionState, ResolutionUpdated, Role, RollDiceIntent,
-    RollMode, RollPurpose, RollResult, RollVisibility, Scene, SceneUpserted, SetConditionsIntent,
-    SetControllersIntent, SetHitPointsIntent, SetInitiativeIntent, SetLevelBackgroundIntent,
-    Snapshot, StartEncounterIntent, Token, TokenMoved, TokenRemoved, TokenResource, TokenUpserted,
-    UndoIntent, UseAbilityIntent, Vec2, Warning,
+    MoveTokenIntent, PingIntent, Pinged, RemoveTokenIntent, ResolutionState, ResolutionUpdated,
+    Role, RollDiceIntent, RollMode, RollPurpose, RollResult, RollVisibility, Scene, SceneUpserted,
+    SetConditionsIntent, SetControllersIntent, SetHitPointsIntent, SetInitiativeIntent,
+    SetLevelBackgroundIntent, Snapshot, StartEncounterIntent, Token, TokenMoved, TokenRemoved,
+    TokenResource, TokenUpserted, UndoIntent, UseAbilityIntent, Vec2, Warning,
 };
 use tt_rules::ability::{attack_step_count, plan_cast, resolve_ability_at, ResolveError};
 use tt_rules::conditions::expire_timers;
@@ -80,6 +80,11 @@ pub const MAX_PASSIVE_PERCEPTION: i32 = 100;
 pub const RECHARGE_ROLL_RANGE: std::ops::RangeInclusive<u32> = 2..=6;
 /// Longest imported portrait URL, in bytes.
 pub const MAX_PORTRAIT_URL_BYTES: usize = 2048;
+/// Most pings one member may send in [`PING_WINDOW_MS`] (#218); more are
+/// refused with `ping_throttled`.
+pub const PING_BURST: usize = 3;
+/// The window [`PING_BURST`] counts over, in milliseconds.
+pub const PING_WINDOW_MS: i64 = 1_000;
 
 /// An intent refused outright. `code` is a stable snake_case string.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,6 +196,9 @@ pub struct Campaign {
     /// Decided when the event is applied, so it does not depend on the log
     /// (trimmed, and empty after `from_snapshot`); pruned with the log.
     pub withheld_from_players: HashSet<u64>,
+    /// `at_ms` of each member's accepted pings within the last
+    /// [`PING_WINDOW_MS`], by user id, for `ping_throttled` (#218).
+    pub recent_pings: HashMap<String, Vec<i64>>,
 }
 
 /// What [`Campaign::import_creature`] did.
@@ -255,6 +263,7 @@ impl Campaign {
             removed_token_hidden: HashMap::new(),
             removed_encounter_visible: HashMap::new(),
             withheld_from_players: HashSet::new(),
+            recent_pings: HashMap::new(),
         }
     }
 
@@ -480,7 +489,10 @@ impl Campaign {
         // before-state copy (#136); anything not listed keeps it.
         let touches_stock = !matches!(
             kind,
-            intent::Kind::Chat(_) | intent::Kind::RollDice(_) | intent::Kind::SetLevelBackground(_)
+            intent::Kind::Chat(_)
+                | intent::Kind::RollDice(_)
+                | intent::Kind::SetLevelBackground(_)
+                | intent::Kind::Ping(_)
         );
         let (tokens_before, creatures_before) = if touches_stock {
             before_state(&self.tokens, &self.creatures)
@@ -528,13 +540,7 @@ impl Campaign {
             }
             intent::Kind::SetInitiative(s) => plain(self.set_initiative(is_gm, s))?,
             intent::Kind::EndEncounter(e) => plain(self.end_encounter(is_gm, e))?,
-            // Contract added for #218; handled in a later PR.
-            intent::Kind::Ping(_) => {
-                return Err(Rejection::new(
-                    "not_implemented",
-                    "pings are not handled yet",
-                ))
-            }
+            intent::Kind::Ping(p) => plain(self.ping(actor_user_id, p, now_ms))?,
         };
         let mut events = Vec::with_capacity(kinds.len());
         let mut warnings = Some(warnings);
@@ -1936,6 +1942,62 @@ impl Campaign {
             vec![event::Kind::ChatPosted(ChatPosted {
                 user_id: actor.to_string(),
                 text: trimmed.to_string(),
+            })],
+        ))
+    }
+
+    /// `PingIntent` (#218): any GM or player (`apply` already refused
+    /// spectators with `not_permitted`). Order of refusals: `unknown_level`
+    /// (no scene has that level), `bad_coordinate` (no position, or not
+    /// finite and within [`MAX_COORDINATE`]), `ping_throttled` (the sender
+    /// already has [`PING_BURST`] accepted pings in the last
+    /// [`PING_WINDOW_MS`]). The `Pinged` event belongs to the level's scene;
+    /// it changes no token, creature or encounter, so it is not undoable and
+    /// not part of `Snapshot.history`.
+    fn ping(&mut self, actor: &str, p: PingIntent, now_ms: i64) -> Outcome {
+        let Some(scene) = self
+            .scenes
+            .iter()
+            .find(|s| s.levels.iter().any(|l| l.level_id == p.level_id))
+        else {
+            return Err(Rejection::new(
+                "unknown_level",
+                format!("no level {:?}", p.level_id),
+            ));
+        };
+        let scene_id = scene.scene_id.clone();
+        let in_range = |v: f32| v.is_finite() && v.abs() <= MAX_COORDINATE;
+        let position = match p.position {
+            Some(v) if in_range(v.x) && in_range(v.y) => v,
+            _ => {
+                return Err(Rejection::new(
+                    "bad_coordinate",
+                    format!("the position must be finite and within {MAX_COORDINATE} units"),
+                ))
+            }
+        };
+        // A clock that steps back counts the later stamps as recent.
+        let recent = |t: &i64| now_ms.saturating_sub(*t) < PING_WINDOW_MS;
+        let count = self
+            .recent_pings
+            .get(actor)
+            .map_or(0, |ts| ts.iter().filter(|t| recent(t)).count());
+        if count >= PING_BURST {
+            return Err(Rejection::new(
+                "ping_throttled",
+                format!("at most {PING_BURST} pings per {PING_WINDOW_MS} ms"),
+            ));
+        }
+
+        // Validated: record it.
+        let stamps = self.recent_pings.entry(actor.to_string()).or_default();
+        stamps.retain(recent);
+        stamps.push(now_ms);
+        Ok((
+            scene_id,
+            vec![event::Kind::Pinged(Pinged {
+                level_id: p.level_id,
+                position: Some(position),
             })],
         ))
     }
