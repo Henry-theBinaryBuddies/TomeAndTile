@@ -11,16 +11,18 @@
 5. Hold to ping: rings on both screens.
 6. The GM starts an encounter with every creature, the hidden Voidbloom Seer included. The GM's turn order lists the Seer, tagged (hidden); the player's does not. The whose-turn strip shows.
 7. The turn rule: the player drags a character whose turn it is not and gets "Not your turn". The GM presses End turn until it is Aldric's turn (this part is sped up three times).
-8. Aldric moves next to Cinderkite 1 and attacks with his Longsword: 3D dice, the result card, the effect on the map, the health change.
-9. Mordecai's Hold Person: a second target replaces the first (one target at that slot level). Cancelled, so no slot is spent.
+8. Aldric moves next to Cinderkite 1 and attacks with his Longsword: 3D dice on both screens, then the chat is scrolled up to the result card's Hit or Miss line. That caption is written after the roll, from the card: the outcome from the player's card, the damage from the GM's card (the server leaves the damage figure off a player's card for a monster whose sheet they cannot see), and "drops to 0" only when the card says so.
+9. Mordecai's Hold Person: "Pick a target.", the Hollowvale Hexer, then Borin (both humanoids, as the spell needs) replaces it (one target at that slot level). Cancelled, so no slot is spent.
 10. A chat message and a free-form `d20+5` roll.
-11. A second player signs in and casts Sacred Flame with Bronna on a Cinderkite (a DEX saving throw).
+11. A second player signs in and casts Sacred Flame with Bronna on a Cinderkite (a DEX saving throw), while it is still Aldric's turn: only moves wait for a turn. The chat is scrolled up to the save's outcome, and the caption says what the card says (saved, or failed and the damage).
 12. The second player's view at phone size, with the tabs at the bottom.
 13. Closing card.
 
 Nothing is mocked. Every scene is real input (mouse and keyboard) into the real web app, against the real `tt-server` with the demo campaign (`contracts/fixtures/seeds/demo-campaign.json`). The captions are written next to the actions in [`scenes.mjs`](scenes.mjs) and placed at the moment each scene starts. The white pointer and its yellow click ring are drawn by the recording page, because a headless browser draws no cursor.
 
-Before the first caption (not in the video) the script closes the GM's How to play card, makes the Initiative bar taller, pans both maps so the party is not under the side panels, and, as the GM, moves Cinderkite 2 from the far end of the nave to cell (11,5), where it stays on screen and within Sacred Flame's 60 feet of Bronna. Dice are rolled by the server, so the attack and the save come out differently on every run; the script handles a hit or a miss.
+Before the first caption (not in the video) the script closes the GM's How to play card, makes the Initiative bar taller (the GM's more, so the round, every row and End turn fit without scrolling), pans both maps so the party is not under the side panels, and, as the GM, moves Cinderkite 2 from the far end of the nave to cell (11,5), where it stays on screen and within Sacred Flame's 60 feet of Bronna. Dice are rolled by the server, so the attack and the save come out differently on every run. The script handles a hit or a miss and a saved or failed save, and the captions for those results are written from the result cards, so they always match the picture. Sacred Flame targets Cinderkite 1 if it is still up, otherwise Cinderkite 2.
+
+Each step waits for what it needs and checks what it claims: a move must not be refused, picking waits for the Sheet's targeting box and for the pick to show, each roll waits for its new card in the chat, the hidden Seer must be in the GM's turn order and not in the player's. If a check fails, the run stops with an error and the committed video is left as it was, rather than recording a scene that does not match its caption. The other waits are fixed pauses for pacing; on a slow machine, raise them in `scenes.mjs` (and the set-up pauses in `record.mjs`).
 
 ## Run it
 
@@ -52,7 +54,11 @@ This takes about two and a half minutes (the first run also compiles the server)
 2. starts the web app (`vite dev`) on `127.0.0.1:5199`, pointed at that server;
 3. records the scenes in a headless Chromium at 1920 x 1080, signed in with the development tokens `dev:mock-gm`, `dev:mock-player` and `dev:mock-player-2`;
 4. stops the server and the web app (by their process ids); and
-5. writes `tome-and-tile-demo.mp4` (H.264, 30 fps) and prints its length, failing if it is not between 60 and 120 seconds.
+5. encodes the video into `demo/.work/` (H.264, yuv420p in the limited range with BT.709 tags, 30 fps, CRF 23, faststart), checks it with ffprobe, and only then moves it onto `tome-and-tile-demo.mp4`. It fails, and keeps the old video, if the length is not between 60 and 120 seconds or the format is not as above.
+
+The server and the web app are stopped however the script ends: normally, on an error, on Ctrl+C or on a kill. If either of them fails to start, the error shows the last lines it printed.
+
+The video is made on Windows: the captions and the cards use Segoe UI. On macOS or Linux a fallback font is used, and caption lines wrap if that font runs wider.
 
 Video and voice need LiveKit, which a local run does not have, so the video does not join a call; a caption says where they run.
 
