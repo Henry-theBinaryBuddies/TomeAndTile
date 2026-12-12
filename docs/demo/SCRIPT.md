@@ -132,7 +132,7 @@ Each part says who talks, what they do, what they say, and what to do if it goes
 
 ### If time allows (any part)
 
-- **Show, one each:** hold a press still on the map for half a second to **ping** a spot, and everyone sees rings in your colour (#218; **[CHECK]** it has not been tried in a browser or on a phone yet). Click your token, then the **arrow keys** or **WASD** move it a cell at a time, with the same turn rule (#217). Mordecai's **Hold Person** asks "Pick a target." and a second pick replaces the first: a spell takes only as many targets as its slot allows (#210). Press **Cancel** instead of Confirm, or it spends a pact slot.
+- **Show, one each:** hold a press still on the map for half a second to **ping** a spot, and everyone sees rings in your colour (#218; **[CHECK]** it has not been tried in a browser or on a phone yet). Click your token, then the **arrow keys** or **WASD** move it a cell at a time, with the same turn rule (#217). Mordecai's **Hold Person** asks "Pick a target." and a second pick replaces the first: a spell takes only as many targets as its slot allows (#210). Pick from the list on the sheet, not the map: for example the Hollowvale Hexer, then another name, to show the second pick replacing the first. Press **Cancel** instead of Confirm, or it spends a pact slot.
 
 ### 13:30 Close (Joe)
 
