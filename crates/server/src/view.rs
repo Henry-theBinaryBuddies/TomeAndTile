@@ -40,9 +40,10 @@ impl Campaign {
     /// There is no reveal mechanism in the contract yet, so hp, resources
     /// and spent recharge abilities are for the GM and controllers only. Condition timers keep `ends_round` and
     /// `at_end_of_turn`; for a non-GM viewer `source_token_id` is blanked
-    /// when that token is hidden or gone, and `encounter_id` when the
-    /// encounter is not visible to them or gone (#133), so neither can
-    /// reveal a hidden combatant or where it sits in the turn order.
+    /// when that token is hidden or gone (#133), and `encounter_id` when
+    /// the encounter is gone or every combatant is hidden from them (#207),
+    /// so neither names a hidden combatant or an encounter they have no
+    /// copy of.
     fn redact_token(&self, token: &Token, viewer: &Viewer) -> Token {
         let mut t = token.clone();
         if !viewer.controls(token) {
@@ -173,8 +174,9 @@ impl Campaign {
         }
     }
 
-    /// Non-GM viewers see an encounter only if none of its combatants is a
-    /// hidden (or unknown) token, so the turn order cannot reveal one.
+    /// Non-GM viewers see an encounter (their copy of it, see
+    /// [`Self::encounter_for_players`]) if at least one of its combatants is
+    /// a known, non-hidden token (#207, ADR 0019).
     pub(crate) fn encounter_visible(&self, encounter: &Encounter, viewer: &Viewer) -> bool {
         viewer.is_gm() || self.encounter_visible_to_players(encounter)
     }
@@ -185,7 +187,65 @@ impl Campaign {
         encounter
             .combatants
             .iter()
-            .all(|c| self.token_by_id(&c.token_id).is_some_and(|t| !t.hidden))
+            .any(|c| self.combatant_visible_to_players(&c.token_id))
+    }
+
+    fn combatant_visible_to_players(&self, token_id: &str) -> bool {
+        self.token_by_id(token_id).is_some_and(|t| !t.hidden)
+    }
+
+    /// The copy of `encounter` every non-GM viewer receives (#207, ADR 0019):
+    /// only the combatants whose token exists and is not hidden, in the same
+    /// order, with `order` renumbered to the new list index. `turn_index`
+    /// points at the current combatant in the copy, or equals the copy's
+    /// length while a combatant left out of it has the turn. `None` when no
+    /// combatant is kept. It does not depend on which player.
+    pub(crate) fn encounter_for_players(&self, encounter: &Encounter) -> Option<Encounter> {
+        let cur = encounter.turn_index as usize;
+        let mut turn_index = None;
+        let mut kept = Vec::with_capacity(encounter.combatants.len());
+        for (i, c) in encounter.combatants.iter().enumerate() {
+            if !self.combatant_visible_to_players(&c.token_id) {
+                continue;
+            }
+            if i == cur {
+                turn_index = Some(kept.len());
+            }
+            let mut c = c.clone();
+            c.order = u32::try_from(kept.len()).unwrap_or(u32::MAX);
+            kept.push(c);
+        }
+        if kept.is_empty() {
+            return None;
+        }
+        let turn_index = turn_index.unwrap_or(kept.len());
+        Some(Encounter {
+            turn_index: u32::try_from(turn_index).unwrap_or(u32::MAX),
+            combatants: kept,
+            ..encounter.clone()
+        })
+    }
+
+    /// Whose turn it is in `encounter`, as `viewer` sees it: the one source
+    /// of that answer for the turn rule (#208, ADR 0018). The GM sees the
+    /// full order. A non-GM viewer sees the current combatant of their copy
+    /// ([`Self::encounter_for_players`]), so this is `None` when they get no
+    /// copy, and also while a combatant left out of it has the turn (ADR
+    /// 0019: no one is marked for them then). A `turn_index` that points at
+    /// nobody (a seed encounter is not validated) is `None` too.
+    pub(crate) fn turn_token_for<'a>(
+        &self,
+        encounter: &'a Encounter,
+        viewer: &Viewer,
+    ) -> Option<&'a str> {
+        // The same answer as reading the current combatant of
+        // `encounter_for_players`, without building the copy: the full
+        // order's current combatant is in the copy exactly when it is
+        // visible, and then it is the copy's current one.
+        // `turn_token_for_matches_the_players_copy` pins the two together.
+        let current = encounter.combatants.get(encounter.turn_index as usize)?;
+        (viewer.is_gm() || self.combatant_visible_to_players(&current.token_id))
+            .then_some(current.token_id.as_str())
     }
 
     /// Everything `viewer` may see, as of the current `seq`.
@@ -208,12 +268,14 @@ impl Campaign {
                 .filter(|c| self.creature_visible(c, viewer))
                 .cloned()
                 .collect(),
-            encounters: self
-                .encounters
-                .iter()
-                .filter(|e| self.encounter_visible(e, viewer))
-                .cloned()
-                .collect(),
+            encounters: if viewer.is_gm() {
+                self.encounters.clone()
+            } else {
+                self.encounters
+                    .iter()
+                    .filter_map(|e| self.encounter_for_players(e))
+                    .collect()
+            },
             active_scene_id: self.active_scene_id.clone(),
             // Set by the socket layer, which owns the instance id.
             server_instance: String::new(),
@@ -356,14 +418,29 @@ impl Campaign {
                     return Some(out);
                 }
             }
+            // A non-GM gets their copy (#207), or nothing when they have no
+            // copy or the update left their copy unchanged (decided when the
+            // event was applied, see `withheld_from_players`).
             event::Kind::EncounterUpdated(u) => {
-                gm || u
-                    .encounter
-                    .as_ref()
-                    .is_some_and(|e| self.encounter_visible(e, viewer))
+                if gm {
+                    true
+                } else {
+                    if self.withheld_from_players.contains(&event.seq) {
+                        return None;
+                    }
+                    let copy = self.encounter_for_players(u.encounter.as_ref()?)?;
+                    let mut out = event.clone();
+                    out.kind = Some(event::Kind::EncounterUpdated(
+                        tt_contracts::v1::EncounterUpdated {
+                            encounter: Some(copy),
+                        },
+                    ));
+                    return Some(out);
+                }
             }
-            // Like `EncounterUpdated`: the campaign kept, when the encounter
-            // ended, whether players could see it. Unknown ids: GM only.
+            // The campaign kept, when the encounter ended, whether players
+            // had a copy of it (at least one visible combatant). Unknown
+            // ids: GM only.
             event::Kind::EncounterEnded(e) => {
                 gm || self.removed_encounter_visible.get(&e.encounter_id) == Some(&true)
             }
