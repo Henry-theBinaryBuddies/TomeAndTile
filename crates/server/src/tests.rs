@@ -4658,6 +4658,296 @@ mod encountering {
         assert!(stored(&c, "token-brannoch").conditions.is_empty());
         assert!(stored(&c, "token-brannoch").condition_timers.is_empty());
     }
+
+    // ------------------------------------------------------------- #208
+
+    /// A short, valid move one cell to the right of `x`.
+    fn step(token_id: &str, x: f32) -> Intent {
+        mv(token_id, vec![p(x + 70.0, 105.0)])
+    }
+
+    #[test]
+    fn a_player_moves_only_the_combatant_whose_turn_it_is() {
+        let mut c = world();
+        running(&mut c, &["t-goblin", "t-alice"], 1);
+        let mut ok = Scripted::new(&[0]);
+        let (seq, log, tokens) = (c.seq, c.log.len(), c.tokens.clone());
+        let r = run(&mut c, "alice", step("t-alice", 105.0)).expect_err("out of turn");
+        assert_eq!(r.code, "not_your_turn");
+        assert_untouched(&c, seq, log, &tokens);
+        refuse(
+            &mut c,
+            "alice",
+            step("t-alice", 105.0),
+            &mut ok,
+            "not_your_turn",
+        );
+
+        c.encounters[0].turn_index = 1;
+        let events = run(&mut c, "alice", step("t-alice", 105.0)).unwrap();
+        assert!(matches!(
+            events[0].kind.as_ref(),
+            Some(event::Kind::TokenMoved(m)) if m.token_id == "t-alice"
+        ));
+        assert_eq!(token_pos(&c, "t-alice"), Some(p(175.0, 105.0)));
+    }
+
+    #[test]
+    fn only_the_current_one_of_several_combatants_moves() {
+        let mut c = world();
+        c.tokens
+            .push(token("t-alice2", "c-alice", &["alice"], false, 175.0));
+        // Shared by alice and bob: either moves it on its turn.
+        c.tokens
+            .push(token("t-shared", "c-bob", &["alice", "bob"], false, 315.0));
+        running(&mut c, &["t-alice", "t-alice2", "t-shared"], 1);
+        let mut ok = Scripted::new(&[0]);
+
+        refuse(
+            &mut c,
+            "alice",
+            step("t-alice2", 175.0),
+            &mut ok,
+            "not_your_turn",
+        );
+        refuse(
+            &mut c,
+            "alice",
+            step("t-shared", 315.0),
+            &mut ok,
+            "not_your_turn",
+        );
+        refuse(
+            &mut c,
+            "bob",
+            step("t-shared", 315.0),
+            &mut ok,
+            "not_your_turn",
+        );
+        run(&mut c, "alice", step("t-alice", 105.0)).unwrap();
+
+        c.encounters[0].turn_index = 1;
+        refuse(
+            &mut c,
+            "alice",
+            step("t-alice", 175.0),
+            &mut ok,
+            "not_your_turn",
+        );
+        run(&mut c, "alice", step("t-alice2", 175.0)).unwrap();
+
+        c.encounters[0].turn_index = 2;
+        refuse(
+            &mut c,
+            "alice",
+            step("t-alice2", 245.0),
+            &mut ok,
+            "not_your_turn",
+        );
+        run(&mut c, "alice", step("t-shared", 315.0)).unwrap();
+        run(&mut c, "bob", step("t-shared", 385.0)).unwrap();
+    }
+
+    #[test]
+    fn tokens_outside_the_turn_order_move_freely() {
+        let mut c = world();
+        let mut far = token("t-alice-s2", "c-alice", &["alice"], false, 105.0);
+        far.scene_id = "s2".into();
+        far.level_id = "l-s2".into();
+        c.tokens.push(far);
+        running(&mut c, &["t-goblin", "t-alice"], 1);
+
+        run(&mut c, "bob", step("t-bob", 245.0)).unwrap();
+        run(&mut c, "alice", step("t-alice-s2", 105.0)).unwrap();
+        assert_eq!(token_pos(&c, "t-bob"), Some(p(315.0, 105.0)));
+        assert_eq!(token_pos(&c, "t-alice-s2"), Some(p(175.0, 105.0)));
+    }
+
+    #[test]
+    fn the_gm_moves_any_combatant_on_any_turn() {
+        let mut c = world();
+        running(&mut c, &["t-hidden", "t-alice", "t-goblin", "t-bob"], 1);
+        for turn in 0..4 {
+            c.encounters[0].turn_index = turn;
+            for (id, x) in [
+                ("t-hidden", 525.0),
+                ("t-alice", 105.0),
+                ("t-goblin", 385.0),
+                ("t-bob", 245.0),
+            ] {
+                let y = 105.0 + 70.0 * (turn + 1) as f32;
+                run(&mut c, "gm", mv(id, vec![p(x, y)])).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn refusal_order_for_moves_in_an_encounter() {
+        let mut c = world();
+        running(&mut c, &["t-goblin", "t-alice"], 1);
+        let mut ok = Scripted::new(&[0]);
+        // Permission first: the visible combatant alice does not control.
+        refuse(
+            &mut c,
+            "alice",
+            step("t-goblin", 385.0),
+            &mut ok,
+            "not_permitted",
+        );
+        // A spectator is refused before any rule runs.
+        refuse(
+            &mut c,
+            "spec",
+            step("t-alice", 105.0),
+            &mut ok,
+            "not_permitted",
+        );
+        // The turn before the path checks.
+        refuse(
+            &mut c,
+            "alice",
+            mv("t-alice", vec![]),
+            &mut ok,
+            "not_your_turn",
+        );
+        let long = vec![p(105.0, 105.0); MAX_PATH_POINTS + 1];
+        refuse(
+            &mut c,
+            "alice",
+            mv("t-alice", long),
+            &mut ok,
+            "not_your_turn",
+        );
+        refuse(
+            &mut c,
+            "alice",
+            mv("t-alice", vec![p(f32::NAN, 0.0)]),
+            &mut ok,
+            "not_your_turn",
+        );
+        // On its turn, the path checks apply as before.
+        c.encounters[0].turn_index = 1;
+        refuse(
+            &mut c,
+            "alice",
+            mv("t-alice", vec![]),
+            &mut ok,
+            "empty_path",
+        );
+    }
+
+    #[test]
+    fn a_hidden_turn_stops_every_player_combatant_and_reveals_nothing() {
+        let mut c = world();
+        // alice is listed on the hidden token, which still is not hers to move.
+        let hidden = c.tokens.iter_mut().find(|t| t.token_id == "t-hidden");
+        hidden.expect("t-hidden").controller_user_ids = vec!["alice".into()];
+        running(&mut c, &["t-hidden", "t-alice", "t-bob"], 1);
+        let mut ok = Scripted::new(&[0]);
+
+        // The hidden combatant's turn: no player combatant moves.
+        let hidden_turn = run(&mut c, "alice", step("t-alice", 105.0)).expect_err("hidden turn");
+        refuse(
+            &mut c,
+            "alice",
+            step("t-alice", 105.0),
+            &mut ok,
+            "not_your_turn",
+        );
+        refuse(
+            &mut c,
+            "bob",
+            step("t-bob", 245.0),
+            &mut ok,
+            "not_your_turn",
+        );
+        refuse(
+            &mut c,
+            "alice",
+            step("t-hidden", 525.0),
+            &mut ok,
+            "not_permitted",
+        );
+
+        // The refusal is the same as on a visible turn that is not yours,
+        // and names no combatant.
+        c.encounters[0].turn_index = 2;
+        let visible_turn = run(&mut c, "alice", step("t-alice", 105.0)).expect_err("bob's turn");
+        assert_eq!(
+            (hidden_turn.code, &hidden_turn.message),
+            (visible_turn.code, &visible_turn.message)
+        );
+        for id in ["t-hidden", "t-alice", "t-bob", "c-hidden"] {
+            assert!(!hidden_turn.message.contains(id), "{id} named");
+        }
+        run(&mut c, "bob", step("t-bob", 245.0)).unwrap();
+
+        c.encounters[0].turn_index = 1;
+        run(&mut c, "alice", step("t-alice", 105.0)).unwrap();
+        refuse(
+            &mut c,
+            "bob",
+            step("t-bob", 315.0),
+            &mut ok,
+            "not_your_turn",
+        );
+    }
+
+    #[test]
+    fn moves_are_free_again_after_the_encounter_ends() {
+        let mut c = world();
+        running(&mut c, &["t-goblin", "t-alice"], 1);
+        let mut ok = Scripted::new(&[0]);
+        refuse(
+            &mut c,
+            "alice",
+            step("t-alice", 105.0),
+            &mut ok,
+            "not_your_turn",
+        );
+        run(&mut c, "gm", end_enc("enc-1")).unwrap();
+        run(&mut c, "alice", step("t-alice", 105.0)).unwrap();
+    }
+
+    #[test]
+    fn turn_token_for_matches_the_players_copy() {
+        let mut c = world();
+        running(
+            &mut c,
+            &["t-hidden", "t-alice", "t-goblin", "t-hidden2", "t-bob"],
+            1,
+        );
+        let (gm, alice) = (viewer(&c, "gm"), viewer(&c, "alice"));
+        for hide_goblin in [false, true] {
+            let goblin = c.tokens.iter_mut().find(|t| t.token_id == "t-goblin");
+            goblin.expect("t-goblin").hidden = hide_goblin;
+            for turn in 0..6 {
+                c.encounters[0].turn_index = turn;
+                let enc = &c.encounters[0];
+                let from_copy = c.encounter_for_players(enc).and_then(|copy| {
+                    let cur = copy.combatants.get(copy.turn_index as usize)?;
+                    Some(cur.token_id.clone())
+                });
+                let player = c.turn_token_for(enc, &alice).map(str::to_string);
+                assert_eq!(
+                    player, from_copy,
+                    "turn {turn}, goblin hidden {hide_goblin}"
+                );
+                let full = enc
+                    .combatants
+                    .get(turn as usize)
+                    .map(|x| x.token_id.as_str());
+                assert_eq!(c.turn_token_for(enc, &gm), full);
+            }
+        }
+        // Every combatant hidden: players get no copy and no one's turn.
+        c.encounters[0].combatants = vec![combatant("t-hidden", 0), combatant("t-hidden2", 1)];
+        c.encounters[0].turn_index = 0;
+        let enc = &c.encounters[0];
+        assert!(c.encounter_for_players(enc).is_none());
+        assert_eq!(c.turn_token_for(enc, &alice), None);
+        assert_eq!(c.turn_token_for(enc, &gm), Some("t-hidden"));
+    }
 }
 
 // ------------------------------------------------------------ creature import

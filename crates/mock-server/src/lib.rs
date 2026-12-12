@@ -1112,7 +1112,8 @@ impl Game {
 
     /// Checks in the real server's order: permission (a player moves only a
     /// visible token that lists them; a missing one is `not_permitted` too),
-    /// `unknown_token` (GM), `empty_path`, `path_too_long`, `bad_coordinate`,
+    /// `unknown_token` (GM), `not_your_turn` (a player's combatant off its
+    /// turn, #208), `empty_path`, `path_too_long`, `bad_coordinate`,
     /// `unknown_level`.
     fn move_token(
         &mut self,
@@ -1120,6 +1121,7 @@ impl Game {
         m: &tt_contracts::v1::MoveTokenIntent,
     ) -> Result<Group, Rejection> {
         let index = self.controlled_token(user_id, &m.token_id)?;
+        self.check_move_turn(user_id, &m.token_id)?;
         if m.path.is_empty() {
             return Err(("empty_path", "path has no waypoints".to_string()));
         }

@@ -1180,6 +1180,19 @@ impl Campaign {
         ))
     }
 
+    /// `MoveTokenIntent`. Order of refusals: `not_permitted` (a player naming
+    /// an uncontrolled, hidden or missing token) or `unknown_token` (the GM
+    /// naming a missing one), `not_your_turn`, `empty_path`, `path_too_long`,
+    /// `bad_coordinate`, `unknown_level`.
+    ///
+    /// `not_your_turn` (#208, ADR 0018): a player's token that a running
+    /// encounter lists as a combatant moves only while it is the current
+    /// combatant in that player's copy of the encounter
+    /// ([`Campaign::turn_token_for`]). While a combatant hidden from players
+    /// has the turn, no player combatant moves. Tokens no encounter lists
+    /// move freely, and the GM is never checked. Assumes a seed encounter's
+    /// `turn_index` points at a combatant; if not, every player combatant in
+    /// it is refused.
     fn move_token(&mut self, actor: &str, is_gm: bool, m: MoveTokenIntent) -> Outcome {
         let idx = self.tokens.iter().position(|t| t.token_id == m.token_id);
         let idx = match idx {
@@ -1200,6 +1213,27 @@ impl Campaign {
             }
             None => return Err(Rejection::not_permitted()),
         };
+        if !is_gm {
+            let viewer = crate::view::Viewer {
+                user_id: actor.to_string(),
+                role: Role::Player,
+            };
+            // At most one encounter lists a token: combatants are on the
+            // encounter's scene, a scene has one encounter, and a move never
+            // changes scene_id. (Seed encounters are not validated.)
+            if let Some(enc) = self
+                .encounters
+                .iter()
+                .find(|e| e.combatants.iter().any(|c| c.token_id == m.token_id))
+            {
+                if self.turn_token_for(enc, &viewer) != Some(m.token_id.as_str()) {
+                    return Err(Rejection::new(
+                        "not_your_turn",
+                        "it is not this token's turn",
+                    ));
+                }
+            }
+        }
         if m.path.is_empty() {
             return Err(Rejection::new("empty_path", "path has no waypoints"));
         }

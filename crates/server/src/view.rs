@@ -226,6 +226,28 @@ impl Campaign {
         })
     }
 
+    /// Whose turn it is in `encounter`, as `viewer` sees it: the one source
+    /// of that answer for the turn rule (#208, ADR 0018). The GM sees the
+    /// full order. A non-GM viewer sees the current combatant of their copy
+    /// ([`Self::encounter_for_players`]), so this is `None` when they get no
+    /// copy, and also while a combatant left out of it has the turn (ADR
+    /// 0019: no one is marked for them then). A `turn_index` that points at
+    /// nobody (a seed encounter is not validated) is `None` too.
+    pub(crate) fn turn_token_for<'a>(
+        &self,
+        encounter: &'a Encounter,
+        viewer: &Viewer,
+    ) -> Option<&'a str> {
+        // The same answer as reading the current combatant of
+        // `encounter_for_players`, without building the copy: the full
+        // order's current combatant is in the copy exactly when it is
+        // visible, and then it is the copy's current one.
+        // `turn_token_for_matches_the_players_copy` pins the two together.
+        let current = encounter.combatants.get(encounter.turn_index as usize)?;
+        (viewer.is_gm() || self.combatant_visible_to_players(&current.token_id))
+            .then_some(current.token_id.as_str())
+    }
+
     /// Everything `viewer` may see, as of the current `seq`.
     pub fn snapshot_for(&self, viewer: &Viewer) -> Snapshot {
         Snapshot {
