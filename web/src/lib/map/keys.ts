@@ -116,3 +116,19 @@ export function createStepThrottle(
 		return 'sent';
 	};
 }
+
+/**
+ * Decides when a step held back as not allowed (#208) shows its notice: once per key hold, the
+ * way one refusal from the server would show, not again for each of the key's repeats. Call it
+ * for every step a key press asks for, with `refused` true when the step was held back. A fresh
+ * press starts a new hold, so the next hold shows the notice again. Returns true to show it.
+ */
+export function createHoldNotice(): (key: string, repeat: boolean, refused: boolean) => boolean {
+	let shownFor: string | null = null;
+	return (key, repeat, refused) => {
+		if (!repeat) shownFor = null;
+		if (!refused || shownFor === key) return false;
+		shownFor = key;
+		return true;
+	};
+}
