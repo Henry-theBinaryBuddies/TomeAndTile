@@ -17,16 +17,22 @@
 		keepTargeting,
 		limitWarning,
 		liveState,
+		ordinal,
 		pickCount,
+		pickHint,
 		pickToken,
+		picksFull,
 		picksTargets,
 		removePick,
 		selectActingToken,
 		selectCreature,
 		selectedChoice,
+		sentSlotLevel,
+		setCastLevel,
 		setMode,
 		sheetChoices,
 		sheetSelection,
+		spellSlotsView,
 		startTargeting,
 		statBlockView,
 		targetingSession,
@@ -87,12 +93,23 @@
 		untrack(() => (editing = false));
 	});
 	const groups = $derived(creature ? abilityGroups(creature, live) : []);
+	// The Spell slots row: one chip per level, from the token's own pools when this viewer may see them.
+	const slotChips = $derived(creature ? spellSlotsView(creature, live) : []);
 	const canAct = $derived(actingId !== null);
 
 	// ---- targeting ----
 	// Kept in a shared store, not here: the map adds picks too, and on a phone this panel is
 	// closed (unmounted) while the person taps the map.
 	const targeting = $derived($targetingSession?.state ?? null);
+	// What the ability being aimed will spend at the chosen level, read from the current list so it
+	// follows an update.
+	const spendText = $derived.by(() => {
+		if (!targeting) return '';
+		const aimed = groups.flatMap((g) => g.abilities).find((a) => a.abilityId === targeting.abilityId);
+		if (!aimed) return '';
+		if (targeting.castLevel === aimed.ownLevel) return aimed.spendText;
+		return aimed.levelChoices.find((c) => c.level === targeting.castLevel)?.spendText ?? '';
+	});
 	let startedFrom = '';
 	let wasTargeting = false;
 	let sentId = $state<string | null>(null);
@@ -155,7 +172,8 @@
 			sourceTokenId: actingId,
 			abilityId: targeting.abilityId,
 			targetTokenIds: picksTargets(targeting) ? [...targeting.picks] : [],
-			mode: targeting.mode
+			mode: targeting.mode,
+			slotLevel: sentSlotLevel(targeting)
 		});
 		stop();
 	}
@@ -232,20 +250,34 @@
 			>
 				<h3 id="targeting-title">{targeting.abilityName}</h3>
 
+				{#if targeting.levelChoices.length > 1}
+					<label class="picker">
+						<span>Cast at level</span>
+						<select
+							value={String(targeting.castLevel)}
+							onchange={(e) => {
+								const level = Number(e.currentTarget.value);
+								updateTargeting((t) => setCastLevel(t, level));
+							}}
+						>
+							{#each targeting.levelChoices as level (level)}
+								<option value={String(level)}>{ordinal(level)}</option>
+							{/each}
+						</select>
+					</label>
+				{/if}
+
 				{#if picksTargets(targeting)}
-					<p class="hint">
-						{targeting.ordered
-							? `Pick a target for each attack, in order. The same target can be picked again.`
-							: 'Pick one or more targets.'}
-						{targeting.targetText ? `${targeting.targetText}.` : ''}
-					</p>
+					<p class="hint">{pickHint(targeting)}</p>
 					<ul class="tokens" aria-label="Tokens on this map">
 						{#each sceneTokens as token (token.tokenId)}
 							{@const count = pickCount(targeting, token.tokenId)}
 							<li>
+								<!-- At the limit, an unpicked token adds nothing: aria-disabled keeps it focusable. -->
 								<button
 									type="button"
 									aria-pressed={targeting.ordered ? undefined : count > 0}
+									aria-disabled={count === 0 && picksFull(targeting) ? 'true' : undefined}
 									class:picked={count > 0}
 									onclick={() => updateTargeting((t) => pickToken(t, token.tokenId))}
 								>
@@ -287,6 +319,8 @@
 						</label>
 					{/each}
 				</fieldset>
+
+				{#if spendText}<p class="spend">{spendText}</p>{/if}
 
 				<p class="warn" role="status" aria-live="polite">{warning}</p>
 
@@ -353,6 +387,26 @@
 
 		{#if current.tokens.length === 0}
 			<p class="note">This character has no token on the map yet, so its abilities cannot be used.</p>
+		{/if}
+
+		{#if slotChips.length > 0}
+			<section class="slots" aria-labelledby="slots-title">
+				<h3 id="slots-title">Spell slots</h3>
+				<ul class="chips">
+					{#each slotChips as chip (chip.key)}
+						<li class="chip" class:spent={chip.live && chip.current === 0}>
+							<span class="sr-only">{chip.text}</span>
+							<span aria-hidden="true" class="chip-name">{chip.name}</span>
+							{#if chip.pips.length > 0}
+								<span aria-hidden="true" class="pips">
+									{#each chip.pips as filled, i (i)}<span class="pip" class:filled></span>{/each}
+								</span>
+							{/if}
+							<span aria-hidden="true" class="chip-count">{chip.live ? `${chip.current}/${chip.max}` : `up to ${chip.max}`}</span>
+						</li>
+					{/each}
+				</ul>
+			</section>
 		{/if}
 
 		{#each groups as group (group.cost)}
@@ -490,9 +544,59 @@
 		font-size: 0.85rem;
 	}
 	.group h3,
+	.slots h3,
 	.targeting h3 {
 		margin: 0.4rem 0 0.2rem;
 		font-size: 0.95rem;
+	}
+	/* The Spell slots row: one chip per level. A filled dot is a slot left, a hollow ring one used;
+	   the count says the same in numbers, so colour is never the only cue. */
+	.chips {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+	}
+	.chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4rem;
+		padding: 0.2rem 0.6rem;
+		background: var(--panel-head);
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		font-size: 0.85rem;
+	}
+	.chip.spent {
+		border-style: dashed;
+	}
+	.chip-name {
+		font-weight: 600;
+	}
+	.pips {
+		display: inline-flex;
+		gap: 0.2rem;
+	}
+	.pip {
+		box-sizing: border-box;
+		width: 0.65rem;
+		height: 0.65rem;
+		border: 2px solid var(--accent);
+		border-radius: 50%;
+	}
+	.pip.filled {
+		background: var(--accent);
+	}
+	.chip-count {
+		color: var(--muted);
+		font-variant-numeric: tabular-nums;
+	}
+	.spend {
+		margin: 0;
+		font-size: 0.9rem;
+		overflow-wrap: anywhere;
 	}
 	.abilities {
 		list-style: none;

@@ -2,6 +2,29 @@
 
 Newest entry first. Format in [README.md](README.md).
 
+## 2026-12-09 — #160: adaptiveStream/dynacast on by default
+
+**Did:** Checked both open issues assigned to me. #159 (demo campaign) is covered by Henry's
+merged PR #192 (map, portraits, monsters, seed test) — left it open since the issue's own
+acceptance checklist (a real "Plays" run-through, credits in the README) hasn't been ticked off
+by anyone yet, just flagged that the content side looks done. For #160 (camera failed to reach a
+teammate's phone in Henry's live test), applied the smaller of his two code leads: `wrapLiveKitRoom`
+built `new Room()` with every option at its library default, so `adaptiveStream` and `dynacast`
+were both off — meaning a publisher on a weak uplink had to push full resolution/bitrate to every
+subscriber regardless of their tile size or whether anyone was even viewing that stream. Turned
+both on in `web/media/room.ts`. Confirmed the module's own 67 tests still pass.
+**Directed Claude to:** Read issue #160 and Henry's diagnostic comment on it, make the fix inside
+`web/media/` only, and leave `web/src/lib/video/view.ts`/`VideoPanel.svelte` (Danny's area) alone.
+**Learned:** This is a real, defensible fix (these are the two settings LiveKit's own docs
+recommend for exactly this symptom) but not a confirmed root cause — nobody ran the live test
+again after changing it. Henry's comment also asked specific questions only I can answer (did the
+browser prompt for camera permission, was there a red error banner, was the tab backgrounded) —
+Claude can't answer those from the code, so they're still open on the issue.
+**Blocked on / next:** Needs another live-device round to see if it actually helped. Separately,
+`view.ts`'s `failureText()` only ever shows a generic category and throws away the real
+`failure.message` — worth a "Contract/UX change request" issue for Danny so a future failure like
+this one is easier to diagnose without guessing, but that's his file to edit, not mine.
+
 ## 2026-12-02 — #107: Henry's PR #187 review
 
 **Did:** Henry ran probe tests against the reconnect/reload code and found five real bugs: Join

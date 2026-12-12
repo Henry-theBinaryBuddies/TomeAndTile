@@ -43,17 +43,12 @@ describe('layout store', () => {
 		expect(get(createLayoutStore(throwing)).panels.chat.placement).toBe('right');
 	});
 
-	it('re-clamps a dock size saved on a bigger screen when the window is measured', () => {
+	it('does not save a squeezed dock size when the window is measured small', () => {
 		const storage = fakeStorage(JSON.stringify({ panels: {}, docks: { left: 1044 } }));
 		const store = createLayoutStore(storage);
-		const small = { width: 1280, height: 720 };
+		store.clamp({ width: 683, height: 325 });
 		expect(get(store).docks.left).toBe(1044);
-		store.clamp(small);
-		expect(get(store).docks.left + get(store).docks.right).toBeLessThanOrEqual(
-			Math.floor(small.width * 0.7)
-		);
-		// The clamped size is what is saved from then on.
-		expect(get(createLayoutStore(storage)).docks.left).toBe(get(store).docks.left);
+		expect(get(createLayoutStore(storage)).docks.left).toBe(1044);
 	});
 
 	it('counts a divider drag from where it began, so going past a limit and back stays in step', () => {

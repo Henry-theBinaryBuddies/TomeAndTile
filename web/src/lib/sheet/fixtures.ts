@@ -21,6 +21,19 @@ export function loadCharacter(name: string): Creature {
 	return fromJson(CreatureSchema, JSON.parse(characters[path]) as JsonValue);
 }
 
+const anvil = import.meta.glob('../../../../contracts/fixtures/anvil/*.json', {
+	query: '?raw',
+	import: 'default',
+	eager: true
+}) as Record<string, string>;
+
+/** One of the demo party's Adventurer's Anvil exports (contracts/fixtures/anvil), as a `Creature`. */
+export function loadAnvilCharacter(name: string): Creature {
+	const path = Object.keys(anvil).find((p) => p.endsWith(`/${name}.json`));
+	if (!path) throw new Error(`no Anvil fixture named ${name}`);
+	return fromJson(CreatureSchema, JSON.parse(anvil[path]) as JsonValue);
+}
+
 export function loadPregenTable(): Snapshot {
 	return fromJson(SnapshotSchema, JSON.parse(pregenTable) as JsonValue);
 }

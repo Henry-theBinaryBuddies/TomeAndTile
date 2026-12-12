@@ -31,10 +31,10 @@ use tokio_tungstenite::tungstenite::Message;
 use tt_contracts::v1::{
     client_message, effect_step, event, intent, server_message, Ability, AbilityScore, ChatIntent,
     ClientMessage, CreateTokenIntent, Creature, EffectStep, EndEncounterIntent, EndTurnIntent,
-    Event, FlatStep, Hello, Intent, MediaTokenRequest, MoveTokenIntent, RemoveTokenIntent, Role,
-    RollDiceIntent, RollMode, RollResult, RollVisibility, SaveStep, SetConditionsIntent,
-    SetHitPointsIntent, SetInitiativeIntent, StartEncounterIntent, TargetShape, Targeting, Token,
-    UndoIntent, UseAbilityIntent, Vec2, Warning,
+    Event, FlatStep, Hello, Intent, MediaTokenRequest, MoveTokenIntent, PingIntent,
+    RemoveTokenIntent, Role, RollDiceIntent, RollMode, RollResult, RollVisibility, SaveStep,
+    SetConditionsIntent, SetHitPointsIntent, SetInitiativeIntent, StartEncounterIntent,
+    TargetShape, Targeting, Token, UndoIntent, UseAbilityIntent, Vec2, Warning,
 };
 use tt_mock_server::parity::ParityGame;
 use tt_server::auth::AuthMode;
@@ -153,6 +153,45 @@ fn ua(src: &str, ab: &str, targets: &[&str]) -> Option<intent::Kind> {
     }))
 }
 
+fn ua_at(src: &str, ab: &str, targets: &[&str], slot_level: u32) -> Option<intent::Kind> {
+    Some(intent::Kind::UseAbility(UseAbilityIntent {
+        source_token_id: src.into(),
+        ability_id: ab.into(),
+        target_token_ids: targets.iter().map(|s| s.to_string()).collect(),
+        slot_level,
+        ..Default::default()
+    }))
+}
+
+/// Four party tokens, one more than bless and magic missile allow.
+const FOUR: [&str; 4] = [
+    "token-brannoch",
+    "token-tamsin",
+    "token-korvath",
+    "token-ilvaren",
+];
+
+/// Spell levels on the seed's spells (#210; the seed has none yet): bless
+/// 1st (+1 target per level), cure wounds 1st (Maribel and Korvath), cure
+/// wounds at 2nd 2nd, magic missile 1st, scorching ray 2nd.
+fn levelled(cs: &mut [Creature]) {
+    for (creature, ability, level, extra) in [
+        ("creature-maribel", "bless", 1, 1),
+        ("creature-maribel", "cure-wounds", 1, 0),
+        ("creature-maribel", "cure-wounds-2", 2, 0),
+        ("creature-korvath", "cure-wounds", 1, 0),
+        ("creature-ilvaren", "magic-missile", 1, 0),
+        ("creature-ilvaren", "scorching-ray", 2, 0),
+    ] {
+        let a = ability_mut(cs, creature, ability);
+        a.spell_level = level;
+        a.targeting
+            .as_mut()
+            .expect("targeting")
+            .extra_targets_per_slot_level = extra;
+    }
+}
+
 fn ua_mode(src: &str, ab: &str, targets: &[&str], mode: RollMode) -> Option<intent::Kind> {
     Some(intent::Kind::UseAbility(UseAbilityIntent {
         source_token_id: src.into(),
@@ -214,6 +253,13 @@ fn set_init(t: &str, i: i32, o: u32) -> Option<intent::Kind> {
 
 fn undo(seq: u64) -> Option<intent::Kind> {
     Some(intent::Kind::Undo(UndoIntent { event_seq: seq }))
+}
+
+fn ping(level: &str, at: Option<(f32, f32)>) -> Option<intent::Kind> {
+    Some(intent::Kind::Ping(PingIntent {
+        level_id: level.into(),
+        position: at.map(|(x, y)| Vec2 { x, y }),
+    }))
 }
 
 fn create(c: &str, ctrl: &[&str], pos: Option<(f32, f32)>) -> Option<intent::Kind> {
@@ -893,7 +939,7 @@ fn scenarios() -> Vec<Scenario> {
             ],
         ),
         s(
-            "Q07 hidden goblin: an encounter with it hides every roll and the encounter",
+            "Q07 hidden goblin: players see the encounter without it",
             &c0,
             |_, t| hide(t, "token-goblin"),
             vec![
@@ -945,6 +991,42 @@ fn scenarios() -> Vec<Scenario> {
                 (PL, end_turn("$ENC")),
                 (PL, ua("token-brannoch", "longsword", &["token-goblin"])),
                 (PL, mv("token-brannoch", vec![(0.0, 0.0)], "")),
+            ],
+        ),
+        s(
+            "Q12 hidden goblin and aria: the fight stops on a hidden turn",
+            &c0,
+            |_, t| {
+                hide(t, "token-goblin");
+                hide(t, "token-aria");
+            },
+            vec![
+                // All roll 1: brannoch 3, goblin 3 (after brannoch by list
+                // order), aria 1. The player has brannoch alone.
+                (GM, start(&["token-brannoch", "token-goblin", "token-aria"])),
+                // To the goblin: the player's turn index is one past the end.
+                (PL, end_turn("$ENC")),
+                // The goblin keeps its place and the turn: nothing for the player.
+                (GM, set_init("token-goblin", 2, 0)),
+                // Goblin to aria, both hidden: nothing for the player.
+                (GM, end_turn("$ENC")),
+                // The player controls aria but cannot end its hidden turn.
+                (PL, end_turn("$ENC")),
+            ],
+        ),
+        s(
+            "Q13 hidden goblin first: the players' copy is renumbered",
+            &c0,
+            |_, t| hide(t, "token-goblin"),
+            vec![
+                // All roll 1: goblin 3 (before brannoch by list order),
+                // brannoch 3, aria 1. Full order goblin 0, brannoch 1, aria 2;
+                // the player's copy is brannoch 0, aria 1, turn past the end.
+                (GM, start(&["token-goblin", "token-brannoch", "token-aria"])),
+                // Goblin to brannoch: full turn 1, the player's turn 0.
+                (GM, end_turn("$ENC")),
+                // Brannoch to aria: full turn 2, the player's turn 1.
+                (GM, end_turn("$ENC")),
             ],
         ),
         // ---- MoveTokenIntent
@@ -1043,6 +1125,50 @@ fn scenarios() -> Vec<Scenario> {
                 (PL, mv("token-aria", vec![], "")),
                 (PL, mv("token-aria", vec![(f32::NAN, 1.0)], "")),
                 (PL, mv("token-aria", vec![(1.0, 1.0)], "nope")),
+            ],
+        ),
+        // #208 (ADR 0018): a player moves a combatant only on its turn.
+        s(
+            "M10 player: combatants move only on their turn",
+            &c0,
+            none,
+            vec![
+                // All roll 1: goblin 3, brannoch 3 (after the goblin by list
+                // order), aria 1. The player has brannoch, aria and tamsin.
+                (GM, start(&["token-goblin", "token-brannoch", "token-aria"])),
+                (PL, mv("token-brannoch", vec![(315.0, 315.0)], "")),
+                (PL, mv("token-aria", vec![(105.0, 175.0)], "")),
+                // Tamsin is not in the fight.
+                (PL, mv("token-tamsin", vec![(175.0, 245.0)], "")),
+                (GM, mv("token-brannoch", vec![(315.0, 175.0)], "")),
+                (GM, end_turn("$ENC")),
+                (PL, mv("token-brannoch", vec![(315.0, 245.0)], "")),
+                (PL, mv("token-aria", vec![(105.0, 175.0)], "")),
+                (GM, end_enc("$ENC")),
+                (PL, mv("token-aria", vec![(105.0, 175.0)], "")),
+            ],
+        ),
+        s(
+            "M11 player: permission, then the turn, then the path",
+            &c0,
+            none,
+            vec![
+                (GM, start(&["token-goblin", "token-brannoch"])),
+                (PL, mv("token-goblin", vec![(385.0, 315.0)], "")),
+                (PL, mv("token-brannoch", vec![], "")),
+            ],
+        ),
+        s(
+            "M12 hidden goblin's turn: no player combatant moves",
+            &c0,
+            |_, t| hide(t, "token-goblin"),
+            vec![
+                (GM, start(&["token-goblin", "token-brannoch", "token-aria"])),
+                (PL, mv("token-brannoch", vec![(315.0, 315.0)], "")),
+                (PL, mv("token-aria", vec![(105.0, 175.0)], "")),
+                (GM, end_turn("$ENC")),
+                (PL, mv("token-brannoch", vec![(315.0, 315.0)], "")),
+                (PL, mv("token-aria", vec![(105.0, 175.0)], "")),
             ],
         ),
         // ---- CreateTokenIntent
@@ -1404,6 +1530,74 @@ fn scenarios() -> Vec<Scenario> {
             none,
             vec![(PL, end_enc("nope")), (GM, end_enc("nope"))],
         ),
+        // ---- Levelled spells (#210, ADR 0020)
+        s(
+            "L01 bless on four targets at its own level: over_target_limit, GM too",
+            &c0,
+            |cs, _| levelled(cs),
+            vec![
+                (PL, ua("token-maribel", "bless", &FOUR)),
+                (GM, ua("token-maribel", "bless", &FOUR)),
+                (PL, ua("token-maribel", "bless", &["a", "b", "c", "d"])),
+                (PL, ua("token-maribel", "bless", &FOUR[..3])),
+            ],
+        ),
+        s(
+            "L02 bless at slot level 2: four targets, a 2nd-level slot spent",
+            &c0,
+            |cs, _| levelled(cs),
+            vec![(PL, ua_at("token-maribel", "bless", &FOUR, 2))],
+        ),
+        s(
+            "L03 slot level 3 with no 3rd-level slot: bad_slot_level",
+            &c0,
+            |cs, _| levelled(cs),
+            vec![(PL, ua_at("token-maribel", "bless", &FOUR[..1], 3))],
+        ),
+        s(
+            "L04 cure wounds with the 1st-level slots used up: refused",
+            &c19,
+            |cs, _| levelled(cs),
+            vec![
+                (PL, ua("token-korvath", "cure-wounds", &["token-tamsin"])),
+                (PL, ua("token-korvath", "cure-wounds", &["token-tamsin"])),
+                (PL, ua("token-korvath", "cure-wounds", &["token-tamsin"])),
+                (PL, ua("token-korvath", "cure-wounds", &["token-tamsin"])),
+            ],
+        ),
+        s(
+            "L05 slot levels below the spell, above 9, on a non-spell",
+            &c0,
+            |cs, _| levelled(cs),
+            vec![
+                (
+                    PL,
+                    ua_at("token-maribel", "cure-wounds-2", &["token-tamsin"], 1),
+                ),
+                (
+                    PL,
+                    ua_at("token-maribel", "cure-wounds", &["token-tamsin"], 10),
+                ),
+                (
+                    GM,
+                    ua_at(
+                        "token-maribel",
+                        "cantrip-sacred-flame",
+                        &["token-goblin"],
+                        1,
+                    ),
+                ),
+            ],
+        ),
+        s(
+            "L06 magic missile on four targets refused; scorching ray ignores extras",
+            &c0,
+            |cs, _| levelled(cs),
+            vec![
+                (PL, ua("token-ilvaren", "magic-missile", &FOUR)),
+                (PL, ua("token-ilvaren", "scorching-ray", &FOUR)),
+            ],
+        ),
         // ---- Undo
         // Not here: undoing an older group. The mock undoes only the latest
         // group (and has no dependency check); see its README.
@@ -1460,6 +1654,34 @@ fn scenarios() -> Vec<Scenario> {
             ],
         ),
         s("X09 a player undoes", &c0, none, vec![(PL, undo(1))]),
+        // ---- Pings (#218). The four player pings run well inside one
+        // PING_WINDOW_MS on the mock's clock; the real side's is fixed.
+        s(
+            "P01 pings reach both viewers; refusals; not undoable",
+            &c0,
+            none,
+            vec![
+                (PL, ping("level-ground", Some((140.0, -35.5)))),
+                (GM, ping("level-ground", Some((0.0, 0.0)))),
+                (GM, ping("nope", Some((0.0, 0.0)))),
+                (PL, ping("level-ground", None)),
+                (PL, ping("level-ground", Some((f32::NAN, 0.0)))),
+                (PL, ping("level-ground", Some((0.0, 2_000_000.0)))),
+                (GM, undo(1)),
+            ],
+        ),
+        s(
+            "P02 rapid pings are throttled per member",
+            &c0,
+            none,
+            vec![
+                (PL, ping("level-ground", Some((1.0, 1.0)))),
+                (PL, ping("level-ground", Some((2.0, 2.0)))),
+                (PL, ping("level-ground", Some((3.0, 3.0)))),
+                (PL, ping("level-ground", Some((4.0, 4.0)))),
+                (GM, ping("level-ground", Some((5.0, 5.0)))),
+            ],
+        ),
         // ---- Intents with no kind
         s(
             "N01 an intent with no kind",
@@ -1946,6 +2168,104 @@ fn the_scenarios_cover_the_items_of_the_issue() {
     assert!(run("M06 ").contains("REJECTED path_too_long"));
     assert!(run("M05c").contains("REJECTED bad_coordinate"));
     assert!(run("M04 ").contains("REJECTED unknown_level"));
+    // #208: out-of-turn moves, the refusal order, and a hidden turn.
+    let t = run("M10 ");
+    for (step, result) in [
+        ("step2 ", "REJECTED not_your_turn"),
+        ("step3 ", "REJECTED not_your_turn"),
+        ("step4 ", "ok, 1 events"),
+        ("step5 ", "ok, 1 events"),
+        ("step7 ", "ok, 1 events"),
+        ("step8 ", "REJECTED not_your_turn"),
+        ("step10 ", "ok, 1 events"),
+    ] {
+        let line = t.lines().find(|l| l.starts_with(step)).expect("step");
+        assert!(
+            line.contains(result),
+            "{step}: {line}
+{t}"
+        );
+    }
+    let t = run("M11 ");
+    assert!(
+        t.contains("step2 mock-player: REJECTED not_permitted"),
+        "{t}"
+    );
+    assert!(
+        t.contains("step3 mock-player: REJECTED not_your_turn"),
+        "{t}"
+    );
+    let t = run("M12 ");
+    assert!(
+        t.contains("step2 mock-player: REJECTED not_your_turn"),
+        "{t}"
+    );
+    assert!(
+        t.contains("step3 mock-player: REJECTED not_your_turn"),
+        "{t}"
+    );
+    assert!(!t.contains("step5 mock-player: REJECTED"), "{t}");
+    assert!(
+        t.contains("step6 mock-player: REJECTED not_your_turn"),
+        "{t}"
+    );
+    // #210: levelled spells, refusals before anything is rolled.
+    let t = run("L01 ");
+    for step in ["step1 mock-player", "step2 mock-gm", "step3 mock-player"] {
+        assert!(
+            t.contains(&format!("{step}: REJECTED over_target_limit")),
+            "{step}: {t}"
+        );
+    }
+    assert!(t.contains("step4 mock-player: ok"), "{t}");
+    // Maribel's slots: 1st untouched (4), 2nd down from 2 to 1.
+    assert!(
+        run("L02 ").contains("res[(\"spell_slot_1\", 4, 4), (\"spell_slot_2\", 1, 2)]"),
+        "{}",
+        run("L02 ")
+    );
+    assert!(run("L03 ").contains("step1 mock-player: REJECTED bad_slot_level"));
+    let t = run("L04 ");
+    assert!(t.contains("step3 mock-player: ok"), "{t}");
+    assert!(
+        t.contains("step4 mock-player: REJECTED bad_slot_level"),
+        "{t}"
+    );
+    let t = run("L05 ");
+    assert!(
+        t.contains("step1 mock-player: REJECTED bad_slot_level"),
+        "{t}"
+    );
+    assert!(
+        t.contains("step2 mock-player: REJECTED bad_slot_level"),
+        "{t}"
+    );
+    assert!(t.contains("step3 mock-gm: REJECTED bad_slot_level"), "{t}");
+    let t = run("L06 ");
+    assert!(
+        t.contains("step1 mock-player: REJECTED over_target_limit"),
+        "{t}"
+    );
+    assert!(t.contains("W[\"extra_targets_ignored\"]"), "{t}");
+    // #218: a ping goes to both viewers, its refusals, not undoable, and
+    // the fourth quick ping of one member is throttled.
+    let t = run("P01 ");
+    assert!(t.contains("step1 mock-player: ok, 1 events"), "{t}");
+    assert!(t.contains("| pinged level-ground"), "{t}");
+    assert!(t.contains("step3 mock-gm: REJECTED unknown_level"), "{t}");
+    assert!(
+        t.contains("step4 mock-player: REJECTED bad_coordinate"),
+        "{t}"
+    );
+    assert!(t.contains("step7 mock-gm: REJECTED not_undoable"), "{t}");
+    assert!(!t.contains("PL hidden"), "{t}");
+    let t = run("P02 ");
+    assert!(t.contains("step3 mock-player: ok"), "{t}");
+    assert!(
+        t.contains("step4 mock-player: REJECTED ping_throttled"),
+        "{t}"
+    );
+    assert!(t.contains("step5 mock-gm: ok"), "{t}");
     assert!(run("C01 ").contains("REJECTED empty_chat"));
     assert!(run("E02 ").contains("REJECTED not_permitted"));
     assert!(run("N01 ").contains("REJECTED malformed_intent"));
@@ -1954,6 +2274,55 @@ fn the_scenarios_cover_the_items_of_the_issue() {
     // Hidden information: the player sees nothing of the hidden goblin.
     let t = run("Q01 ");
     assert!(t.contains("PL hidden"), "{t}");
+    // #207: the player's copy leaves the hidden goblin out.
+    let t = run("Q07 ");
+    assert!(
+        t.contains("PL seq3 by mock-gm intent'step1' scene'scene-mock' W[] | encounter $ENC scenescene-mock round1 turn0 [(\"token-brannoch\", 3, 0)]"),
+        "{t}"
+    );
+    // #207: a hidden turn points past the end of the player's copy, and the
+    // updates that leave it unchanged are withheld.
+    let t = run("Q12 ");
+    let lines: Vec<&str> = t.lines().collect();
+    let after = |step: &str| {
+        let i = lines
+            .iter()
+            .position(|l| l.starts_with(step))
+            .unwrap_or_else(|| panic!("no {step} in {t}"));
+        lines[i + 2]
+    };
+    assert_eq!(after("step3 "), "  PL hidden", "{t}");
+    assert_eq!(after("step4 "), "  PL hidden", "{t}");
+    assert!(
+        t.contains("step5 mock-player: REJECTED not_permitted"),
+        "{t}"
+    );
+    let player = t
+        .split("final snapshot for mock-player")
+        .nth(1)
+        .expect("the player's snapshot");
+    assert!(
+        player.contains("encounter $ENC scenescene-mock round1 turn1 [(\"token-brannoch\", 3, 0)]"),
+        "{t}"
+    );
+    // #207: a visible combatant after a hidden one is renumbered in the
+    // player's copy, and the turn index is remapped to its place there.
+    let t = run("Q13 ");
+    let gm_enc = |turn: u32| {
+        format!("GM seq{} by mock-gm intent'step{}' scene'scene-mock' W[] | encounter $ENC scenescene-mock round1 turn{turn} [(\"token-goblin\", 3, 0), (\"token-brannoch\", 3, 1), (\"token-aria\", 1, 2)]", turn + 4, turn + 1)
+    };
+    let pl_enc = |seq: u32, turn: u32| {
+        format!("PL seq{seq} by mock-gm intent'step{}' scene'scene-mock' W[] | encounter $ENC scenescene-mock round1 turn{turn} [(\"token-brannoch\", 3, 0), (\"token-aria\", 1, 1)]", seq - 3)
+    };
+    // The goblin's turn: past the end of the player's copy.
+    assert!(t.contains(&gm_enc(0)), "{t}");
+    assert!(t.contains(&pl_enc(4, 2)), "{t}");
+    // Brannoch's turn: full order 1 and turn 1, the player's order 0 and turn 0.
+    assert!(t.contains(&gm_enc(1)), "{t}");
+    assert!(t.contains(&pl_enc(5, 0)), "{t}");
+    // Aria's turn: full turn 2, the player's turn 1.
+    assert!(t.contains(&gm_enc(2)), "{t}");
+    assert!(t.contains(&pl_enc(6, 1)), "{t}");
 }
 
 // ------------------------------------------------------- the wire, both sides
@@ -2018,6 +2387,8 @@ async fn wire_replies(addr: SocketAddr, token: &str) -> Vec<(String, String)> {
         match message {
             server_message::Kind::Snapshot(_) => snapshot_seen = true,
             server_message::Kind::IntentRejected(r) => replies.push((r.code, r.client_intent_id)),
+            // Both servers send these on a joined connection (#209).
+            server_message::Kind::Heartbeat(_) => {}
             other => panic!("unexpected message {other:?}"),
         }
     }

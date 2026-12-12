@@ -21,6 +21,7 @@
 		moveChanges,
 		parseInitiative,
 		rowKeys,
+		rowLabel,
 		turnAnnouncement,
 		turnKey,
 		type MoveDirection,
@@ -193,7 +194,7 @@
 				{@const short = shortList(list.items)}
 				<li class:current={row.current} aria-current={row.current ? 'true' : undefined}>
 					{#if row.current}<span class="marker" aria-hidden="true">▶</span>{/if}
-					<span class="name">{row.name}</span>
+					<span class="name">{rowLabel(row)}</span>
 					{#if row.current && myTurnName}<span class="you">Your turn</span>{/if}
 					{#if editingOrder && gmEncounter}
 						<form

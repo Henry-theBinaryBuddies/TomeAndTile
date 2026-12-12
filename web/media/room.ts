@@ -109,8 +109,15 @@ export interface RoomLike {
 	dispose(): void;
 }
 
+// Issue #160: the first live-device check found the camera never reaching a weak-uplink phone.
+// Both are off by default in livekit-client — adaptiveStream caps a subscriber's received
+// resolution to what their tile actually renders, and dynacast stops publishing a simulcast
+// layer nobody is subscribed to, so a phone on a bad connection no longer has to push full
+// quality to every viewer regardless of their tile size.
+const DEFAULT_ROOM_OPTIONS = { adaptiveStream: true, dynacast: true };
+
 /** Wraps a real `livekit-client` `Room` as a `RoomLike`. */
-export function wrapLiveKitRoom(room: Room = new Room()): RoomLike {
+export function wrapLiveKitRoom(room: Room = new Room(DEFAULT_ROOM_OPTIONS)): RoomLike {
 	const findParticipant = (participantId: string): Participant | LocalParticipant | undefined =>
 		room.localParticipant.identity === participantId
 			? room.localParticipant

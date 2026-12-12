@@ -22,6 +22,7 @@ import {
 	Role,
 	RollResultSchema,
 	SceneSchema,
+	HeartbeatSchema,
 	ServerMessageSchema,
 	SnapshotSchema,
 	TokenMovedSchema,
@@ -238,6 +239,10 @@ export function rejectedFrame(clientIntentId: string, code: string): ArrayBuffer
 			value: create(IntentRejectedSchema, { clientIntentId, code, message: 'text' })
 		}
 	});
+}
+
+export function heartbeatFrame(): ArrayBuffer {
+	return frame({ kind: { case: 'heartbeat', value: create(HeartbeatSchema, {}) } });
 }
 
 export function mediaTokenFrame(token = 'jwt'): ArrayBuffer {

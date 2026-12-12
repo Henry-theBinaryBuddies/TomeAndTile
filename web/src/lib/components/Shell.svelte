@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { getGameClient } from '../net';
 	import { layout } from '../layout/store';
+	import { installPinchGuard } from '../layout/pinch';
 	import { floatingPanels } from '../layout/model';
 	import { isPhone, viewportSize } from '../layout/viewport';
 	import ConditionAnnouncer from './ConditionAnnouncer.svelte';
@@ -23,7 +24,11 @@
 		getGameClient().connect();
 	});
 
-	// Keep floating panels on screen when the window shrinks.
+	// A touchpad pinch zooms the map and never the page, so the panels cannot be squeezed by it.
+	onMount(() => installPinchGuard(window));
+
+	// Keep floating panels on screen when the window shrinks. Dock sizes are not saved squeezed:
+	// DockRegion clamps them when it draws.
 	$effect(() => {
 		layout.clamp($viewportSize);
 	});

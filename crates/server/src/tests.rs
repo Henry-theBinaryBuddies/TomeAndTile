@@ -782,7 +782,7 @@ fn new_controller_gets_the_creature_sheet() {
 }
 
 #[test]
-fn encounters_with_hidden_combatants_are_gm_only() {
+fn encounters_whose_combatants_are_all_hidden_or_missing_are_gm_only() {
     let mut c = campaign();
     let enc = |token: &str| Encounter {
         encounter_id: format!("e-{token}"),
@@ -3623,12 +3623,15 @@ mod encountering {
         intent_of(intent::Kind::Undo(pb::UndoIntent { event_seq: seq }))
     }
 
-    /// The test campaign plus t-bob (bob, creature c-bob). Initiative
-    /// bonuses: c-alice +2, c-goblin 0, c-bob 0, c-hidden 0.
+    /// The test campaign plus t-bob (bob, creature c-bob) and a second
+    /// hidden token, t-hidden2 (creature c-hidden). Initiative bonuses:
+    /// c-alice +2, c-goblin 0, c-bob 0, c-hidden 0.
     fn world() -> Campaign {
         let mut c = campaign();
         c.tokens
             .push(token("t-bob", "c-bob", &["bob"], false, 245.0));
+        c.tokens
+            .push(token("t-hidden2", "c-hidden", &[], true, 595.0));
         for cr in &mut c.creatures {
             cr.initiative_bonus = if cr.creature_id == "c-alice" { 2 } else { 0 };
         }
@@ -3757,22 +3760,34 @@ mod encountering {
             timers_of(upserted(&gm_copy)),
             [("t-hidden", "enc-1", 3, true)]
         );
+        // Players have a copy of the encounter (t-alice is visible, #207),
+        // so its id stays; the hidden source does not.
         let seen = c.event_for(&events[0], &alice).unwrap();
-        assert_eq!(timers_of(upserted(&seen)), [("", "", 3, true)]);
-        let snap = |v: &Viewer| {
+        assert_eq!(timers_of(upserted(&seen)), [("", "enc-1", 3, true)]);
+        let snap = |c: &Campaign, v: &Viewer| {
             let s = c.snapshot_for(v);
             s.tokens
                 .into_iter()
                 .find(|t| t.token_id == "t-alice")
                 .unwrap()
         };
-        assert_eq!(timers_of(&snap(&gm)), [("t-hidden", "enc-1", 3, true)]);
-        assert_eq!(timers_of(&snap(&alice)), [("", "", 3, true)]);
+        assert_eq!(timers_of(&snap(&c, &gm)), [("t-hidden", "enc-1", 3, true)]);
+        assert_eq!(timers_of(&snap(&c, &alice)), [("", "enc-1", 3, true)]);
         // Bob and the spectator are no different.
         for who in ["bob", "spec"] {
             let v = viewer(&c, who);
-            assert_eq!(timers_of(&snap(&v)), [("", "", 3, true)], "{who}");
+            assert_eq!(timers_of(&snap(&c, &v)), [("", "enc-1", 3, true)], "{who}");
         }
+
+        // Every combatant hidden: players have no copy, so no encounter id.
+        let mut c = world();
+        running(&mut c, &["t-hidden"], 1);
+        timed(&mut c, "t-alice", timer("blinded", "t-hidden", 3, true));
+        let events = run(&mut c, "gm", set_cond("t-alice", &["prone"])).unwrap();
+        let seen = c.event_for(&events[0], &alice).unwrap();
+        assert_eq!(timers_of(upserted(&seen)), [("", "", 3, true)]);
+        assert_eq!(timers_of(&snap(&c, &alice)), [("", "", 3, true)]);
+        assert_eq!(timers_of(&snap(&c, &gm)), [("t-hidden", "enc-1", 3, true)]);
     }
 
     #[test]
@@ -3826,25 +3841,64 @@ mod encountering {
     }
 
     #[test]
-    fn an_encounter_with_a_hidden_combatant_stays_invisible_from_start_to_end() {
+    fn players_get_their_copy_of_an_encounter_with_a_hidden_combatant() {
         let mut c = world();
-        let started = run(&mut c, "gm", start("s1", &["t-alice", "t-hidden"])).unwrap();
-        let (gm, alice) = (viewer(&c, "gm"), viewer(&c, "alice"));
+        // alice 1 + 2 = 3, t-hidden 20: the hidden one acts first.
+        let started = run_with(
+            &mut c,
+            "gm",
+            start("s1", &["t-alice", "t-hidden"]),
+            &mut Scripted::new(&[0, 19]),
+        )
+        .unwrap();
+        assert_eq!(started.len(), 3);
+        assert_eq!(
+            roll_of(&started[0]).visibility,
+            RollVisibility::Public as i32
+        );
+        assert_eq!(
+            roll_of(&started[1]).visibility,
+            RollVisibility::GmOnly as i32
+        );
+        let gm = viewer(&c, "gm");
+        // The GM's events are unchanged.
         for e in &started {
-            assert!(c.event_for(e, &gm).is_some());
-            assert!(c.event_for(e, &alice).is_none(), "{:?}", e.kind);
+            assert_eq!(c.event_for(e, &gm).as_ref(), Some(e));
         }
-        let id = encounter_of(&started[2]).encounter_id.clone();
-        let ended = run(&mut c, "gm", end_enc(&id)).unwrap();
-        assert!(matches!(
-            ended[0].kind,
-            Some(event::Kind::EncounterEnded(_))
-        ));
-        assert!(c.event_for(&ended[0], &gm).is_some());
+        let full = encounter_of(&started[2]).clone();
+        assert_eq!(order_of(&full), ["t-hidden", "t-alice"]);
+        assert_eq!(full.turn_index, 0);
         for who in ["alice", "bob", "spec"] {
-            assert!(c.event_for(&ended[0], &viewer(&c, who)).is_none(), "{who}");
+            let v = viewer(&c, who);
+            assert!(c.event_for(&started[0], &v).is_some(), "{who}");
+            assert!(c.event_for(&started[1], &v).is_none(), "{who}");
+            let seen = c.event_for(&started[2], &v).expect("the players' copy");
+            let copy = encounter_of(&seen);
+            assert_eq!(order_of(copy), ["t-alice"], "{who}");
+            assert_eq!(orders_of(copy), [0], "{who}");
+            // The hidden combatant has the turn: one past the end.
+            assert_eq!((copy.round, copy.turn_index), (1, 1), "{who}");
+            assert_eq!(copy.encounter_id, full.encounter_id);
+            assert_eq!(copy.scene_id, "s1");
+            let snap = c.snapshot_for(&v);
+            assert_eq!(snap.encounters, std::slice::from_ref(copy), "{who}");
+            // Everything else of the event is the same.
+            assert_eq!(seen.seq, started[2].seq);
+            assert_eq!(seen.client_intent_id, started[2].client_intent_id);
         }
-        assert!(c.snapshot_for(&alice).encounters.is_empty());
+        assert_eq!(c.snapshot_for(&gm).encounters, std::slice::from_ref(&full));
+        // A player cannot end the hidden combatant's turn.
+        refuse(
+            &mut c,
+            "alice",
+            end_turn(&full.encounter_id),
+            &mut Scripted::new(&[0]),
+            "not_permitted",
+        );
+        let ended = run(&mut c, "gm", end_enc(&full.encounter_id)).unwrap();
+        for who in ["gm", "alice", "bob", "spec"] {
+            assert!(c.event_for(&ended[0], &viewer(&c, who)).is_some(), "{who}");
+        }
     }
 
     #[test]
@@ -3865,7 +3919,7 @@ mod encountering {
     }
 
     #[test]
-    fn a_recharge_roll_in_an_encounter_with_a_hidden_combatant_is_gm_only() {
+    fn a_visible_owned_creatures_recharge_roll_is_public_with_a_hidden_combatant() {
         let mut c = world();
         c.tokens
             .push(token("t-dragon", "c-dragon", &[], false, 315.0));
@@ -3879,7 +3933,8 @@ mod encountering {
             .iter()
             .find(|e| matches!(e.kind, Some(event::Kind::DiceRolled(_))))
             .expect("a recharge roll");
-        assert_eq!(roll_of(roll).visibility, RollVisibility::GmOnly as i32);
+        assert_eq!(roll_of(roll).visibility, RollVisibility::Public as i32);
+        assert!(c.event_for(roll, &viewer(&c, "bob")).is_some());
     }
 
     #[test]
@@ -3957,25 +4012,186 @@ mod encountering {
     }
 
     #[test]
-    fn a_hidden_token_rolls_gm_only_and_the_encounter_goes_to_the_gm_alone() {
+    fn a_hidden_token_rolls_gm_only_and_a_visible_one_public() {
         let mut c = world();
-        let events = run(&mut c, "gm", start("s1", &["t-alice", "t-hidden"])).unwrap();
-        // One hidden combatant makes every initiative roll GM only (#133).
-        for i in [0, 1] {
-            assert_eq!(
-                roll_of(&events[i]).visibility,
-                RollVisibility::GmOnly as i32
-            );
-        }
+        let events = run(
+            &mut c,
+            "gm",
+            start("s1", &["t-alice", "t-hidden", "t-goblin"]),
+        )
+        .unwrap();
+        // Per token (#207): rolls in list order, then the encounter.
+        let vis: Vec<i32> = events[..3].iter().map(|e| roll_of(e).visibility).collect();
+        assert_eq!(
+            vis,
+            [
+                RollVisibility::Public as i32,
+                RollVisibility::GmOnly as i32,
+                RollVisibility::Public as i32
+            ]
+        );
+        assert!(matches!(
+            events[3].kind,
+            Some(event::Kind::EncounterUpdated(_))
+        ));
         let (gm, alice) = (viewer(&c, "gm"), viewer(&c, "alice"));
-        assert!(c.event_for(&events[0], &alice).is_none());
+        let got: Vec<bool> = events
+            .iter()
+            .map(|e| c.event_for(e, &alice).is_some())
+            .collect();
+        assert_eq!(got, [true, false, true, true]);
+        assert!(events.iter().all(|e| c.event_for(e, &gm).is_some()));
+        // A monster's public initiative roll loses its dice for players.
+        let goblin = c.event_for(&events[2], &alice).unwrap();
+        assert!(roll_of(&goblin).dice.is_empty());
+        assert_eq!(c.snapshot_for(&gm).encounters[0].combatants.len(), 3);
+        assert_eq!(c.snapshot_for(&alice).encounters[0].combatants.len(), 2);
+    }
+
+    #[test]
+    fn players_follow_the_turn_through_a_hidden_combatant_and_a_wrap() {
+        let mut c = world();
+        running(&mut c, &["t-alice", "t-hidden", "t-goblin"], 1);
+        let alice = viewer(&c, "alice");
+        let copy = &c.snapshot_for(&alice).encounters[0];
+        assert_eq!((copy.round, copy.turn_index), (1, 0));
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let events = run(&mut c, "gm", end_turn("enc-1")).unwrap();
+            let mine = c.event_for(&events[0], &alice).expect("alice's copy");
+            let copy = encounter_of(&mine).clone();
+            assert_eq!(order_of(&copy), ["t-alice", "t-goblin"]);
+            assert_eq!(orders_of(&copy), [0, 1]);
+            seen.push((copy.round, copy.turn_index));
+            assert_eq!(c.snapshot_for(&alice).encounters, [copy]);
+        }
+        assert_eq!(seen, [(1, 2), (1, 1), (2, 0)]);
+    }
+
+    #[test]
+    fn ending_a_hidden_turn_is_refused_like_any_other_turn_not_yours() {
+        let mut c = world();
+        running(&mut c, &["t-hidden", "t-goblin", "t-alice"], 1);
+        let mut rng = Scripted::new(&[0]);
+        let hidden = run_with(&mut c, "alice", end_turn("enc-1"), &mut rng).unwrap_err();
+        run(&mut c, "gm", end_turn("enc-1")).unwrap();
+        assert_eq!(c.encounters[0].turn_index, 1, "the goblin's turn");
+        let goblin = run_with(&mut c, "alice", end_turn("enc-1"), &mut rng).unwrap_err();
+        assert_eq!(hidden.code, "not_permitted");
+        assert_eq!(hidden, goblin);
+        // On her own turn she may.
+        run(&mut c, "gm", end_turn("enc-1")).unwrap();
+        run(&mut c, "alice", end_turn("enc-1")).unwrap();
+    }
+
+    /// From t-hidden's turn: the GM ends it (to t-hidden2), sets t-hidden's
+    /// initiative, then t-alice's. Players get only the last update.
+    fn assert_withheld_updates(c: &mut Campaign) {
+        let (gm, alice) = (viewer(c, "gm"), viewer(c, "alice"));
+        let events = run(c, "gm", end_turn("enc-1")).unwrap();
+        assert_eq!(c.encounters[0].turn_index, 2, "t-hidden2's turn");
         assert!(c.event_for(&events[0], &gm).is_some());
-        assert!(c.event_for(&events[1], &alice).is_none());
-        assert!(c.event_for(&events[2], &alice).is_none());
-        assert!(c.event_for(&events[2], &gm).is_some());
-        assert!(c.snapshot_for(&alice).encounters.is_empty());
-        assert_eq!(c.snapshot_for(&gm).encounters.len(), 1);
-        // A player cannot end this turn: the encounter is invisible to them.
+        assert!(c.event_for(&events[0], &alice).is_none());
+        let events = run(c, "gm", set_init("enc-1", "t-hidden", 5, 0)).unwrap();
+        assert!(c.event_for(&events[0], &gm).is_some());
+        assert!(c.event_for(&events[0], &alice).is_none());
+        let events = run(c, "gm", set_init("enc-1", "t-alice", 1, 0)).unwrap();
+        let mine = c.event_for(&events[0], &alice).expect("alice's copy");
+        let copy = encounter_of(&mine);
+        assert_eq!(order_of(copy), ["t-alice"]);
+        assert_eq!(copy.combatants[0].initiative, 1);
+        assert_eq!(copy.turn_index, 1);
+        // Every player and spectator alike.
+        for who in ["bob", "spec"] {
+            assert!(c.event_for(&events[0], &viewer(c, who)).is_some(), "{who}");
+        }
+    }
+
+    #[test]
+    fn an_update_that_leaves_the_players_copy_unchanged_is_withheld() {
+        let mut c = world();
+        running(&mut c, &["t-alice", "t-hidden", "t-hidden2"], 1);
+        c.encounters[0].turn_index = 1;
+        assert_withheld_updates(&mut c);
+    }
+
+    #[test]
+    fn withheld_updates_do_not_need_the_log_after_from_snapshot() {
+        let mut c = world();
+        running(&mut c, &["t-alice", "t-hidden", "t-hidden2"], 1);
+        c.encounters[0].turn_index = 1;
+        run(&mut c, "gm", chat("before")).unwrap();
+        let mut c = Campaign::from_snapshot(c.snapshot_for(&viewer(&c, "gm")));
+        assert!(c.log.is_empty());
+        assert_eq!(c.seq, 1);
+        assert_withheld_updates(&mut c);
+    }
+
+    #[test]
+    fn a_resume_withholds_the_same_updates_as_live() {
+        let mut c = world();
+        run(&mut c, "gm", chat("before")).unwrap();
+        let alice = viewer(&c, "alice");
+        let mut live = Vec::new();
+        // Both hidden tokens roll 20, alice 3: hidden, hidden2, alice.
+        let started = run_with(
+            &mut c,
+            "gm",
+            start("s1", &["t-alice", "t-hidden", "t-hidden2"]),
+            &mut Scripted::new(&[0, 19, 19]),
+        )
+        .unwrap();
+        live.extend(started.iter().filter_map(|e| c.event_for(e, &alice)));
+        let id = c.encounters[0].encounter_id.clone();
+        assert_eq!(
+            order_of(&c.encounters[0]),
+            ["t-hidden", "t-hidden2", "t-alice"]
+        );
+        let hidden_to_hidden = run(&mut c, "gm", end_turn(&id)).unwrap();
+        assert!(c.event_for(&hidden_to_hidden[0], &alice).is_none());
+        let to_alice = run(&mut c, "gm", end_turn(&id)).unwrap();
+        for e in hidden_to_hidden.iter().chain(&to_alice) {
+            live.extend(c.event_for(e, &alice));
+        }
+        let replayed = c.replay_since(1, &alice).expect("a resume");
+        assert_eq!(replayed, live);
+        // One roll, the start and the turn reaching alice.
+        assert_eq!(replayed.len(), 3);
+        let copy = encounter_of(&replayed[2]);
+        assert_eq!(copy.turn_index, 0);
+    }
+
+    #[test]
+    fn a_players_snapshot_during_a_hidden_turn_points_past_the_end() {
+        let mut c = world();
+        running(&mut c, &["t-goblin", "t-hidden", "t-alice"], 2);
+        c.encounters[0].turn_index = 1;
+        for who in ["alice", "bob", "spec"] {
+            let snap = c.snapshot_for(&viewer(&c, who));
+            let copy = &snap.encounters[0];
+            assert_eq!(order_of(copy), ["t-goblin", "t-alice"], "{who}");
+            assert_eq!(orders_of(copy), [0, 1], "{who}");
+            assert_eq!(copy.turn_index as usize, copy.combatants.len(), "{who}");
+            assert_eq!(copy.round, 2);
+        }
+        let gm = c.snapshot_for(&viewer(&c, "gm"));
+        assert_eq!(gm.encounters, c.encounters);
+    }
+
+    #[test]
+    fn an_encounter_whose_combatants_are_all_hidden_stays_gm_only() {
+        let mut c = world();
+        let started = run(&mut c, "gm", start("s1", &["t-hidden", "t-hidden2"])).unwrap();
+        assert_eq!(started.len(), 3);
+        let gm = viewer(&c, "gm");
+        for who in ["alice", "bob", "spec"] {
+            let v = viewer(&c, who);
+            for e in &started {
+                assert!(c.event_for(e, &v).is_none(), "{who} {:?}", e.kind);
+            }
+            assert!(c.snapshot_for(&v).encounters.is_empty(), "{who}");
+        }
+        assert!(started.iter().all(|e| c.event_for(e, &gm).is_some()));
         let id = c.encounters[0].encounter_id.clone();
         refuse(
             &mut c,
@@ -3984,6 +4200,30 @@ mod encountering {
             &mut Scripted::new(&[0]),
             "not_permitted",
         );
+        let turned = run(&mut c, "gm", end_turn(&id)).unwrap();
+        assert!(c.event_for(&turned[0], &viewer(&c, "alice")).is_none());
+        let ended = run(&mut c, "gm", end_enc(&id)).unwrap();
+        assert!(c.event_for(&ended[0], &gm).is_some());
+        for who in ["alice", "bob", "spec"] {
+            assert!(c.event_for(&ended[0], &viewer(&c, who)).is_none(), "{who}");
+        }
+    }
+
+    #[test]
+    fn a_timer_ending_between_two_hidden_turns_still_reaches_players() {
+        // Accepted residue (ADR 0019): the TokenUpserted shows a hidden turn
+        // ended, while the EncounterUpdated is withheld.
+        let mut c = world();
+        running(&mut c, &["t-alice", "t-hidden", "t-hidden2"], 1);
+        c.encounters[0].turn_index = 1;
+        timed(&mut c, "t-alice", timer("blinded", "t-hidden", 1, true));
+        let events = run(&mut c, "gm", end_turn("enc-1")).unwrap();
+        assert_eq!(events.len(), 2);
+        let alice = viewer(&c, "alice");
+        assert!(c.event_for(&events[0], &alice).is_none());
+        let seen = c.event_for(&events[1], &alice).expect("the token");
+        assert_eq!(upserted(&seen).token_id, "t-alice");
+        assert!(upserted(&seen).condition_timers.is_empty());
     }
 
     #[test]
@@ -4206,11 +4446,21 @@ mod encountering {
     }
 
     #[test]
-    fn ended_encounter_with_a_hidden_combatant_reaches_the_gm_alone() {
+    fn ended_encounter_with_a_hidden_combatant_reaches_players_who_had_a_copy() {
         let mut c = world();
         running(&mut c, &["t-hidden", "t-alice"], 1);
         let events = run(&mut c, "gm", end_enc("enc-1")).unwrap();
         assert_eq!(events.len(), 1);
+        for who in ["gm", "alice", "bob", "spec"] {
+            assert!(c.event_for(&events[0], &viewer(&c, who)).is_some(), "{who}");
+        }
+    }
+
+    #[test]
+    fn ended_all_hidden_encounter_reaches_the_gm_alone() {
+        let mut c = world();
+        running(&mut c, &["t-hidden"], 1);
+        let events = run(&mut c, "gm", end_enc("enc-1")).unwrap();
         assert!(c.event_for(&events[0], &viewer(&c, "gm")).is_some());
         for who in ["alice", "bob", "spec"] {
             assert!(c.event_for(&events[0], &viewer(&c, who)).is_none(), "{who}");
@@ -4407,6 +4657,296 @@ mod encountering {
         assert_eq!(upserted(&events[1]).token_id, "token-brannoch");
         assert!(stored(&c, "token-brannoch").conditions.is_empty());
         assert!(stored(&c, "token-brannoch").condition_timers.is_empty());
+    }
+
+    // ------------------------------------------------------------- #208
+
+    /// A short, valid move one cell to the right of `x`.
+    fn step(token_id: &str, x: f32) -> Intent {
+        mv(token_id, vec![p(x + 70.0, 105.0)])
+    }
+
+    #[test]
+    fn a_player_moves_only_the_combatant_whose_turn_it_is() {
+        let mut c = world();
+        running(&mut c, &["t-goblin", "t-alice"], 1);
+        let mut ok = Scripted::new(&[0]);
+        let (seq, log, tokens) = (c.seq, c.log.len(), c.tokens.clone());
+        let r = run(&mut c, "alice", step("t-alice", 105.0)).expect_err("out of turn");
+        assert_eq!(r.code, "not_your_turn");
+        assert_untouched(&c, seq, log, &tokens);
+        refuse(
+            &mut c,
+            "alice",
+            step("t-alice", 105.0),
+            &mut ok,
+            "not_your_turn",
+        );
+
+        c.encounters[0].turn_index = 1;
+        let events = run(&mut c, "alice", step("t-alice", 105.0)).unwrap();
+        assert!(matches!(
+            events[0].kind.as_ref(),
+            Some(event::Kind::TokenMoved(m)) if m.token_id == "t-alice"
+        ));
+        assert_eq!(token_pos(&c, "t-alice"), Some(p(175.0, 105.0)));
+    }
+
+    #[test]
+    fn only_the_current_one_of_several_combatants_moves() {
+        let mut c = world();
+        c.tokens
+            .push(token("t-alice2", "c-alice", &["alice"], false, 175.0));
+        // Shared by alice and bob: either moves it on its turn.
+        c.tokens
+            .push(token("t-shared", "c-bob", &["alice", "bob"], false, 315.0));
+        running(&mut c, &["t-alice", "t-alice2", "t-shared"], 1);
+        let mut ok = Scripted::new(&[0]);
+
+        refuse(
+            &mut c,
+            "alice",
+            step("t-alice2", 175.0),
+            &mut ok,
+            "not_your_turn",
+        );
+        refuse(
+            &mut c,
+            "alice",
+            step("t-shared", 315.0),
+            &mut ok,
+            "not_your_turn",
+        );
+        refuse(
+            &mut c,
+            "bob",
+            step("t-shared", 315.0),
+            &mut ok,
+            "not_your_turn",
+        );
+        run(&mut c, "alice", step("t-alice", 105.0)).unwrap();
+
+        c.encounters[0].turn_index = 1;
+        refuse(
+            &mut c,
+            "alice",
+            step("t-alice", 175.0),
+            &mut ok,
+            "not_your_turn",
+        );
+        run(&mut c, "alice", step("t-alice2", 175.0)).unwrap();
+
+        c.encounters[0].turn_index = 2;
+        refuse(
+            &mut c,
+            "alice",
+            step("t-alice2", 245.0),
+            &mut ok,
+            "not_your_turn",
+        );
+        run(&mut c, "alice", step("t-shared", 315.0)).unwrap();
+        run(&mut c, "bob", step("t-shared", 385.0)).unwrap();
+    }
+
+    #[test]
+    fn tokens_outside_the_turn_order_move_freely() {
+        let mut c = world();
+        let mut far = token("t-alice-s2", "c-alice", &["alice"], false, 105.0);
+        far.scene_id = "s2".into();
+        far.level_id = "l-s2".into();
+        c.tokens.push(far);
+        running(&mut c, &["t-goblin", "t-alice"], 1);
+
+        run(&mut c, "bob", step("t-bob", 245.0)).unwrap();
+        run(&mut c, "alice", step("t-alice-s2", 105.0)).unwrap();
+        assert_eq!(token_pos(&c, "t-bob"), Some(p(315.0, 105.0)));
+        assert_eq!(token_pos(&c, "t-alice-s2"), Some(p(175.0, 105.0)));
+    }
+
+    #[test]
+    fn the_gm_moves_any_combatant_on_any_turn() {
+        let mut c = world();
+        running(&mut c, &["t-hidden", "t-alice", "t-goblin", "t-bob"], 1);
+        for turn in 0..4 {
+            c.encounters[0].turn_index = turn;
+            for (id, x) in [
+                ("t-hidden", 525.0),
+                ("t-alice", 105.0),
+                ("t-goblin", 385.0),
+                ("t-bob", 245.0),
+            ] {
+                let y = 105.0 + 70.0 * (turn + 1) as f32;
+                run(&mut c, "gm", mv(id, vec![p(x, y)])).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn refusal_order_for_moves_in_an_encounter() {
+        let mut c = world();
+        running(&mut c, &["t-goblin", "t-alice"], 1);
+        let mut ok = Scripted::new(&[0]);
+        // Permission first: the visible combatant alice does not control.
+        refuse(
+            &mut c,
+            "alice",
+            step("t-goblin", 385.0),
+            &mut ok,
+            "not_permitted",
+        );
+        // A spectator is refused before any rule runs.
+        refuse(
+            &mut c,
+            "spec",
+            step("t-alice", 105.0),
+            &mut ok,
+            "not_permitted",
+        );
+        // The turn before the path checks.
+        refuse(
+            &mut c,
+            "alice",
+            mv("t-alice", vec![]),
+            &mut ok,
+            "not_your_turn",
+        );
+        let long = vec![p(105.0, 105.0); MAX_PATH_POINTS + 1];
+        refuse(
+            &mut c,
+            "alice",
+            mv("t-alice", long),
+            &mut ok,
+            "not_your_turn",
+        );
+        refuse(
+            &mut c,
+            "alice",
+            mv("t-alice", vec![p(f32::NAN, 0.0)]),
+            &mut ok,
+            "not_your_turn",
+        );
+        // On its turn, the path checks apply as before.
+        c.encounters[0].turn_index = 1;
+        refuse(
+            &mut c,
+            "alice",
+            mv("t-alice", vec![]),
+            &mut ok,
+            "empty_path",
+        );
+    }
+
+    #[test]
+    fn a_hidden_turn_stops_every_player_combatant_and_reveals_nothing() {
+        let mut c = world();
+        // alice is listed on the hidden token, which still is not hers to move.
+        let hidden = c.tokens.iter_mut().find(|t| t.token_id == "t-hidden");
+        hidden.expect("t-hidden").controller_user_ids = vec!["alice".into()];
+        running(&mut c, &["t-hidden", "t-alice", "t-bob"], 1);
+        let mut ok = Scripted::new(&[0]);
+
+        // The hidden combatant's turn: no player combatant moves.
+        let hidden_turn = run(&mut c, "alice", step("t-alice", 105.0)).expect_err("hidden turn");
+        refuse(
+            &mut c,
+            "alice",
+            step("t-alice", 105.0),
+            &mut ok,
+            "not_your_turn",
+        );
+        refuse(
+            &mut c,
+            "bob",
+            step("t-bob", 245.0),
+            &mut ok,
+            "not_your_turn",
+        );
+        refuse(
+            &mut c,
+            "alice",
+            step("t-hidden", 525.0),
+            &mut ok,
+            "not_permitted",
+        );
+
+        // The refusal is the same as on a visible turn that is not yours,
+        // and names no combatant.
+        c.encounters[0].turn_index = 2;
+        let visible_turn = run(&mut c, "alice", step("t-alice", 105.0)).expect_err("bob's turn");
+        assert_eq!(
+            (hidden_turn.code, &hidden_turn.message),
+            (visible_turn.code, &visible_turn.message)
+        );
+        for id in ["t-hidden", "t-alice", "t-bob", "c-hidden"] {
+            assert!(!hidden_turn.message.contains(id), "{id} named");
+        }
+        run(&mut c, "bob", step("t-bob", 245.0)).unwrap();
+
+        c.encounters[0].turn_index = 1;
+        run(&mut c, "alice", step("t-alice", 105.0)).unwrap();
+        refuse(
+            &mut c,
+            "bob",
+            step("t-bob", 315.0),
+            &mut ok,
+            "not_your_turn",
+        );
+    }
+
+    #[test]
+    fn moves_are_free_again_after_the_encounter_ends() {
+        let mut c = world();
+        running(&mut c, &["t-goblin", "t-alice"], 1);
+        let mut ok = Scripted::new(&[0]);
+        refuse(
+            &mut c,
+            "alice",
+            step("t-alice", 105.0),
+            &mut ok,
+            "not_your_turn",
+        );
+        run(&mut c, "gm", end_enc("enc-1")).unwrap();
+        run(&mut c, "alice", step("t-alice", 105.0)).unwrap();
+    }
+
+    #[test]
+    fn turn_token_for_matches_the_players_copy() {
+        let mut c = world();
+        running(
+            &mut c,
+            &["t-hidden", "t-alice", "t-goblin", "t-hidden2", "t-bob"],
+            1,
+        );
+        let (gm, alice) = (viewer(&c, "gm"), viewer(&c, "alice"));
+        for hide_goblin in [false, true] {
+            let goblin = c.tokens.iter_mut().find(|t| t.token_id == "t-goblin");
+            goblin.expect("t-goblin").hidden = hide_goblin;
+            for turn in 0..6 {
+                c.encounters[0].turn_index = turn;
+                let enc = &c.encounters[0];
+                let from_copy = c.encounter_for_players(enc).and_then(|copy| {
+                    let cur = copy.combatants.get(copy.turn_index as usize)?;
+                    Some(cur.token_id.clone())
+                });
+                let player = c.turn_token_for(enc, &alice).map(str::to_string);
+                assert_eq!(
+                    player, from_copy,
+                    "turn {turn}, goblin hidden {hide_goblin}"
+                );
+                let full = enc
+                    .combatants
+                    .get(turn as usize)
+                    .map(|x| x.token_id.as_str());
+                assert_eq!(c.turn_token_for(enc, &gm), full);
+            }
+        }
+        // Every combatant hidden: players get no copy and no one's turn.
+        c.encounters[0].combatants = vec![combatant("t-hidden", 0), combatant("t-hidden2", 1)];
+        c.encounters[0].turn_index = 0;
+        let enc = &c.encounters[0];
+        assert!(c.encounter_for_players(enc).is_none());
+        assert_eq!(c.turn_token_for(enc, &alice), None);
+        assert_eq!(c.turn_token_for(enc, &gm), Some("t-hidden"));
     }
 }
 
@@ -4814,6 +5354,8 @@ mod audit_132 {
 
     #[test]
     fn the_max_targets_warning_stays_a_warning() {
+        // The sword is not a levelled spell: ADR 0005's warning stands. A
+        // levelled spell is refused instead (mod spell_levels, ADR 0020).
         let mut c = world();
         let alice = c.creatures.iter_mut().find(|x| x.creature_id == "c-alice");
         let alice = alice.expect("c-alice");
@@ -5909,6 +6451,307 @@ fn replay_since_refuses_what_it_cannot_prove() {
     assert_eq!(seeded.replay_since(10, &gm), Some(vec![]));
 }
 
+// ------------------------------------------- spell levels (#210, ADR 0020)
+
+mod spell_levels {
+    use super::*;
+    use tt_contracts::v1 as pb;
+    use tt_contracts::v1::{Ability, EffectStep, Resource};
+
+    fn save_spell(id: &str, spell_level: u32, key: &str, max: u32, extra: u32) -> Ability {
+        Ability {
+            ability_id: id.into(),
+            name: id.into(),
+            targeting: Some(pb::Targeting {
+                shape: pb::TargetShape::Creatures as i32,
+                range_feet: 60.0,
+                max_targets: max,
+                extra_targets_per_slot_level: extra,
+                ..Default::default()
+            }),
+            steps: vec![EffectStep {
+                step: Some(pb::effect_step::Step::Save(pb::SaveStep {
+                    ability: pb::AbilityScore::Wisdom as i32,
+                    dc: 13,
+                    damage: Vec::new(),
+                    half_on_success: false,
+                })),
+            }],
+            resource_key: key.into(),
+            resource_amount: 1,
+            spell_level,
+            ..Default::default()
+        }
+    }
+
+    fn attack(bonus: i32) -> EffectStep {
+        EffectStep {
+            step: Some(pb::effect_step::Step::Attack(pb::AttackStep {
+                to_hit_bonus: bonus,
+                damage: vec![pb::DamagePart {
+                    dice: "1d6".into(),
+                    r#type: pb::DamageType::Fire as i32,
+                }],
+            })),
+        }
+    }
+
+    fn pool(key: &str, current: i32) -> Resource {
+        Resource {
+            key: key.into(),
+            label: key.into(),
+            current,
+            max: 1,
+        }
+    }
+
+    /// Alice's sheet: `hold` (level 2 from pact_slot_2, 1 target +1 per
+    /// level), `charm` (level 1 from pact_slot_2, the same), `boost` (level
+    /// 1 from spell_slot_1, 1 target +1 per level), `rays` (a level 2
+    /// multiattack), `mm` (a slot spell with no spell level, 1 target) and
+    /// one of each pool. t-bob is a second visible target.
+    fn world() -> Campaign {
+        let mut c = campaign();
+        c.tokens
+            .push(token("t-bob", "c-bob", &["bob"], false, 245.0));
+        let alice = c
+            .creatures
+            .iter_mut()
+            .find(|x| x.creature_id == "c-alice")
+            .expect("c-alice");
+        let mut rays = save_spell("rays", 2, "spell_slot_2", 3, 0);
+        rays.steps = vec![attack(5), attack(5)];
+        alice.abilities = vec![
+            save_spell("hold", 2, "pact_slot_2", 1, 1),
+            save_spell("charm", 1, "pact_slot_2", 1, 1),
+            save_spell("boost", 1, "spell_slot_1", 1, 1),
+            rays,
+            save_spell("mm", 0, "spell_slot_1", 1, 0),
+        ];
+        alice.resources = vec![
+            pool("spell_slot_1", 1),
+            pool("spell_slot_2", 1),
+            pool("pact_slot_2", 1),
+        ];
+        live(&mut c);
+        c
+    }
+
+    fn cast(ability: &str, targets: &[&str], slot_level: u32) -> Intent {
+        intent_of(intent::Kind::UseAbility(pb::UseAbilityIntent {
+            source_token_id: "t-alice".into(),
+            ability_id: ability.into(),
+            target_token_ids: targets.iter().map(|s| s.to_string()).collect(),
+            slot_level,
+            ..Default::default()
+        }))
+    }
+
+    fn slot(c: &Campaign, key: &str) -> i32 {
+        let t = c.tokens.iter().find(|t| t.token_id == "t-alice").unwrap();
+        t.resources.iter().find(|r| r.key == key).unwrap().current
+    }
+
+    fn set_slot(c: &mut Campaign, key: &str, current: i32) {
+        let t = c.tokens.iter_mut().find(|t| t.token_id == "t-alice");
+        let t = t.unwrap();
+        t.resources
+            .iter_mut()
+            .find(|r| r.key == key)
+            .unwrap()
+            .current = current;
+    }
+
+    /// Refused with `expect`, with nothing rolled, logged or changed.
+    fn refuse(c: &mut Campaign, actor: &str, i: Intent, expect: &str) {
+        let (seq, log, tokens) = (c.seq, c.log.len(), c.tokens.clone());
+        let mut rng = Scripted::new(&[10]);
+        let r = run_with(c, actor, i, &mut rng);
+        assert_eq!(code(r), expect);
+        assert_eq!(rng.i, 0, "nothing rolled");
+        assert_untouched(c, seq, log, &tokens);
+    }
+
+    fn warnings(events: &[Event]) -> Vec<String> {
+        match events[0].kind.as_ref() {
+            Some(event::Kind::ResolutionUpdated(u)) => u
+                .resolution
+                .as_ref()
+                .unwrap()
+                .warnings
+                .iter()
+                .map(|w| w.code.clone())
+                .collect(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn outcomes(events: &[Event]) -> usize {
+        match events[0].kind.as_ref() {
+            Some(event::Kind::ResolutionUpdated(u)) => {
+                u.resolution.as_ref().unwrap().outcomes.len()
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn hold_person_with_two_targets_is_refused_and_one_target_resolves() {
+        let mut c = world();
+        refuse(
+            &mut c,
+            "alice",
+            cast("hold", &["t-goblin", "t-bob"], 0),
+            "over_target_limit",
+        );
+        let events = run(&mut c, "alice", cast("hold", &["t-goblin"], 0)).unwrap();
+        assert!(warnings(&events).is_empty());
+        assert_eq!(slot(&c, "pact_slot_2"), 0);
+    }
+
+    #[test]
+    fn the_gm_is_refused_like_a_player() {
+        let mut c = world();
+        refuse(
+            &mut c,
+            "gm",
+            cast("hold", &["t-goblin", "t-hidden"], 0),
+            "over_target_limit",
+        );
+    }
+
+    #[test]
+    fn the_limit_is_checked_before_the_targets_are_looked_up() {
+        // A player naming a hidden token learns nothing: the count alone
+        // refuses it, as it would any other id.
+        let mut c = world();
+        refuse(
+            &mut c,
+            "alice",
+            cast("hold", &["t-goblin", "nobody"], 0),
+            "over_target_limit",
+        );
+        // Within the limit, an unknown id is still unknown_target.
+        refuse(
+            &mut c,
+            "alice",
+            cast("hold", &["nobody"], 0),
+            "unknown_target",
+        );
+    }
+
+    #[test]
+    fn charm_person_from_a_2nd_level_pact_slot_takes_two_targets() {
+        let mut c = world();
+        let events = run(&mut c, "alice", cast("charm", &["t-goblin", "t-bob"], 0)).unwrap();
+        assert_eq!(outcomes(&events), 2);
+        assert_eq!(slot(&c, "pact_slot_2"), 0);
+        assert_eq!(slot(&c, "spell_slot_2"), 1, "the family's slot paid");
+    }
+
+    #[test]
+    fn casting_at_level_2_raises_the_limit_and_spends_a_2nd_level_slot() {
+        let mut c = world();
+        refuse(
+            &mut c,
+            "alice",
+            cast("boost", &["t-goblin", "t-bob"], 0),
+            "over_target_limit",
+        );
+        let events = run(&mut c, "alice", cast("boost", &["t-goblin", "t-bob"], 2)).unwrap();
+        assert_eq!(outcomes(&events), 2);
+        assert_eq!(slot(&c, "spell_slot_1"), 1, "not the 1st-level slot");
+        assert_eq!(slot(&c, "spell_slot_2"), 0);
+        assert_eq!(slot(&c, "pact_slot_2"), 1);
+        // The source token's upsert carries the spent slot.
+        assert!(events.iter().any(|e| matches!(
+            e.kind.as_ref(),
+            Some(event::Kind::TokenUpserted(u))
+                if u.token.as_ref().is_some_and(|t| t.token_id == "t-alice")
+        )));
+    }
+
+    #[test]
+    fn a_slot_level_with_no_slot_left_is_refused() {
+        let mut c = world();
+        refuse(
+            &mut c,
+            "alice",
+            cast("boost", &["t-goblin"], 3),
+            "bad_slot_level",
+        );
+        // At the spell's own level with that slot used up.
+        set_slot(&mut c, "spell_slot_1", 0);
+        refuse(
+            &mut c,
+            "alice",
+            cast("boost", &["t-goblin"], 0),
+            "bad_slot_level",
+        );
+        refuse(
+            &mut c,
+            "gm",
+            cast("boost", &["t-goblin"], 1),
+            "bad_slot_level",
+        );
+    }
+
+    #[test]
+    fn slot_levels_below_the_spell_above_9_or_on_a_non_spell_are_refused() {
+        let mut c = world();
+        for level in [1, 10] {
+            refuse(
+                &mut c,
+                "alice",
+                cast("hold", &["t-goblin"], level),
+                "bad_slot_level",
+            );
+        }
+        refuse(
+            &mut c,
+            "alice",
+            cast("mm", &["t-goblin"], 1),
+            "bad_slot_level",
+        );
+    }
+
+    #[test]
+    fn a_slot_level_refusal_comes_before_the_target_limit() {
+        let mut c = world();
+        refuse(
+            &mut c,
+            "alice",
+            cast("boost", &["t-goblin", "t-bob", "t-alice"], 3),
+            "bad_slot_level",
+        );
+    }
+
+    #[test]
+    fn a_levelled_multiattack_keeps_extra_targets_ignored() {
+        let mut c = world();
+        let events = run(
+            &mut c,
+            "alice",
+            cast("rays", &["t-goblin", "t-bob", "t-goblin"], 0),
+        )
+        .unwrap();
+        assert_eq!(warnings(&events), ["extra_targets_ignored"]);
+        assert_eq!(slot(&c, "spell_slot_2"), 0);
+    }
+
+    #[test]
+    fn a_slot_spell_without_a_spell_level_keeps_its_warnings() {
+        let mut c = world();
+        set_slot(&mut c, "spell_slot_1", 0);
+        let events = run(&mut c, "alice", cast("mm", &["t-goblin", "t-bob"], 0)).unwrap();
+        assert_eq!(
+            warnings(&events),
+            ["not_enough_resource", "too_many_targets"]
+        );
+        assert_eq!(outcomes(&events), 2);
+    }
+}
+
 // ------------------------------------------------------------ rate limit (#136)
 
 mod rate {
@@ -6122,4 +6965,135 @@ fn creatures_over_the_byte_budget_are_refused_with_campaign_full() {
         .unwrap();
     c.import_creature("gm", sheet("two", 5000), Vec::new(), 5, &mut ids)
         .unwrap();
+}
+
+// ------------------------------------------------------------- pings (#218)
+
+fn ping(level: &str, at: Option<Vec2>) -> Intent {
+    intent_of(intent::Kind::Ping(tt_contracts::v1::PingIntent {
+        level_id: level.into(),
+        position: at,
+    }))
+}
+
+/// Apply at `now_ms`, for the throttle.
+fn run_at(c: &mut Campaign, actor: &str, i: Intent, now_ms: i64) -> Result<Vec<Event>, Rejection> {
+    c.apply(
+        actor,
+        i,
+        now_ms,
+        &mut Scripted::new(&[0]),
+        &mut SequentialIds::new(),
+    )
+}
+
+#[test]
+fn a_ping_is_logged_on_its_level_scene_and_sent_to_every_viewer() {
+    let mut c = campaign();
+    let before = copies();
+    let events = run(&mut c, "alice", ping("l-s2", Some(p(12.5, -3.0)))).unwrap();
+    assert_eq!(copies(), before, "a ping copies no tokens or creatures");
+    assert_eq!(events.len(), 1);
+    let e = &events[0];
+    assert_eq!(
+        (e.seq, e.scene_id.as_str(), e.actor_user_id.as_str()),
+        (1, "s2", "alice")
+    );
+    assert_eq!(e.client_intent_id, "ci-1");
+    match e.kind.as_ref() {
+        Some(event::Kind::Pinged(pg)) => {
+            assert_eq!(pg.level_id, "l-s2");
+            assert_eq!(pg.position, Some(p(12.5, -3.0)));
+        }
+        other => panic!("not a ping: {other:?}"),
+    }
+    assert_eq!(c.log.last(), Some(e), "a ping is in the log, for resume");
+    for who in ["gm", "alice", "bob", "spec"] {
+        assert_eq!(c.event_for(e, &viewer(&c, who)).as_ref(), Some(e), "{who}");
+    }
+    // Not part of the chat history.
+    assert!(c.history_for(&viewer(&c, "gm")).is_empty());
+    assert!(c.snapshot_for(&viewer(&c, "bob")).history.is_empty());
+    // The GM may ping too.
+    run(&mut c, "gm", ping("l1", Some(p(0.0, 0.0)))).unwrap();
+}
+
+#[test]
+fn a_ping_is_not_an_undo_target() {
+    let mut c = campaign();
+    let events = run(&mut c, "alice", ping("l1", Some(p(1.0, 2.0)))).unwrap();
+    let g = c.groups.last().unwrap();
+    assert!(g.changed_token_ids.is_empty() && g.changed_creature_ids.is_empty());
+    assert!(g.before_tokens.is_empty() && g.before_creatures.is_empty());
+    assert_eq!(
+        code(run(&mut c, "gm", undo_seq(events[0].seq))),
+        "not_undoable"
+    );
+}
+
+#[test]
+fn ping_refusals_in_order_change_nothing() {
+    let mut c = campaign();
+    let (seq, log) = (c.seq, c.log.len());
+    // A spectator or a non-member before anything else, even a bad level.
+    assert_eq!(
+        code(run(&mut c, "spec", ping("nope", None))),
+        "not_permitted"
+    );
+    assert_eq!(
+        code(run(&mut c, "stranger", ping("l1", Some(p(0.0, 0.0))))),
+        "not_permitted"
+    );
+    // unknown_level before bad_coordinate.
+    assert_eq!(
+        code(run(&mut c, "alice", ping("nope", None))),
+        "unknown_level"
+    );
+    assert_eq!(
+        code(run(&mut c, "alice", ping("", Some(p(0.0, 0.0))))),
+        "unknown_level"
+    );
+    for bad in [
+        None,
+        Some(p(f32::NAN, 0.0)),
+        Some(p(0.0, f32::INFINITY)),
+        Some(p(crate::campaign::MAX_COORDINATE * 2.0, 0.0)),
+    ] {
+        assert_eq!(
+            code(run(&mut c, "alice", ping("l1", bad))),
+            "bad_coordinate"
+        );
+    }
+    assert_eq!((c.seq, c.log.len()), (seq, log));
+    assert!(c.recent_pings.is_empty(), "refusals do not count");
+}
+
+#[test]
+fn rapid_pings_are_throttled_per_member() {
+    use crate::campaign::{PING_BURST, PING_WINDOW_MS};
+    let mut c = campaign();
+    let at = Some(p(5.0, 5.0));
+    for _ in 0..PING_BURST {
+        run_at(&mut c, "alice", ping("l1", at), 10_000).unwrap();
+    }
+    let seq = c.seq;
+    assert_eq!(
+        code(run_at(&mut c, "alice", ping("l1", at), 10_500)),
+        "ping_throttled"
+    );
+    assert_eq!(c.seq, seq, "a throttled ping is not logged");
+    // Another member has their own allowance.
+    run_at(&mut c, "bob", ping("l1", at), 10_500).unwrap();
+    // A throttled ping does not count: once the window has passed, alice may
+    // ping again, and the old stamps are dropped.
+    run_at(&mut c, "alice", ping("l1", at), 10_000 + PING_WINDOW_MS).unwrap();
+    assert_eq!(c.recent_pings["alice"], [10_000 + PING_WINDOW_MS]);
+    // A clock that steps back still counts the later stamps.
+    for _ in 1..PING_BURST {
+        run_at(&mut c, "alice", ping("l1", at), 11_000).unwrap();
+    }
+    assert_eq!(
+        code(run_at(&mut c, "alice", ping("l1", at), 9_000)),
+        "ping_throttled"
+    );
 }
