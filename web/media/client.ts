@@ -511,8 +511,12 @@ export function createMediaClient(options: MediaClientOptions): MediaClient {
 				// shared, in the other tab that a duplicate_identity kick means is now in the call.
 				desiredCamera = false;
 				// The "was in a call" flag clears since there is nothing left to offer a Rejoin
-				// into -- except on duplicate_identity, where another tab or device holds the call
-				// now and the shared flag is its to clear, not this kicked tab's.
+				// into -- except on duplicate_identity, where the same identity is in the call
+				// somewhere else. If that is another tab, the shared flag is that tab's to clear,
+				// not this kicked tab's. If it is another device or browser, nothing shares this
+				// storage, so this browser's flag stays set until its next Join or Leave: a reload
+				// here offers a Rejoin that would kick the other device. That is the same stale-flag
+				// case as #200 point 1 (a per-campaign key or a freshness window would fix both).
 				if (cause !== 'duplicate_identity') persistWasInCall(false);
 				setState({
 					status: 'idle',

@@ -1117,6 +1117,7 @@ describe('a terminal disconnect keeps the saved mute (follow-up on PR #187, bloc
 
 		const { client, rooms } = setup({ storage });
 		await client.join();
+		await client.enableCamera();
 		client.mute();
 		await vi.advanceTimersByTimeAsync(0);
 		expect(read().desiredMic).toBe(false);
@@ -1127,6 +1128,7 @@ describe('a terminal disconnect keeps the saved mute (follow-up on PR #187, bloc
 
 		await client.join(); // the kicked tab joins again
 		expect(rooms[1].micEnabled).toBe(false);
+		expect(rooms[1].cameraEnabled).toBe(false); // the camera wish still resets on this cause too
 
 		const { client: reloaded, rooms: reloadedRooms } = setup({ storage });
 		await reloaded.join(); // a reload, or any other tab sharing the storage
