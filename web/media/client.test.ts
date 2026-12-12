@@ -1017,7 +1017,7 @@ describe('second review round (PR #187)', () => {
 		expect(read().wasInCall).toBe(true); // still true in storage
 	});
 
-	it('a join after a terminal disconnect starts clean: mic/camera wishes reset, no stale reconnecting', async () => {
+	it('a join after a terminal disconnect starts clean: camera wish reset, mute kept, no stale reconnecting', async () => {
 		const { client, rooms, requestToken } = setup();
 		await client.join();
 		await client.enableCamera();
@@ -1030,7 +1030,7 @@ describe('second review round (PR #187)', () => {
 
 		await client.join();
 
-		expect(rooms[1].micEnabled).toBe(true); // ordinary first-join default, not still muted
+		expect(rooms[1].micEnabled).toBe(false); // the user's mute is kept, same as after a reload
 		expect(rooms[1].cameraEnabled).toBe(false); // does not reopen from the ended call
 		expect(get(client.state).status).toBe('joined');
 		expect(requestToken).toHaveBeenCalledTimes(2); // the terminal disconnect never auto-retried
@@ -1108,6 +1108,74 @@ describe('cross-tab storage safety (follow-up on PR #187)', () => {
 		expect(read().selectedDeviceId.audioinput).toBe('mic-2'); // untouched by B's mute
 		expect(read().desiredMic).toBe(false);
 	});
+});
+
+describe('a terminal disconnect keeps the saved mute (follow-up on PR #187, blocks #200)', () => {
+	it('a muted tab kicked by duplicate_identity stays muted: saved choice, next join, and a reload', async () => {
+		const storage = new FakeStorage();
+		const read = () => JSON.parse(storage.getItem('tomeandtile:media') ?? 'null');
+
+		const { client, rooms } = setup({ storage });
+		await client.join();
+		await client.enableCamera();
+		client.mute();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(read().desiredMic).toBe(false);
+
+		rooms[0].fireDisconnected('duplicate_identity');
+		expect(get(client.state).failure?.kind).toBe('joined_elsewhere');
+		expect(read().desiredMic).toBe(false); // the kick does not save "mic on"
+
+		await client.join(); // the kicked tab joins again
+		expect(rooms[1].micEnabled).toBe(false);
+		expect(rooms[1].cameraEnabled).toBe(false); // the camera wish still resets on this cause too
+
+		const { client: reloaded, rooms: reloadedRooms } = setup({ storage });
+		await reloaded.join(); // a reload, or any other tab sharing the storage
+		expect(reloadedRooms[0].micEnabled).toBe(false);
+	});
+
+	it('the kicked tab does not clear the saved mute or Rejoin offer of the tab that took over', async () => {
+		const storage = new FakeStorage();
+		const read = () => JSON.parse(storage.getItem('tomeandtile:media') ?? 'null');
+
+		const tabA = setup({ storage });
+		await tabA.client.join();
+		tabA.client.mute();
+		await vi.advanceTimersByTimeAsync(0);
+
+		const tabB = setup({ storage }); // same identity, restores the mute
+		await tabB.client.join();
+		expect(tabB.rooms[0].micEnabled).toBe(false);
+
+		tabA.rooms[0].fireDisconnected('duplicate_identity'); // the SFU kicks tab A
+
+		expect(read().desiredMic).toBe(false);
+		expect(read().wasInCall).toBe(true); // tab B is still in the call
+
+		const reloadedB = setup({ storage }); // tab B reloads
+		expect(get(reloadedB.client.state).wasInCall).toBe(true);
+		await reloadedB.client.join();
+		expect(reloadedB.rooms[0].micEnabled).toBe(false);
+	});
+
+	it.each(['removed', 'room_closed'] as const)(
+		'a %s disconnect keeps the mute but still clears the Rejoin offer',
+		async (cause) => {
+			const storage = new FakeStorage();
+			const read = () => JSON.parse(storage.getItem('tomeandtile:media') ?? 'null');
+
+			const { client, rooms } = setup({ storage });
+			await client.join();
+			client.mute();
+			await vi.advanceTimersByTimeAsync(0);
+
+			rooms[0].fireDisconnected(cause);
+
+			expect(read().desiredMic).toBe(false);
+			expect(read().wasInCall).toBe(false); // nothing left to rejoin
+		}
+	);
 });
 
 describe('the token never leaks', () => {
