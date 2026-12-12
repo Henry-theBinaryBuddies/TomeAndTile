@@ -13,8 +13,8 @@ use std::collections::{HashMap, HashSet};
 use prost::Message as _;
 use tt_contracts::v1::{
     client_message, effect_step, event, intent, server_message, ClientMessage, Creature,
-    CreatureSize, Event, GridKind, HealthState, Intent, Level, MoveTokenIntent, Resolution, Role,
-    Scene, ServerMessage, Snapshot, Token, Vec2,
+    CreatureSize, Event, GridKind, HealthState, Intent, Level, MoveTokenIntent, PingIntent,
+    Resolution, Role, Scene, ServerMessage, Snapshot, Token, Vec2,
 };
 
 use crate::camera::{clamp_coord, Camera, Pt};
@@ -36,6 +36,12 @@ pub const DRAG_THRESHOLD_PX: f64 = 3.0;
 /// count as a click. Wider than `DRAG_THRESHOLD_PX` because a finger tap moves
 /// more than a mouse click; the map does not move until this is exceeded.
 pub const PICK_SLOP_PX: f64 = 8.0;
+/// A primary press held this long (host clock ms, read at `set_time`) without
+/// wandering `PICK_SLOP_PX` pings the spot (#218).
+pub const HOLD_MS: f64 = 500.0;
+/// A ping is only sent for a spot within this many scene units of the origin:
+/// the server refuses anything further as `bad_coordinate`.
+const MAX_PING_COORD: f64 = 1.0e6;
 /// Below this cell size on screen the grid is not drawn at all.
 pub const MIN_GRID_CELL_PX: f64 = 6.0;
 /// At or above this cell size on screen the grid is fully opaque.
@@ -160,6 +166,21 @@ enum Interaction {
     },
 }
 
+/// A primary press that may become a ping (#218): it started on empty ground,
+/// on a token the viewer may not move, or on one the viewer may move that has
+/// not been dragged, and picking was off.
+#[derive(Clone, Debug)]
+struct Hold {
+    start_screen: Pt,
+    /// The spot pressed, in world units.
+    world: Pt,
+    start_ms: f64,
+    level_id: String,
+    /// The selection before the press, put back when the hold becomes a ping:
+    /// a ping is not a click, so it neither selects nor clears.
+    selected_before: Option<String>,
+}
+
 /// The client's whole view of one campaign.
 pub struct Model {
     user_id: String,
@@ -198,6 +219,11 @@ pub struct Model {
     highlights: HashSet<String>,
     /// Picks made by the user, waiting for the host to take them.
     picks: Vec<String>,
+    /// A press that becomes a ping if it is held `HOLD_MS` (see `set_time`).
+    hold: Option<Hold>,
+    /// Encoded intents made outside a pointer call (a held press turning into a
+    /// ping at `set_time`), waiting for the host to take them.
+    outgoing: Vec<Vec<u8>>,
 }
 
 impl Model {
@@ -229,6 +255,8 @@ impl Model {
             picking: false,
             highlights: HashSet::new(),
             picks: Vec::new(),
+            hold: None,
+            outgoing: Vec::new(),
         }
     }
 
@@ -290,6 +318,7 @@ impl Model {
         self.last_seq = s.seq;
         self.selected = None;
         self.interaction = Interaction::Idle;
+        self.hold = None;
         self.pending.clear();
         // `picking` and `highlights` belong to the host and survive; picks made
         // before the snapshot refer to a world that has been replaced.
@@ -309,6 +338,9 @@ impl Model {
     /// sends a snapshot and then each event once, in order (ADR 0004), and a
     /// reconnect starts from a fresh snapshot. `seq` is only recorded.
     pub fn apply_event(&mut self, e: Event) {
+        // An event at or before the newest seq already seen is history coming
+        // round again (a resume): a ping in it must not play twice.
+        let fresh = e.seq == 0 || e.seq > self.last_seq;
         self.last_seq = self.last_seq.max(e.seq);
         let intent_id = e.client_intent_id.clone();
         let live = self.effects.observe(e.at_ms, self.clock_ms);
@@ -372,6 +404,25 @@ impl Model {
             Some(event::Kind::ResolutionUpdated(u)) => {
                 if let Some(r) = u.resolution {
                     self.start_effects(&r, e.seq, live);
+                }
+            }
+            Some(event::Kind::Pinged(p)) => {
+                // Only a ping on the drawn scene and level is shown.
+                let shown = self
+                    .active_scene()
+                    .is_some_and(|sc| e.scene_id.is_empty() || e.scene_id == sc.scene_id)
+                    && self
+                        .current_level()
+                        .is_some_and(|l| l.level_id == p.level_id);
+                if let Some(at) = p.position.as_ref().and_then(vec2_to_pt).filter(|_| shown) {
+                    self.effects.on_ping(
+                        at,
+                        color_for_id(&e.actor_user_id),
+                        self.grid().cell,
+                        self.clock_ms,
+                        e.seq,
+                        live && fresh,
+                    );
                 }
             }
             Some(event::Kind::EventUndone(u)) => {
@@ -473,6 +524,37 @@ impl Model {
             self.clock_ms = now_ms;
         }
         self.effects.prune(self.clock_ms);
+        if self
+            .hold
+            .as_ref()
+            .is_some_and(|h| self.clock_ms - h.start_ms >= HOLD_MS)
+        {
+            self.fire_hold();
+        }
+    }
+
+    /// The held press has lasted `HOLD_MS`: queue a `PingIntent` for the spot,
+    /// put the selection back as it was before the press, and spend the press
+    /// (the rest of it neither drags, pans nor selects).
+    fn fire_hold(&mut self) {
+        let Some(h) = self.hold.take() else { return };
+        let client_intent_id = format!("ci-{:x}-{}", self.nonce, self.next_intent);
+        self.next_intent += 1;
+        self.outgoing
+            .push(encode_ping(client_intent_id, h.level_id, h.world));
+        self.selected = h.selected_before.filter(|id| self.token(id).is_some());
+        self.interaction = Interaction::Idle;
+    }
+
+    /// Intents made outside a pointer call (a ping from a held press), oldest
+    /// first. The host sends each like the bytes `pointer_up` returns.
+    pub fn take_intents(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.outgoing)
+    }
+
+    /// Is a press being held that may still become a ping?
+    pub fn is_holding(&self) -> bool {
+        self.hold.is_some()
     }
 
     /// Spell and attack effects on or off (off for reduced motion). Off also
@@ -493,10 +575,11 @@ impl Model {
         self.effects.enabled()
     }
 
-    /// True while an effect is playing or waiting to start: the host must keep
-    /// drawing frames until it turns false.
+    /// True while an effect is playing or waiting to start, or a press is held
+    /// that may still become a ping: the host must keep drawing frames (which
+    /// call `set_time`) until it turns false.
     pub fn is_animating(&self) -> bool {
-        self.effects.is_active()
+        self.effects.is_active() || self.hold.is_some()
     }
 
     pub fn effects(&self) -> &Effects {
@@ -768,6 +851,10 @@ impl Model {
     /// pan, so the release picks nothing.
     pub fn set_picking(&mut self, enabled: bool) {
         self.picking = enabled;
+        if enabled {
+            // Never ping while picking targets.
+            self.hold = None;
+        }
         match &self.interaction {
             Interaction::Drag { .. } if enabled => self.interaction = Interaction::Idle,
             Interaction::PickPress { start_screen, .. } if !enabled => {
@@ -807,6 +894,7 @@ impl Model {
         } else {
             None
         };
+        self.hold = None;
         if self.picking {
             self.interaction = match hit {
                 Some(token_id) => Interaction::PickPress {
@@ -817,8 +905,26 @@ impl Model {
             };
             return;
         }
-        self.selected = hit.clone();
+        let selected_before = std::mem::replace(&mut self.selected, hit.clone());
         self.interaction = Interaction::Pan { last: s };
+        // A primary press may become a ping (#218): on empty ground or a token
+        // the viewer may not move it is a pan press, on one the viewer may move
+        // it is a drag press that has not moved yet. Travel ends it.
+        let level_id = self
+            .current_level()
+            .map(|l| l.level_id.clone())
+            .filter(|l| !l.is_empty());
+        if let Some(level_id) = level_id.filter(|_| button == 0) {
+            if world.x.abs() <= MAX_PING_COORD && world.y.abs() <= MAX_PING_COORD {
+                self.hold = Some(Hold {
+                    start_screen: s,
+                    world,
+                    start_ms: self.clock_ms,
+                    level_id,
+                    selected_before,
+                });
+            }
+        }
         let Some(id) = hit else { return };
         let Some(t) = self.token(&id) else { return };
         if self.can_move(t) && !self.has_pending(&id) {
@@ -840,6 +946,12 @@ impl Model {
             return;
         }
         let world = self.camera.screen_to_world(s);
+        if let Some(h) = &self.hold {
+            let (tx, ty) = (s.x - h.start_screen.x, s.y - h.start_screen.y);
+            if tx * tx + ty * ty >= PICK_SLOP_PX * PICK_SLOP_PX {
+                self.hold = None;
+            }
+        }
         match &mut self.interaction {
             Interaction::Idle => {}
             Interaction::Pan { last } => {
@@ -871,6 +983,8 @@ impl Model {
                         return;
                     }
                     *moved = true;
+                    // The token has moved: this press is a drag, not a ping.
+                    self.hold = None;
                 }
                 *preview = Pt::new(
                     clamp_coord(world.x + grab_offset.x),
@@ -888,6 +1002,8 @@ impl Model {
     /// token for `take_picks` and returns `None`.
     pub fn pointer_up(&mut self, x: f64, y: f64, now_ms: f64) -> Option<Vec<u8>> {
         self.pointer_move(x, y);
+        // Released before `HOLD_MS`: an ordinary click, pan or drag.
+        self.hold = None;
         let interaction = std::mem::replace(&mut self.interaction, Interaction::Idle);
         if let Interaction::PickPress { token_id, .. } = &interaction {
             // Still received and still on the drawn scene and level.
@@ -996,6 +1112,7 @@ impl Model {
     /// The pointer was cancelled (focus lost, capture lost): abandon any drag.
     pub fn pointer_cancel(&mut self) {
         self.interaction = Interaction::Idle;
+        self.hold = None;
     }
 
     // --------------------------------------------------------------- images
@@ -1498,6 +1615,19 @@ fn encode_move(client_intent_id: String, token_id: String, level_id: String, des
                 token_id,
                 path: vec![pt_to_vec2(dest)],
                 level_id,
+            })),
+        })),
+    }
+    .encode_to_vec()
+}
+
+fn encode_ping(client_intent_id: String, level_id: String, at: Pt) -> Vec<u8> {
+    ClientMessage {
+        kind: Some(client_message::Kind::Intent(Intent {
+            client_intent_id,
+            kind: Some(intent::Kind::Ping(PingIntent {
+                level_id,
+                position: Some(pt_to_vec2(at)),
             })),
         })),
     }

@@ -241,9 +241,10 @@ impl Renderer {
         Ok(())
     }
 
-    /// True while a spell or attack effect is playing or about to start. A
-    /// host that draws only on change must keep calling `render` every
-    /// animation frame while this is true.
+    /// True while a spell or attack effect (or a ping) is playing or about to
+    /// start, or a press is held that may still become a ping. A host that
+    /// draws only on change must keep calling `render` every animation frame
+    /// while this is true: `render` is what times a held press.
     #[wasm_bindgen(js_name = isAnimating)]
     pub fn is_animating(&self) -> bool {
         self.shared
@@ -305,7 +306,10 @@ impl Renderer {
             }
             let now = now_ms();
             inner.model.expire_pending(now);
+            // Also times a held press: one held long enough becomes a ping.
             inner.model.set_time(now);
+            let intents = inner.model.take_intents();
+            inner.outbox.extend(intents);
             // Name labels are drawn by the browser into small bitmaps, right here:
             // there is no network wait, so they appear in the same frame.
             for req in inner.model.take_label_requests() {
@@ -520,6 +524,8 @@ fn attach_listeners(shared: &Rc<Shared>) -> Result<(), JsError> {
         if let Ok(mut inner) = shared.inner.try_borrow_mut() {
             let inner = &mut *inner;
             f(&mut inner.model, &mut inner.outbox);
+            let intents = inner.model.take_intents();
+            inner.outbox.extend(intents);
         }
         flush(shared);
     }
@@ -532,7 +538,11 @@ fn attach_listeners(shared: &Rc<Shared>) -> Result<(), JsError> {
         e.prevent_default();
         let _ = s.canvas.set_pointer_capture(e.pointer_id());
         let (x, y) = local(&s.canvas, e.client_x(), e.client_y());
-        with_model(&s, |m, _| m.pointer_down(x, y, e.button()));
+        with_model(&s, |m, _| {
+            // A held press is timed from here (see `Model::set_time`).
+            m.set_time(now_ms());
+            m.pointer_down(x, y, e.button());
+        });
     })?;
 
     let s = shared.clone();
@@ -576,7 +586,8 @@ fn attach_listeners(shared: &Rc<Shared>) -> Result<(), JsError> {
         with_model(&s, |m, _| m.wheel(x, y, delta));
     })?;
 
-    // Right button pans; suppress the browser menu.
+    // Right button pans; suppress the browser menu. This also stops the menu
+    // a long press opens on a touch screen, which would cover a ping.
     listen(shared, "contextmenu", move |e: web_sys::Event| {
         e.prevent_default();
     })?;
