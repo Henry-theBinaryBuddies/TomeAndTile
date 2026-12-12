@@ -49,18 +49,29 @@ describe('howToPlay', () => {
 		expect(text).toContain('players move only on their own turn');
 	});
 
-	it('explains zoom, pinch and the ping on the map for every role', () => {
+	it('explains zoom and pinch on the map for every role', () => {
 		for (const role of [Role.PLAYER, Role.GM, Role.SPECTATOR]) {
 			const map = howToPlay(role)!.steps.find((s) => s.lead === 'The map')!.text;
 			expect(map).toMatch(/Scroll/);
 			expect(map).toMatch(/pinch on a touchpad/);
+		}
+	});
+
+	it('explains the ping to a player and the GM', () => {
+		for (const role of [Role.PLAYER, Role.GM]) {
+			const map = howToPlay(role)!.steps.find((s) => s.lead === 'The map')!.text;
 			expect(map).toMatch(/Hold a spot for half a second to ping it/);
 		}
 	});
 
+	it('does not offer a spectator the ping, which the server refuses', () => {
+		const map = howToPlay(Role.SPECTATOR)!.steps.find((s) => s.lead === 'The map')!.text;
+		expect(map).not.toMatch(/ping/i);
+	});
+
 	it('does not tell a spectator to do what a spectator cannot', () => {
 		const text = howToPlay(Role.SPECTATOR)!.steps.map((s) => `${s.lead} ${s.text}`).join(' ');
-		expect(text).not.toMatch(/Drag your token|Drag any token|arrow keys|Confirm|End turn|Tools/);
+		expect(text).not.toMatch(/Drag your token|Drag any token|arrow keys|Confirm|End turn|Tools|Hold a spot|ping/);
 	});
 
 	it('uses the panel names that are on screen', () => {

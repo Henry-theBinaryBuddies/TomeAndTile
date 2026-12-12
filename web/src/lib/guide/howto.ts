@@ -30,7 +30,13 @@ export interface HowTo {
 
 const MAP: HowToStep = {
 	lead: 'The map',
-	text: 'It is the big area in the middle. Scroll, or pinch on a touchpad, to zoom. Drag the background to look around. Hold a spot for half a second to ping it for everyone.'
+	text: 'It is the big area in the middle. Scroll, or pinch on a touchpad, to zoom. Drag the background to look around.'
+};
+
+/** The map step for a player or the GM. The server refuses a spectator's ping (`not_permitted`). */
+const MAP_PING: HowToStep = {
+	lead: MAP.lead,
+	text: `${MAP.text} Hold a spot for half a second to ping it for everyone.`
 };
 
 const PHONE: HowToStep = {
@@ -44,7 +50,7 @@ export function howToPlay(role: Role): HowTo | null {
 		return {
 			title: 'How to play',
 			steps: [
-				MAP,
+				MAP_PING,
 				{
 					lead: 'Move',
 					text: 'Drag your token on the map, or click it and use the arrow keys or W A S D. In a fight it moves only on its own turn.'
@@ -66,7 +72,7 @@ export function howToPlay(role: Role): HowTo | null {
 		return {
 			title: 'How to run the table',
 			steps: [
-				MAP,
+				MAP_PING,
 				{
 					lead: 'Set the scene',
 					text: 'Open Tools to set the map picture, import a creature file and put a creature on the map.'
