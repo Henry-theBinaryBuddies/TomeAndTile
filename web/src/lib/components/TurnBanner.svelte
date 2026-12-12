@@ -9,7 +9,7 @@
 	// page and holds the only spoken announcement of a turn (round and name, in an sr-only span);
 	// the visible words are hidden from screen readers so nothing is said twice.
 	// `grid`: in the shell grid, at the top of the map area, below the docks. `screen`: fixed across the
-	// top of a phone screen, where there is no grid.
+	// top of a phone screen, where there is no grid, just below the phone's layout menu.
 	let { placement }: { placement: 'grid' | 'screen' } = $props();
 	const { state: gameState } = getGameClient();
 
@@ -68,9 +68,11 @@
 		margin: 0.5rem;
 		max-width: 40rem;
 	}
+	/* Below the phone's layout menu (LayoutMenu `phone`: same top, one control tall), so the strip
+	   never covers Reset layout or How to play. */
 	.turn-region.screen {
 		position: fixed;
-		top: max(0.5rem, env(safe-area-inset-top, 0px));
+		top: calc(max(0.5rem, var(--safe-top)) + var(--control) + 0.4rem);
 		left: max(0.5rem, var(--safe-left));
 		right: max(0.5rem, var(--safe-right));
 		z-index: 40;
