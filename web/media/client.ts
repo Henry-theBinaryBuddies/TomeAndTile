@@ -503,14 +503,17 @@ export function createMediaClient(options: MediaClientOptions): MediaClient {
 			const terminalFailure = TERMINAL_DISCONNECT_FAILURES[cause];
 			if (terminalFailure) {
 				// The server meant to end this participant's call on purpose, so there is no
-				// automatic rejoin to come back from -- a later Join is a deliberate new session,
-				// same as leave(): the mic/camera wishes reset to their plain defaults instead of
-				// silently reopening whatever was live in the call that just ended, and the
-				// "was in a call" flag clears since there is nothing left to offer a Rejoin into.
-				desiredMic = true;
+				// automatic rejoin to come back from -- a later Join is a deliberate new session:
+				// the camera wish resets to off instead of silently reopening whatever was live in
+				// the call that just ended. The mute choice is kept, in memory and in storage: it
+				// is the user's own standing choice (the same one a reload restores), and resetting
+				// it here would bring a muted user back live -- in this tab, and, since storage is
+				// shared, in the other tab that a duplicate_identity kick means is now in the call.
 				desiredCamera = false;
-				persistDesiredMic(true);
-				persistWasInCall(false);
+				// The "was in a call" flag clears since there is nothing left to offer a Rejoin
+				// into -- except on duplicate_identity, where another tab or device holds the call
+				// now and the shared flag is its to clear, not this kicked tab's.
+				if (cause !== 'duplicate_identity') persistWasInCall(false);
 				setState({
 					status: 'idle',
 					canPublish: false,
