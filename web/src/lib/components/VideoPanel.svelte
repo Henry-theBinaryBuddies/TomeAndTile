@@ -6,6 +6,7 @@
 		callView,
 		controlsView,
 		deviceLabel,
+		failureDetail,
 		failureText,
 		getMediaClient,
 		micButtonLabel,
@@ -120,7 +121,12 @@
 	{#if call.stopNote}<p class="note" id="video-stop-note">{call.stopNote}</p>{/if}
 	{#if counter}<p class="counter">{counter}</p>{/if}
 	{#if showFailure($callState) && $callState.failure}
-		<p class="error" role="alert">{failureText($callState.failure.kind)}</p>
+		<p class="error" role="alert">
+			{failureText($callState.failure.kind)}
+			{#if failureDetail($callState.failure)}
+				<span class="detail">Details: {failureDetail($callState.failure)}</span>
+			{/if}
+		</p>
 	{/if}
 
 	{#if inCall && controls.enabled}
@@ -198,6 +204,13 @@
 	}
 	.error {
 		color: #ff9e9e;
+	}
+	.detail {
+		display: block;
+		margin-top: 0.25rem;
+		font-size: 0.78rem;
+		opacity: 0.85;
+		overflow-wrap: anywhere;
 	}
 	.devices {
 		display: flex;

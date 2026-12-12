@@ -6,6 +6,8 @@ import {
 	cameraButtonLabel,
 	controlsView,
 	deviceLabel,
+	FAILURE_DETAIL_MAX,
+	failureDetail,
 	failureText,
 	joinDisabled,
 	joinLabel,
@@ -328,5 +330,49 @@ describe('reconnectCounter and showFailure (#186)', () => {
 		expect(showFailure({ failure: fail('token_refused'), reconnecting: true })).toBe(false);
 		expect(showFailure({ failure: fail('removed'), reconnecting: true })).toBe(true);
 		expect(showFailure({ failure: fail('permission_denied'), reconnecting: true })).toBe(true);
+	});
+});
+
+describe('failureDetail (#230)', () => {
+	it('gives the module message, so a real-device failure can be told apart', () => {
+		expect(failureDetail({ kind: 'permission_denied', message: 'NotAllowedError: Permission denied' })).toBe(
+			'NotAllowedError: Permission denied'
+		);
+		expect(failureDetail({ kind: 'no_device', message: 'NotReadableError: Device in use' })).toBe(
+			'NotReadableError: Device in use'
+		);
+		expect(failureDetail({ kind: 'token_refused', message: 'could not establish signal connection' })).toBe(
+			'could not establish signal connection'
+		);
+	});
+
+	it('says nothing when there is no failure, no message, or only spaces', () => {
+		expect(failureDetail(null)).toBe('');
+		expect(failureDetail(undefined)).toBe('');
+		expect(failureDetail({ kind: 'no_device', message: '' })).toBe('');
+		expect(failureDetail({ kind: 'no_device', message: '  \n ' })).toBe('');
+	});
+
+	it('says nothing when the message only repeats the plain-language line', () => {
+		expect(failureDetail({ kind: 'removed', message: failureText('removed') })).toBe('');
+	});
+
+	it('puts a long or multi-line message on one line and cuts it', () => {
+		expect(failureDetail({ kind: 'no_device', message: 'a\n\n  b\tc' })).toBe('a b c');
+		const long = failureDetail({ kind: 'no_device', message: 'x'.repeat(500) });
+		expect(long.length).toBe(FAILURE_DETAIL_MAX);
+		expect(long.endsWith('…')).toBe(true);
+	});
+
+	it('returns markup as plain text for the panel to escape', () => {
+		expect(failureDetail({ kind: 'no_device', message: '<img src=x onerror=alert(1)>' })).toBe(
+			'<img src=x onerror=alert(1)>'
+		);
+	});
+
+	it('keeps the plain-language line for every kind, whatever the message', () => {
+		for (const kind of ['permission_denied', 'no_device', 'token_refused', 'connection_lost', 'joined_elsewhere', 'removed', 'room_closed']) {
+			expect(failureText(kind)).not.toContain('Details');
+		}
 	});
 });
