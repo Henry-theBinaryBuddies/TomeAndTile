@@ -44,13 +44,34 @@ export function run(cmd, args, opts = {}) {
 	return r;
 }
 
-/** The duration of a media file in seconds. */
-export function probeDuration(ffprobe, file) {
+/** The first video stream's codec, size, pixel format, colour tags and frame rate, and the length. */
+export function probeVideo(ffprobe, file) {
 	const r = spawnSync(
 		ffprobe,
-		['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', file],
+		[
+			'-v',
+			'error',
+			'-select_streams',
+			'v:0',
+			'-show_entries',
+			'stream=codec_name,width,height,pix_fmt,color_range,color_space,r_frame_rate:format=duration',
+			'-of',
+			'json',
+			file
+		],
 		{ encoding: 'utf8' }
 	);
 	if (r.status !== 0) throw new Error(`ffprobe could not read ${file}`);
-	return Number(r.stdout.trim());
+	const { streams = [], format = {} } = JSON.parse(r.stdout);
+	const v = streams[0] ?? {};
+	return {
+		codec: v.codec_name,
+		width: v.width,
+		height: v.height,
+		pixFmt: v.pix_fmt,
+		colorRange: v.color_range,
+		colorSpace: v.color_space,
+		fps: v.r_frame_rate,
+		duration: Number(format.duration)
+	};
 }

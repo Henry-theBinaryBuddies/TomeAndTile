@@ -1,9 +1,10 @@
 // Turns a recording (frames, scene marks, cards) into the final video: drops everything before the
 // first caption and inside cut marks, speeds up marked parts, adds the title and closing cards,
-// burns in the captions, and checks the length with ffprobe.
-import { copyFileSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+// burns in the captions, and checks the result with ffprobe (length, H.264, yuv420p, limited
+// range) before it replaces the committed video.
+import { copyFileSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { findFfmpeg, probeDuration, run } from './lib/ffmpeg.mjs';
+import { findFfmpeg, probeVideo, run } from './lib/ffmpeg.mjs';
 
 export const TITLE_SECONDS = 5;
 export const CLOSING_SECONDS = 5;
@@ -66,14 +67,17 @@ function assTime(sec) {
 	return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(c).padStart(2, '0')}`;
 }
 
-/** Captions in the band under the two views (y 908 to 1080 of the 1920 x 1080 picture). */
+/**
+ * Captions in the band under the two views (y 908 to 1080 of the 1920 x 1080 picture). Segoe UI
+ * is a Windows font; elsewhere libass picks a fallback, and the wrapping keeps lines in the frame.
+ */
 export function captionsAss(captions) {
 	const lines = [
 		'[Script Info]',
 		'ScriptType: v4.00+',
 		'PlayResX: 1920',
 		'PlayResY: 1080',
-		'WrapStyle: 2',
+		'WrapStyle: 0', // the \N breaks in scenes.mjs, plus wrapping if a font runs wider than Segoe UI
 		'ScaledBorderAndShadow: yes',
 		'',
 		'[V4+ Styles]',
@@ -145,6 +149,12 @@ export function assemble({ work, out }) {
 	writeFileSync(path.join(work, 'captions.ass'), captionsAss(captions));
 	writeFileSync(path.join(work, 'captions.json'), JSON.stringify(captions, null, 1));
 
+	// The screencast frames are full-range JPEGs (BT.601). Scale them to the limited range and the
+	// BT.709 matrix that players expect from HD H.264, and tag the stream so, or some players show
+	// it washed out or too dark. Encode next to the frames, and replace the committed video only
+	// once ffprobe has checked the result.
+	const draft = path.join(work, 'out.mp4');
+	rmSync(draft, { force: true });
 	run(
 		ffmpeg,
 		[
@@ -157,7 +167,8 @@ export function assemble({ work, out }) {
 			'-i',
 			'seq/%06d.jpg',
 			'-vf',
-			'scale=1920:1080,subtitles=captions.ass,format=yuv420p',
+			'scale=1920:1080:in_range=pc:out_range=tv:in_color_matrix=bt601:out_color_matrix=bt709,format=yuv420p,subtitles=captions.ass,format=yuv420p,' +
+				'setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709',
 			'-r',
 			String(FPS),
 			'-c:v',
@@ -168,18 +179,42 @@ export function assemble({ work, out }) {
 			'23',
 			'-pix_fmt',
 			'yuv420p',
+			'-color_range',
+			'tv',
+			'-colorspace',
+			'bt709',
+			'-color_primaries',
+			'bt709',
+			'-color_trc',
+			'bt709',
 			'-movflags',
 			'+faststart',
 			'-an',
-			out
+			draft
 		],
 		{ cwd: work }
 	);
 
-	const duration = probeDuration(ffprobe, out);
-	console.log(`[assemble] ${out}: ${duration.toFixed(2)} s`);
-	if (!(duration >= MIN_SECONDS && duration <= MAX_SECONDS)) {
-		throw new Error(`the video is ${duration.toFixed(2)} s long, outside ${MIN_SECONDS}-${MAX_SECONDS} s`);
+	const info = probeVideo(ffprobe, draft);
+	console.log(
+		`[assemble] ${info.codec} ${info.width}x${info.height} ${info.pixFmt} range=${info.colorRange} ${info.colorSpace} ${info.fps} fps, ${info.duration.toFixed(2)} s`
+	);
+	const problems = [];
+	if (!(info.duration >= MIN_SECONDS && info.duration <= MAX_SECONDS)) {
+		problems.push(`it is ${info.duration.toFixed(2)} s long, outside ${MIN_SECONDS}-${MAX_SECONDS} s`);
 	}
-	return duration;
+	if (info.codec !== 'h264') problems.push(`the codec is ${info.codec}, not h264`);
+	if (info.pixFmt !== 'yuv420p') problems.push(`the pixel format is ${info.pixFmt}, not yuv420p`);
+	if (info.colorRange !== 'tv') problems.push(`the colour range is ${info.colorRange}, not tv (limited)`);
+	if (info.width !== 1920 || info.height !== 1080) problems.push(`it is ${info.width}x${info.height}, not 1920x1080`);
+	if (info.fps !== `${FPS}/1`) problems.push(`the frame rate is ${info.fps}, not ${FPS}/1`);
+	if (problems.length > 0) throw new Error(`the new video was not used (${draft}): ${problems.join('; ')}`);
+	try {
+		renameSync(draft, out); // replaces the old video in one step
+	} catch {
+		copyFileSync(draft, out);
+		rmSync(draft, { force: true });
+	}
+	console.log(`[assemble] ${out}: ${info.duration.toFixed(2)} s`);
+	return info.duration;
 }
