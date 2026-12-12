@@ -6,14 +6,17 @@
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { get } from 'svelte/store';
 	import { rejectionText } from '../chat';
 	import {
+		createHoldNotice,
 		createMapController,
 		createStepThrottle,
 		mapEffectsHeld,
 		shouldBlurOnMapPress,
 		startRenderer,
 		stepForKeyEvent,
+		turnRefusal,
 		type Step,
 		type StepResult
 	} from '../map';
@@ -45,6 +48,10 @@
 	// Passes the arrow keys and WASD on to the renderer, about 6 steps a second. Null while
 	// the map is not mounted.
 	let stepToken: ((step: Step, repeat?: boolean) => StepResult) | null = null;
+	// A step the server would refuse with not_your_turn is not sent (#208): the code it was held
+	// back with during the current key press, and when to show that, once per key hold.
+	let stepHeldBack: string | null = null;
+	const heldBackNotice = createHoldNotice();
 	// Picking targets for an ability from the Sheet: tokens can be clicked on the map too.
 	const picking = $derived(mapPickingFor($targetingSession).enabled);
 
@@ -61,15 +68,30 @@
 		}, 6000);
 	}
 
+	// The code the server would refuse a move of this token with on turn grounds, judged on the
+	// encounters this viewer holds (for a player, their own copy). Remembered for onMapKey.
+	function refuseStep(tokenId: string): string | null {
+		const { role, encounters } = get(gameState);
+		stepHeldBack = turnRefusal(role, encounters, tokenId);
+		return stepHeldBack;
+	}
+
 	// Arrow keys and WASD step the selected token. The renderer checks the selection and the
 	// viewer's permission; keys are ignored while typing or while focus is on a panel control.
 	function onMapKey(e: KeyboardEvent): void {
 		const step = stepForKeyEvent(e);
 		if (!step || !stepToken) return;
+		stepHeldBack = null;
+		const result = stepToken(step, e.repeat);
+		const heldBack = stepHeldBack;
+		stepHeldBack = null;
+		// A step held back as not your turn shows the same text as the server's refusal, once
+		// per key hold, and keeps the page from scrolling.
+		if (heldBackNotice(e.code, e.repeat, heldBack !== null) && heldBack) showRefusal(heldBack);
 		// Every fresh press is a step; only a held key's repeats are throttled. Stop the page
-		// scrolling only when a step went out, or when a held key's repeat was dropped by the
-		// throttle. With nothing selected the arrow keys keep scrolling.
-		if (stepToken(step, e.repeat) !== 'refused') e.preventDefault();
+		// scrolling only when a step went out or was held back, or when a held key's repeat was
+		// dropped by the throttle. With nothing selected the arrow keys keep scrolling.
+		if (heldBack || result !== 'refused') e.preventDefault();
 	}
 
 	// The renderer stops the default on pointerdown, so the browser would leave focus where it was
@@ -105,6 +127,7 @@
 				unavailable = message;
 			},
 			onRejection: showRefusal,
+			refuseStep,
 			onFrameProblem: showNotice,
 			onPick: pickOnMap
 		});

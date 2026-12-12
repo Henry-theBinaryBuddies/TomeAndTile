@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+	createHoldNotice,
 	createStepThrottle,
 	focusIsOnMap,
 	NUDGE_INTERVAL_MS,
@@ -203,5 +204,39 @@ describe('shouldBlurOnMapPress', () => {
 		expect(shouldBlurOnMapPress(el('HTML'))).toBe(false);
 		expect(shouldBlurOnMapPress(el('CANVAS', ['#map']))).toBe(false);
 		expect(shouldBlurOnMapPress(null)).toBe(false);
+	});
+});
+
+describe('createHoldNotice', () => {
+	it('shows a held-back step once per key hold, not once per repeat', () => {
+		const notice = createHoldNotice();
+		expect(notice('KeyD', false, true)).toBe(true);
+		expect(notice('KeyD', true, true)).toBe(false);
+		expect(notice('KeyD', true, true)).toBe(false);
+		// Released and pressed again: a new hold.
+		expect(notice('KeyD', false, true)).toBe(true);
+	});
+
+	it('shows nothing for steps that were not held back', () => {
+		const notice = createHoldNotice();
+		expect(notice('KeyD', false, false)).toBe(false);
+		expect(notice('KeyD', true, false)).toBe(false);
+	});
+
+	it('shows it when a hold that was moving the token starts being held back', () => {
+		const notice = createHoldNotice();
+		expect(notice('KeyD', false, true)).toBe(true);
+		// The next hold moves at first (the turn came), then is held back (the turn ended).
+		expect(notice('KeyD', false, false)).toBe(false);
+		expect(notice('KeyD', true, false)).toBe(false);
+		expect(notice('KeyD', true, true)).toBe(true);
+		expect(notice('KeyD', true, true)).toBe(false);
+	});
+
+	it('treats a press of another key as a new hold', () => {
+		const notice = createHoldNotice();
+		expect(notice('KeyD', false, true)).toBe(true);
+		expect(notice('ArrowUp', false, true)).toBe(true);
+		expect(notice('ArrowUp', true, true)).toBe(false);
 	});
 });

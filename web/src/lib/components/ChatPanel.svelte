@@ -233,7 +233,13 @@
 			</label>
 			<label class="label">
 				<span>Label</span>
-				<input type="text" autocomplete="off" placeholder="Optional" bind:value={label} />
+				<input
+					type="text"
+					autocomplete="off"
+					placeholder="Optional"
+					maxlength="120"
+					bind:value={label}
+				/>
 			</label>
 			{#if isGm}
 				<label class="check">
