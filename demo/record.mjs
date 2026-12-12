@@ -13,6 +13,9 @@ import { play, PAN, KITE_2, KITE_2_FROM } from './scenes.mjs';
 
 const require = createRequire(import.meta.url);
 
+/** How much taller (CSS px) the GM's Initiative bar is made than the player's. */
+const GM_EXTRA = 100;
+
 /** Scene marks on the capture clock: captions, parts to cut and parts to speed up. */
 export class Timeline {
 	constructor(clock) {
@@ -57,7 +60,12 @@ function browserArgs(softwareGl) {
 }
 
 export async function record({ webUrl, work, headed = false, softwareGl = false }) {
-	const { chromium } = require('playwright');
+	let chromium;
+	try {
+		({ chromium } = require('playwright'));
+	} catch {
+		throw new Error('Playwright is not installed: run `npm ci` in demo/ (then `npx playwright install chromium`)');
+	}
 	rmSync(path.join(work, 'frames'), { recursive: true, force: true });
 	mkdirSync(work, { recursive: true });
 	const browser = await chromium.launch({ headless: !headed, args: browserArgs(softwareGl) });
@@ -99,13 +107,19 @@ export async function record({ webUrl, work, headed = false, softwareGl = false 
 		await gm.press(gm.ui.getByRole('button', { name: 'Got it' }));
 		await gm.dragToken(KITE_2_FROM, KITE_2, 500);
 		for (const view of [gm, pl]) {
+			// The GM's rows carry more controls and wrap onto more lines, and the round, every row
+			// and End turn have to fit without scrolling (pressing End turn would scroll the panel and
+			// hide the top rows), so the GM's bar grows more. The map canvas sits under the panels and
+			// does not move, so the GM's map is panned down by the same extra amount.
+			const grow = view === gm ? 100 + GM_EXTRA : 100;
 			const splitter = view.ui.locator('.dock-splitter.top [role="separator"]');
 			const sb = await splitter.boundingBox();
 			if (!sb) throw new Error('the Initiative bar has no splitter');
 			// Near its left end: the player's How to play card covers the middle.
 			const from = { x: sb.x + 100, y: sb.y + sb.height / 2 };
-			await view.dragPage(from, { x: from.x, y: from.y + 100 * view.scale }, 300);
+			await view.dragPage(from, { x: from.x, y: from.y + grow * view.scale }, 300);
 			await view.pan(PAN.dx, PAN.dy);
+			if (view === gm) await view.pan(0, GM_EXTRA);
 		}
 		await pointer.glide({ x: 1500, y: 700 }, 200);
 		await sleep(1500);
@@ -118,8 +132,15 @@ export async function record({ webUrl, work, headed = false, softwareGl = false 
 		const switchPlayer = async () => {
 			rightLabel = 'Player 2 view (Mock Player 2: Borin, Bronna)';
 			await setLabel(1, rightLabel);
+			// Wait for the new document itself (it lists Bronna, the old one does not) before
+			// looking for its map, so nothing below acts on the old page while it unloads.
+			const loaded = page.waitForEvent('framenavigated', {
+				predicate: (f) => f.parentFrame() === page.mainFrame() && f.url().includes('mock-player-2'),
+				timeout: 30_000
+			});
 			await page.evaluate(() => (document.getElementById('right').src = '/?token=dev:mock-player-2'));
-			await sleep(500);
+			await loaded;
+			await pl.ui.locator('.who select option', { hasText: 'Bronna Ironhearth' }).waitFor({ state: 'attached', timeout: 30_000 });
 			await pl.waitForMap();
 			await sleep(1500);
 			await pl.pan(PAN.dx, PAN.dy);
@@ -159,7 +180,7 @@ export async function record({ webUrl, work, headed = false, softwareGl = false 
 			// on empty ground in the west room.
 			const { z, ox, oy } = pl.cam;
 			await pl.pan(Math.round((ox + 10) * z), Math.round(oy * z + 150), { x: w - 20, y: 600 });
-			await pointer.glide({ x: 1500, y: 960 }, 200);
+			await pointer.glide({ x: 1860, y: 600 }, 200); // beside the phone, above the caption band
 			await sleep(800);
 		};
 

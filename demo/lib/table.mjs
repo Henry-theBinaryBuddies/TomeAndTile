@@ -122,6 +122,74 @@ export class View {
 		await this.dragPage(this.at(from), this.at(to), ms);
 	}
 
+	/** The refusal notice the map shows over itself (not the "click a target" hint), or ''. */
+	async refusalText() {
+		const notice = this.ui.locator('.map-refusal:not(.map-picking)');
+		if ((await notice.count()) === 0) return '';
+		return (await notice.first().innerText()).trim();
+	}
+
+	/**
+	 * Drag a token and fail the run if the server refuses the move. A refusal shows as a notice on
+	 * the map for six seconds; a notice already showing before the drag (with the same words) is
+	 * an earlier one and does not count.
+	 */
+	async moveToken(from, to, ms = 900) {
+		const earlier = await this.refusalText();
+		await this.dragToken(from, to, ms);
+		await sleep(700);
+		const now = await this.refusalText();
+		if (now && now !== earlier) throw new Error(`the ${this.id} view's move was refused: ${now}`);
+	}
+
+	/**
+	 * Wait for a new entry matching `selector` (e.g. a result card in the chat log) beyond the
+	 * `before` ones counted earlier, and return it. Throws after `timeout` ms.
+	 */
+	async newEntry(selector, before, timeout = 15_000) {
+		const all = this.ui.locator(selector);
+		const deadline = Date.now() + timeout;
+		let count;
+		while ((count = await all.count()) <= before) {
+			if (Date.now() > deadline) throw new Error(`no new ${selector} in the ${this.id} view after ${timeout / 1000} s`);
+			await sleep(100);
+		}
+		return all.nth(count - 1); // a fixed index: later entries do not change which one this is
+	}
+
+	/**
+	 * Turn the mouse wheel over `area` (a locator) until `done()` is true, a notch at a time, as a
+	 * person scrolling would. Throws if it never gets there.
+	 */
+	async wheelUntil(area, deltaY, done, notches = 40) {
+		if (await done()) return;
+		const box = await area.boundingBox();
+		if (!box) throw new Error('nothing to scroll');
+		await this.pointer.glide({ x: box.x + box.width / 2, y: box.y + box.height / 2 }, 400);
+		for (let i = 0; i < notches; i++) {
+			if (await done()) return;
+			await this.page.mouse.wheel(0, deltaY);
+			await sleep(60);
+		}
+		if (!(await done())) throw new Error('scrolling did not reach the wanted place');
+	}
+
+	/** Wait until the Sheet is picking targets for an ability (the targeting box is open). */
+	async waitForTargeting() {
+		await this.ui.locator('.targeting').waitFor({ state: 'visible', timeout: 5000 });
+	}
+
+	/** Wait until the chosen-targets list holds exactly the one pick named `name`. */
+	async waitForOnlyPick(name) {
+		const picks = this.ui.locator('.targeting ol.picks li');
+		await picks.filter({ hasText: name }).first().waitFor({ timeout: 5000 });
+		const deadline = Date.now() + 5000;
+		while ((await picks.count()) !== 1) {
+			if (Date.now() > deadline) throw new Error(`expected one pick (${name}), found ${await picks.count()}`);
+			await sleep(100);
+		}
+	}
+
 	/**
 	 * Pan the map by dragging empty ground from `from` (view CSS pixels; by default low in the
 	 * middle of the view, below the map art and clear of the panels).
