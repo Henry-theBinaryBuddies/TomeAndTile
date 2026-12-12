@@ -56,6 +56,7 @@ Needs one laptop with the repository, the tools set up (`docs/SETUP-WINDOWS.md`)
 2. Run `play.bat -Demo`. It builds what is stale, starts the server and the web app, and opens the GM and player pages with the demo campaign and its pictures. It also prints a second player address. (It takes a few minutes the first time. Run it the day before so the build is done.)
 3. The GM page is `http://localhost:5173/?token=dev:mock-gm` and the player pages are `http://localhost:5173/?token=dev:mock-player` and `http://localhost:5173/?token=dev:mock-player-2`. Open each in its own browser window, side by side, and open the second player in a **private window** so the two do not share a sign-in. These links are for the laptop only: they never work on the real server.
 4. Run the script from the top. What changes:
+   - Before 3:00, Henry starts the encounter and gives Aldric the turn (`SCRIPT.md`, checklist steps 6 and 7).
    - **Video does not work** without the internet. Skip it, or show the recorded video for that part.
    - **The phone cannot reach `localhost`.** Use the browser's phone view instead (F12, then the device toolbar).
    - There are **two player logins** here, like the real demo: `mock-player` (Aldric, Kael, Mordecai) and `mock-player-2` (Borin, Bronna). Adrian plays the second one in a private window.
@@ -69,7 +70,7 @@ Needs one laptop with the repository, the tools set up (`docs/SETUP-WINDOWS.md`)
 
 ## Recording the fallback video
 
-Do this once, after the script is agreed and the rehearsal has gone well. It needs the **deployed** site or the local run, with the demo campaign freshly started.
+Do this once, after the script is agreed and the rehearsal has gone well. It needs the **deployed** site or the local run, with the demo campaign freshly started. Before 3:00, Henry starts the encounter and gives Aldric the turn (`SCRIPT.md`, checklist steps 6 and 7).
 
 - **Tool:** Windows Game Bar (Win + G, then Record) or OBS. Record the screen and the microphone. [AGREE: who records, and whether to narrate live or add narration afterwards.]
 - **Setup:** one browser window at full screen, 1080p, notifications off. Record the GM view, and cut to the phone view with a second take if it is hard to show both.
