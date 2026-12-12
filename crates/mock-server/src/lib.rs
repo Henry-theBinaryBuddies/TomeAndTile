@@ -30,7 +30,7 @@ mod use_ability;
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection};
@@ -45,7 +45,7 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tt_contracts::v1::{
     client_message, event, intent, server_message, AssetRef, ChatPosted, ClientMessage, Creature,
-    DiceRolled, Encounter, EncounterUpdated, Event, Hello, Intent, IntentRejected, Role,
+    DiceRolled, Encounter, EncounterUpdated, Event, Heartbeat, Hello, Intent, IntentRejected, Role,
     RollResult, RollVisibility, SceneUpserted, ServerMessage, Snapshot, Token, TokenMoved,
     TokenUpserted, Vec2, Warning,
 };
@@ -72,6 +72,10 @@ pub const MAX_ASSET_BYTES: usize = 20 * 1024 * 1024;
 pub const MAX_STORED_ASSETS: usize = 32;
 /// Events buffered per receiver before a slow client is dropped.
 const BROADCAST_CAPACITY: usize = 256;
+/// How often a joined connection gets a Heartbeat, the first right after the
+/// Snapshot; the same as the real server (#209), so development exercises
+/// the client's silence timeout.
+pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(2);
 
 /// Parse the embedded fixture. Panics only if the committed fixture is broken,
 /// which a unit test guards against.
@@ -542,10 +546,20 @@ async fn connection(mut socket: WebSocket, shared: Arc<Shared>) {
         return;
     }
 
-    // Phase 2: intents up, broadcast events down.
+    // Phase 2: intents up, broadcast events down, a Heartbeat every
+    // HEARTBEAT_EVERY. Its first tick fires at once, after the Snapshot.
+    let mut heartbeat = tokio::time::interval(HEARTBEAT_EVERY);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
+            _ = heartbeat.tick() => {
+                let bytes = server_bytes(server_message::Kind::Heartbeat(Heartbeat {}));
+                if socket.send(Message::Binary(bytes)).await.is_err() {
+                    return;
+                }
+            }
             incoming = socket.recv() => {
+
                 let bytes = match incoming {
                     Some(Ok(Message::Binary(bytes))) => bytes,
                     Some(Ok(Message::Text(_) | Message::Ping(_) | Message::Pong(_))) => continue,

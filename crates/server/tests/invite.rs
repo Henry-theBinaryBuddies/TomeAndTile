@@ -159,6 +159,8 @@ async fn snapshot(ws: &mut Ws) -> Snapshot {
     }
 }
 
+/// Used only on sockets whose Hello is refused, so any data frame fails,
+/// a Heartbeat (#209) included: none may come before a valid Hello.
 async fn expect_closed(ws: &mut Ws) {
     loop {
         let next = tokio::time::timeout(WAIT, ws.next())
@@ -209,8 +211,12 @@ async fn the_secret_decides_the_role_through_a_gm_only_intent() {
                 .expect("in time")
             {
                 Some(Ok(Message::Binary(b))) => {
-                    return ServerMessage::decode(&b[..]).unwrap().kind.unwrap()
+                    match ServerMessage::decode(&b[..]).unwrap().kind.unwrap() {
+                        Kind::Heartbeat(_) => continue, // #209
+                        kind => return kind,
+                    }
                 }
+
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                 other => panic!("unexpected {other:?}"),
             }

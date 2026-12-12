@@ -54,10 +54,15 @@ async fn recv(ws: &mut Ws) -> server_message::Kind {
             .expect("socket closed")
             .expect("socket error");
         if let Message::Binary(bytes) = frame {
-            return ServerMessage::decode(&bytes[..])
+            match ServerMessage::decode(&bytes[..])
                 .expect("server sent an undecodable frame")
                 .kind
-                .expect("server message has a kind");
+                .expect("server message has a kind")
+            {
+                // Sent every few seconds on a joined connection (#209).
+                server_message::Kind::Heartbeat(_) => continue,
+                kind => return kind,
+            }
         }
     }
 }
@@ -123,7 +128,15 @@ fn roll_intent(notation: &str, mode: RollMode, visibility: RollVisibility) -> in
     })
 }
 
-/// Wait until the server closes the socket (close frame, EOF or error).
+fn is_heartbeat(bytes: &[u8]) -> bool {
+    matches!(
+        ServerMessage::decode(bytes).map(|m| m.kind),
+        Ok(Some(server_message::Kind::Heartbeat(_)))
+    )
+}
+
+/// Wait until the server closes the socket (close frame, EOF or error). A
+/// joined socket may get a Heartbeat (#209) first; any other frame fails.
 async fn expect_closed(ws: &mut Ws) {
     loop {
         match timeout(WAIT, ws.next())
@@ -131,6 +144,7 @@ async fn expect_closed(ws: &mut Ws) {
             .expect("timed out waiting for the connection to close")
         {
             None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return,
+            Some(Ok(Message::Binary(b))) if is_heartbeat(&b) => continue,
             Some(Ok(Message::Binary(b))) => panic!("expected close, got a frame: {b:?}"),
             Some(Ok(_)) => continue,
         }
@@ -403,6 +417,55 @@ async fn unsupported_intent_is_rejected_with_its_id() {
     let r = recv_rejected(&mut ws).await;
     assert_eq!(r.code, "not_supported_by_mock");
     assert_eq!(r.client_intent_id, "u1");
+}
+
+/// The next binary frame within `limit`, Heartbeats included.
+async fn recv_any(ws: &mut Ws, limit: Duration) -> server_message::Kind {
+    loop {
+        let frame = timeout(limit, ws.next())
+            .await
+            .expect("timed out waiting for a server message")
+            .expect("socket closed")
+            .expect("socket error");
+        if let Message::Binary(bytes) = frame {
+            return ServerMessage::decode(&bytes[..])
+                .expect("undecodable frame")
+                .kind
+                .expect("server message has a kind");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_joined_client_gets_a_heartbeat_after_its_snapshot_and_then_regularly() {
+    let addr = start_server().await;
+    let mut ws = connect(addr).await;
+    send(
+        &mut ws,
+        client_message::Kind::Hello(Hello {
+            campaign_id: "campaign-mock".into(),
+            session_token: "p".into(),
+            last_seq: 0,
+            server_instance: String::new(),
+        }),
+    )
+    .await;
+    let first = recv_any(&mut ws, WAIT).await;
+    assert!(
+        matches!(first, server_message::Kind::Snapshot(_)),
+        "the Snapshot comes first, got {first:?}"
+    );
+    let next = recv_any(&mut ws, WAIT).await;
+    assert!(
+        matches!(next, server_message::Kind::Heartbeat(_)),
+        "a Heartbeat follows the Snapshot, got {next:?}"
+    );
+    let limit = tt_mock_server::HEARTBEAT_EVERY + Duration::from_secs(1);
+    let next = recv_any(&mut ws, limit).await;
+    assert!(
+        matches!(next, server_message::Kind::Heartbeat(_)),
+        "another Heartbeat in time, got {next:?}"
+    );
 }
 
 #[tokio::test]
