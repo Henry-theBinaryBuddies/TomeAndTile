@@ -7,7 +7,9 @@
 use std::fs;
 use std::path::PathBuf;
 
-use tt_contracts::v1::{event, intent, Creature, Intent, Role, Snapshot, Token, UseAbilityIntent};
+use tt_contracts::v1::{
+    event, intent, Creature, Event, Intent, Role, Snapshot, Token, UseAbilityIntent,
+};
 use tt_rules::dice::Rng;
 use tt_server::campaign::{validate_import, Campaign};
 use tt_server::ids::SequentialIds;
@@ -305,4 +307,153 @@ fn hold_person_does_nothing_to_a_target_that_makes_its_save() {
     let (applied, conditions) = hold_person(20);
     assert!(applied.is_empty());
     assert!(conditions.is_empty());
+}
+
+/// The real engine on the demo seed's spell levels and target limits
+/// (#210, ADR 0020).
+fn cast(source: &str, ability: &str, targets: &[&str]) -> Intent {
+    Intent {
+        client_intent_id: format!("cast-{ability}"),
+        kind: Some(intent::Kind::UseAbility(UseAbilityIntent {
+            source_token_id: source.into(),
+            ability_id: ability.into(),
+            target_token_ids: targets.iter().map(|t| t.to_string()).collect(),
+            ..Default::default()
+        })),
+    }
+}
+
+/// The player who controls `source` casts; returns the events.
+fn cast_ok(campaign: &mut Campaign, source: &str, ability: &str, targets: &[&str]) -> Vec<Event> {
+    let player = player_for(&token(&campaign_snapshot(campaign), source).creature_id);
+    campaign
+        .apply(
+            player,
+            cast(source, ability, targets),
+            0,
+            &mut FixedRolls(vec![0], 0),
+            &mut SequentialIds::new(),
+        )
+        .unwrap_or_else(|e| panic!("{ability} was refused: {e:?}"))
+}
+
+/// The cast is refused with `code`: no die rolled, no token or creature
+/// changed (so no slot spent).
+fn refused(campaign: &mut Campaign, source: &str, ability: &str, targets: &[&str], code: &str) {
+    let player = player_for(&token(&campaign_snapshot(campaign), source).creature_id);
+    let before = campaign_snapshot(campaign);
+    let mut rolls = FixedRolls(vec![0], 0);
+    let r = campaign
+        .apply(
+            player,
+            cast(source, ability, targets),
+            0,
+            &mut rolls,
+            &mut SequentialIds::new(),
+        )
+        .expect_err("expected a refusal");
+    assert_eq!(r.code, code, "{}", r.message);
+    assert_eq!(rolls.1, 0, "{code}: a die was rolled");
+    assert_eq!(campaign_snapshot(campaign), before, "{code}: state changed");
+}
+
+fn slot(campaign: &Campaign, token_id: &str, key: &str) -> i32 {
+    token(&campaign_snapshot(campaign), token_id)
+        .resources
+        .iter()
+        .find(|r| r.key == key)
+        .unwrap_or_else(|| panic!("{token_id} has no {key}"))
+        .current
+}
+
+fn outcomes(events: &[Event]) -> usize {
+    events
+        .iter()
+        .find_map(|e| match e.kind.as_ref() {
+            Some(event::Kind::ResolutionUpdated(u)) => u.resolution.as_ref(),
+            _ => None,
+        })
+        .expect("a resolution event")
+        .outcomes
+        .len()
+}
+
+#[test]
+fn hold_person_on_two_targets_is_refused() {
+    let mut campaign = Campaign::from_snapshot(seed());
+    refused(
+        &mut campaign,
+        "token-mordecai",
+        "spell-hold-person",
+        &["token-hexer", "token-cinderkite-1"],
+        "over_target_limit",
+    );
+    assert_eq!(slot(&campaign, "token-mordecai", "pact_slot_2"), 2);
+}
+
+#[test]
+fn hold_person_on_one_target_spends_a_pact_slot() {
+    let mut campaign = Campaign::from_snapshot(seed());
+    let events = cast_ok(
+        &mut campaign,
+        "token-mordecai",
+        "spell-hold-person",
+        &["token-hexer"],
+    );
+    assert_eq!(outcomes(&events), 1);
+    assert_eq!(slot(&campaign, "token-mordecai", "pact_slot_2"), 1);
+}
+
+#[test]
+fn charm_person_from_a_2nd_level_pact_slot_takes_two_targets_not_three() {
+    let mut campaign = Campaign::from_snapshot(seed());
+    refused(
+        &mut campaign,
+        "token-mordecai",
+        "spell-charm-person",
+        &["token-hexer", "token-cinderkite-1", "token-cinderkite-2"],
+        "over_target_limit",
+    );
+    let events = cast_ok(
+        &mut campaign,
+        "token-mordecai",
+        "spell-charm-person",
+        &["token-hexer", "token-cinderkite-1"],
+    );
+    assert_eq!(outcomes(&events), 2);
+    assert_eq!(slot(&campaign, "token-mordecai", "pact_slot_2"), 1);
+}
+
+#[test]
+fn magic_missile_on_three_targets_is_refused() {
+    let mut campaign = Campaign::from_snapshot(seed());
+    refused(
+        &mut campaign,
+        "token-borin",
+        "spell-magic-missile",
+        &["token-hexer", "token-cinderkite-1", "token-cinderkite-2"],
+        "over_target_limit",
+    );
+    assert_eq!(slot(&campaign, "token-borin", "spell_slot_1"), 2);
+}
+
+#[test]
+fn magic_missile_with_no_1st_level_slot_left_is_refused() {
+    let mut campaign = Campaign::from_snapshot(seed());
+    for _ in 0..2 {
+        cast_ok(
+            &mut campaign,
+            "token-borin",
+            "spell-magic-missile",
+            &["token-hexer"],
+        );
+    }
+    assert_eq!(slot(&campaign, "token-borin", "spell_slot_1"), 0);
+    refused(
+        &mut campaign,
+        "token-borin",
+        "spell-magic-missile",
+        &["token-hexer"],
+        "bad_slot_level",
+    );
 }
