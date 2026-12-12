@@ -16,11 +16,29 @@ const FAILURE_TEXT: Record<MediaFailureKind, string> = {
 	room_closed: 'The call has ended.'
 };
 
-/** What to tell the person about a failure. The module's own message is never shown. */
+/** What to tell the person about a failure. The plain-language line above is always the main
+ * message; the module's own message, when it adds something, is shown beside it by `failureDetail`. */
 export function failureText(kind: string): string {
 	return (
 		(FAILURE_TEXT as Record<string, string>)[kind] ?? 'Something went wrong with the call. Try again.'
 	);
+}
+
+/** The most of the module's own message that is shown. Browser and device errors are short. */
+export const FAILURE_DETAIL_MAX = 200;
+
+/**
+ * The module's own message for a failure (for example the browser's or the device's error text),
+ * so a failure on a real device can be told apart: permission denied, device in use, a dropped
+ * token. Empty when there is nothing to add: no message, or one that only repeats the
+ * plain-language line. Always returned as text, never as HTML, and cut at FAILURE_DETAIL_MAX.
+ */
+export function failureDetail(failure: { kind: string; message: string } | null | undefined): string {
+	if (!failure) return '';
+	const message = (failure.message ?? '').replace(/\s+/g, ' ').trim();
+	if (message === '') return '';
+	if (message === failureText(failure.kind)) return '';
+	return message.length > FAILURE_DETAIL_MAX ? `${message.slice(0, FAILURE_DETAIL_MAX - 1)}…` : message;
 }
 
 /** The label on the Join / Leave button. */
