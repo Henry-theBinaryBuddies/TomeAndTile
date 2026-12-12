@@ -4,10 +4,10 @@
 	import { getGameClient } from '../net';
 	import { howToPlay, howToRequests, howToSession } from '../guide';
 
-	// A short card for a first visit, and a button to bring it back. It is closed with the button or
-	// Escape. It is not a modal: the table behind it keeps working. Once it has been closed it is
-	// not opened again by itself, only by the button. What opens and closes it is in
-	// `howToSession`, which has its own tests.
+	// A short card for a first visit. The How to play button in the layout menu brings it back. It
+	// is closed with Got it or Escape. It is not a modal: the table behind it keeps working. Once it
+	// has been closed it is not opened again by itself, only by that button. What opens and closes
+	// it is in `howToSession`, which has its own tests.
 	const { state: gameState } = getGameClient();
 	const session = howToSession;
 	const open = session.open;
@@ -35,8 +35,9 @@
 
 	async function afterClose() {
 		await tick();
-		// Put focus back on the How to play button in the layout menu. Only one layout menu is drawn
-		// at a time (the docked one, or the phone one).
+		// Put focus back on the How to play button in the layout menu (found by its
+		// `howto-menu-button` class). Only one layout menu is drawn at a time (the docked one, or the
+		// phone one).
 		document.querySelector<HTMLButtonElement>('.howto-menu-button')?.focus();
 	}
 	function close() {
@@ -59,19 +60,17 @@
 	});
 </script>
 
-{#if card}
-	{#if $open}
-		<div class="howto" role="dialog" aria-modal="false" aria-labelledby="howto-title">
-			<h2 id="howto-title">{card.title}</h2>
-			<ul>
-				{#each card.steps as step (step.lead)}
-					<li><strong>{step.lead}.</strong> {step.text}</li>
-				{/each}
-			</ul>
-			<button type="button" class="primary" bind:this={closeButton} onclick={close}>Got it</button>
-			<p class="hint">Press Escape to close. You can open this again with the How to play button.</p>
-		</div>
-	{/if}
+{#if card && $open}
+	<div class="howto" role="dialog" aria-modal="false" aria-labelledby="howto-title">
+		<h2 id="howto-title">{card.title}</h2>
+		<ul>
+			{#each card.steps as step (step.lead)}
+				<li><strong>{step.lead}.</strong> {step.text}</li>
+			{/each}
+		</ul>
+		<button type="button" class="primary" bind:this={closeButton} onclick={close}>Got it</button>
+		<p class="hint">Press Escape to close. You can open this again with the How to play button.</p>
+	</div>
 {/if}
 
 <style>

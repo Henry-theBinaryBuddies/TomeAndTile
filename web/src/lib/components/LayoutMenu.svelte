@@ -17,6 +17,7 @@
 
 <div class="layout-menu" class:phone>
 	<button type="button" class="reset-layout" onclick={reset}>Reset layout</button>
+	<!-- HowToPlay puts focus back here by the howto-menu-button class when the card closes. -->
 	<button type="button" class="reset-layout howto-menu-button" onclick={requestHowTo}>How to play</button>
 	<p class="sr-only" role="status" aria-live="polite">{said}</p>
 </div>
