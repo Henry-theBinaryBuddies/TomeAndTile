@@ -2,6 +2,13 @@
 
 Newest entry first. Format in [README.md](README.md).
 
+## 2026-12-12 — Demo video of the moonshot
+
+**Did:** Added `demo/`: one command, `npm run video`, starts the real server and web app on this machine with development sign-in and the demo campaign, drives a GM view and a player view side by side in a headless browser with real mouse and keyboard input, and writes `demo/tome-and-tile-demo.mp4` (about 102 seconds, captions burned in). It shows the map with portraits, the How to play card, a token move, a ping, an encounter with the hidden Seer, the "Not your turn" rule, a Longsword attack with 3D dice, Hold Person's one-target limit, chat and a free roll, a second player's Sacred Flame with its saving throw, and the phone layout. Playwright is pinned in `demo/` only, not in `web/`.
+**Directed Claude to:** Keep every scene real (no mocked screens), write each caption next to the action it describes so the words match the picture, use only the `dev:mock-*` sign-ins on a local server, and stop every process it started. Claude's first Sacred Flame scene had the GM drag a Cinderkite that sat under the Chat panel, so the drag selected chat text and the spell had no target; the fix moves that Cinderkite into view before recording starts, and the README says so.
+**Learned:** The renderer frames the map once using the whole window, so the party starts under the Sheet panel until someone pans. Headless Chromium on Windows has no DXC shader compiler: WebGPU finds an adapter but cannot make a device, and the map then says it has no graphics support instead of falling back to WebGL2. The recorder tells WebGPU to use the older compiler; with the GPU it captures about 60 frames a second, against 15 with software rendering.
+**Blocked on / next:** The commits are local on `demo/moonshot-video`; Henry pushes and opens the pull request. Worth an issue: the renderer could retry with WebGL2 when a WebGPU device cannot be made.
+
 ## 2026-11-21 — Asset upload, the M2 rules engine, target picking, reviews
 
 **Did:** Merged 15 pull requests this week:
