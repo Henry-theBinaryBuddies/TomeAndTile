@@ -34,7 +34,7 @@ Adrian, on the server (`docs/DEPLOYMENT.md`, section 10):
 
 1. Is the server up? `curl -s http://127.0.0.1:8788/healthz` should print `ok`.
 2. Is the tunnel up? `systemctl status cloudflared --no-pager`
-3. Restart only if nothing else works: `sudo systemctl restart tome-and-tile`. **This resets the campaign to the start.** Tell the room: "I restarted the table, so we start the fight again."
+3. Restart only if nothing else works: `sudo systemctl restart tome-and-tile`. **This resets the campaign to the start.** Tell the room: "I restarted the table, so we start the fight again." Henry then starts the encounter again and presses End turn until Aldric has the turn (`SCRIPT.md`, checklist steps 6 and 7).
 
 If it is not back in 30 seconds, go to "Run it locally".
 

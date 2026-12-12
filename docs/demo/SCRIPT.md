@@ -41,13 +41,14 @@ Do all of it at least 30 minutes before. The server **resets to the seed wheneve
 4. **Restart the server** so the campaign is at the start: the party in the west room, nothing hurt.
 5. **Each person opens their own link once**, to check it works, in the browser they will use on stage. **Keep that tab.** Sign-in lasts per tab, so a new tab on stage is signed out. The app removes `#invite=` from the address bar, but the URL bar before the page loads, the history dropdown, or the chat the link came from can still show it. So sign in **before** you share your screen, and do not open the link from a chat on stage.
 6. **Start the encounter now (Henry).** Initiative, then Start an encounter, with the party and the monsters (nine tokens). It is slow to do live, so do it here, after the restart and before the demo. Do not restart the server after this.
-7. **Video check.** Joe, Henry and Adrian join the call and talk for ten seconds. Then **leave the call**, so the demo shows the join. Allow camera and microphone in the browser now, so no permission box shows up on stage.
-8. **Room network check.** Open the site from the room's own network on the stage laptop (`FALLBACK.md`, "Check the room's network before the demo"). If it fails, use a phone hotspot.
-9. **Phone check.** Adrian's phone is on **mobile data**, not the room's Wi-Fi, so it shows a real remote player. The page loads, the tabs at the bottom work.
-10. **Files ready on the GM laptop:** one Creature Cauldron file that is **not** already on the map. Use `integrations/cauldron-import/tests/samples/monster-stormhide-drake.json` (the Hexer, the Cinderkites and the Seer are already in the seed).
-11. **How to play card** (needs #199 to be merged; skip this step until it is). Each person closes it once, before the demo, so it does not cover the map. To show it on purpose, open it from the "How to play" button.
-12. **Quiet the screen.** Close other tabs, silence notifications, set the laptop to not sleep, zoom the browser so the back row can read it.
-13. **The fallback is ready.** The recorded video is on the laptop, and the local run is tested (`docs/demo/FALLBACK.md`).
+7. **Give Aldric the turn (Henry).** In a fight a player moves only the combatant whose turn it is, and during the hidden Seer's turn no player moves at all (ADR 0018, ADR 0019). So Henry presses **End turn** in the Initiative bar until **Aldric Thorne** is marked as the current turn (at most eight presses). Press once, wait for the mark to move (the button is off until the server answers), then press again. Henry's bar lists the Seer too; on its turn the players see no one marked, which is expected, so keep pressing. **Edit order** does not help: the turn stays with whoever has it. After this, nobody presses End turn until the attack is done. (Joe sees End turn too while it is Aldric's turn.)
+8. **Video check.** Joe, Henry and Adrian join the call and talk for ten seconds. Then **leave the call**, so the demo shows the join. Allow camera and microphone in the browser now, so no permission box shows up on stage.
+9. **Room network check.** Open the site from the room's own network on the stage laptop (`FALLBACK.md`, "Check the room's network before the demo"). If it fails, use a phone hotspot.
+10. **Phone check.** Adrian's phone is on **mobile data**, not the room's Wi-Fi, so it shows a real remote player. The page loads, the tabs at the bottom work.
+11. **Files ready on the GM laptop:** one Creature Cauldron file that is **not** already on the map. Use `integrations/cauldron-import/tests/samples/monster-stormhide-drake.json` (the Hexer, the Cinderkites and the Seer are already in the seed).
+12. **How to play card** (needs #199 to be merged; skip this step until it is). Each person closes it once, before the demo, so it does not cover the map. To show it on purpose, open it from the "How to play" button.
+13. **Quiet the screen.** Close other tabs, silence notifications, set the laptop to not sleep, zoom the browser so the back row can read it.
+14. **The fallback is ready.** The recorded video is on the laptop, and the local run is tested (`docs/demo/FALLBACK.md`).
 
 ## The script
 
@@ -72,11 +73,13 @@ Each part says who talks, what they do, what they say, and what to do if it goes
 ### 3:00 The map (Henry as GM, Joe)
 
 - **Show:** the chapel map, the party tokens in the west room, the Cinderkites on the rubble, the Hexer at the altar.
+- **Check first:** the Initiative bar marks **Aldric Thorne** as the current turn (checklist step 7). If it does not, Henry presses **End turn**, one press at a time, until it does. Only then does Joe drag.
 - **Do:** Joe drags Aldric across the room and up to cell (9,2), next to Cinderkite 1 on the rubble at (10,1). (A shorter move leaves the Longsword out of reach, and the attack card says `out_of_range`.) Everyone sees it move.
-- **Say:** "Moves are checked by the server. Joe can move his own tokens, Aldric, Kael and Mordecai, and nobody else's."
+- **Say:** "Moves are checked by the server. Joe can move his own tokens, Aldric, Kael and Mordecai, and nobody else's. And in a fight, a player moves only the character whose turn it is, like at a real table."
+- **Optional:** Joe tries to drag Kael. It snaps back and the map says "Not your turn". That is the rule working.
 - **Do:** Henry scrolls to zoom and drags the background to look around.
 - **Say (one line):** "The hidden monster is in the crypt. Only the GM can see it, and players cannot, even by looking at the page data."
-- **If it goes wrong:** if a token will not move, say "The server turned that move down" and show the message in Chat. That is the feature.
+- **If it goes wrong:** if a token will not move, say "The server turned that move down" and point at the message on the map (it shows for a few seconds). That is the feature. If it says "Not your turn", Henry presses End turn until Aldric is marked, and Joe drags again.
 
 ### 4:30 Rolls (Joe)
 
