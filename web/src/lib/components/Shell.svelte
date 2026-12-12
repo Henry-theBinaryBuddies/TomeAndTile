@@ -8,6 +8,7 @@
 	import ConditionAnnouncer from './ConditionAnnouncer.svelte';
 	import ConnectionBanner from './ConnectionBanner.svelte';
 	import DiceOverlay from './DiceOverlay.svelte';
+	import SoundEffects from './SoundEffects.svelte';
 	import DockRegion from './DockRegion.svelte';
 	import HowToPlay from './HowToPlay.svelte';
 	import LayoutMenu from './LayoutMenu.svelte';
@@ -41,6 +42,7 @@
 <ConditionAnnouncer />
 <ConnectionBanner />
 <DiceOverlay />
+<SoundEffects />
 <HowToPlay />
 
 {#if $isPhone}

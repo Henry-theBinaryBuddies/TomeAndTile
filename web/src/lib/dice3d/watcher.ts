@@ -47,7 +47,7 @@ function rollsIn(state: WatchedState): Array<{ key: string; roll: Roll; undone: 
 }
 
 /** Initiative is a bookkeeping roll, not a show: it is not thrown. */
-function isShown(roll: Roll): boolean {
+export function isShown(roll: Roll): boolean {
 	return roll.purpose !== RollPurpose.INITIATIVE;
 }
 

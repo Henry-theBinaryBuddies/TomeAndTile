@@ -7,6 +7,7 @@
 	import {
 		createDicePlayer,
 		createRollWatcher,
+		diceSettled,
 		getAnimateDiceSetting,
 		loadRenderer
 	} from '../dice3d';
@@ -28,7 +29,9 @@
 			active = on;
 			// The map's attack effects wait while the 3D dice are over it (ADR 0006).
 			holdMapEffects(on);
-		}
+		},
+		onSettled: (remaining) => diceSettled.notify(remaining),
+		onFailed: () => diceSettled.markFailed()
 	});
 	const watcher = createRollWatcher();
 

@@ -19,6 +19,15 @@ export interface DicePlayerOptions {
 	isEnabled: () => boolean;
 	/** The stage shows while this is true, and is hidden when it turns false. */
 	onActive?: (active: boolean) => void;
+	/**
+	 * Called each time a throw ends, because the dice landed or the cap ran out. `remaining` is
+	 * how many animations are still waiting. Also called with 0 when the renderer failed, so
+	 * anything waiting on a landing is let go, and with 0 when the player is stopped or the
+	 * switch turns off with animations still waiting.
+	 */
+	onSettled?: (remaining: number) => void;
+	/** Called once if the renderer fails, after which nothing will animate this visit. */
+	onFailed?: () => void;
 	/** How long landed dice stay on screen. */
 	holdMs?: number;
 	/** The longest an animation may take before the next one starts anyway. */
@@ -29,7 +38,7 @@ export interface DicePlayer {
 	play(animations: DiceAnimation[]): void;
 	/** Take rolls that are still waiting (not yet thrown) out of the queue, by roll id. */
 	remove(rollIds: string[]): void;
-	/** Stop now and forget anything queued (the switch was turned off, or the page is closing). */
+	/** Stop now and forget anything queued (the switch was turned off, or the page is closing). Reports a settle of 0. */
 	stop(): void;
 }
 
@@ -70,6 +79,7 @@ export function createDicePlayer(options: DicePlayerOptions): DicePlayer {
 			while (queue.length > 0 && mine === generation) {
 				if (!options.isEnabled()) {
 					queue = [];
+					options.onSettled?.(0);
 					break;
 				}
 				options.onActive?.(true);
@@ -79,17 +89,24 @@ export function createDicePlayer(options: DicePlayerOptions): DicePlayer {
 				// arrived (or were undone) while the library loaded are included (or left out).
 				const next = mergeAnimations(queue);
 				queue = [];
-				if (!next) break;
+				if (!next) {
+					// Everything waiting was undone before it was thrown: nothing will land.
+					options.onSettled?.(0);
+					break;
+				}
 				let timer: ReturnType<typeof setTimeout> | undefined;
 				const cap = new Promise<void>((resolve) => (timer = setTimeout(resolve, maxThrowMs)));
 				await Promise.race([renderer.throw(next), cap]).finally(() => clearTimeout(timer));
 				if (mine !== generation) break;
+				options.onSettled?.(queue.length);
 				// Landed dice stay a moment, unless another roll is waiting.
 				if (queue.length === 0) await pause(holdMs);
 			}
 		} catch {
 			broken = true;
 			queue = [];
+			options.onFailed?.();
+			options.onSettled?.(0);
 		} finally {
 			if (mine === generation) {
 				clearStage();
@@ -120,6 +137,8 @@ export function createDicePlayer(options: DicePlayerOptions): DicePlayer {
 				clearStage();
 				options.onActive?.(false);
 			}
+			// Nothing queued will land now, so anything waiting on a landing is let go.
+			options.onSettled?.(0);
 		}
 	};
 }

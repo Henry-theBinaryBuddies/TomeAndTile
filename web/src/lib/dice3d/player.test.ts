@@ -216,4 +216,124 @@ describe('createDicePlayer', () => {
 		await vi.advanceTimersByTimeAsync(1600);
 		expect(active.at(-1)).toBe(false);
 	});
+
+	it('reports each landing with how many are still waiting', async () => {
+		const { renderer, land } = pendingRenderer();
+		const settled: number[] = [];
+		const player = createDicePlayer({
+			load: async () => renderer,
+			isEnabled: () => true,
+			onSettled: (n) => settled.push(n),
+			holdMs: 500
+		});
+		// a and b go out as one throw; c arrives while it is in the air and waits for the next.
+		player.play([anim('a'), anim('b')]);
+		await vi.advanceTimersByTimeAsync(0);
+		player.play([anim('c')]);
+		land(0);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(settled).toEqual([1]);
+		land(1);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(settled).toEqual([1, 0]);
+	});
+
+	it('reports a landing when the cap runs out on a stuck throw', async () => {
+		const stuck: DiceRenderer = { throw: () => new Promise(() => {}), clear: vi.fn() };
+		const settled: number[] = [];
+		const player = createDicePlayer({
+			load: async () => stuck,
+			isEnabled: () => true,
+			onSettled: (n) => settled.push(n),
+			maxThrowMs: 1000,
+			holdMs: 500
+		});
+		player.play([anim('a')]);
+		await vi.advanceTimersByTimeAsync(999);
+		expect(settled).toEqual([]);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(settled).toEqual([0]);
+	});
+
+	it('lets waiting sounds go when every waiting roll is undone while the library loads', async () => {
+		const settled: number[] = [];
+		const { renderer } = fakeRenderer();
+		let finishLoad: (r: DiceRenderer) => void = () => {};
+		const player = createDicePlayer({
+			load: () => new Promise<DiceRenderer>((resolve) => (finishLoad = resolve)),
+			isEnabled: () => true,
+			onSettled: (n) => settled.push(n)
+		});
+		player.play([anim('a')]);
+		player.remove(['a']);
+		finishLoad(renderer);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(renderer.throw).not.toHaveBeenCalled();
+		expect(settled).toEqual([0]);
+	});
+
+	it('lets waiting sounds go when the renderer cannot load', async () => {
+		const settled: number[] = [];
+		const player = createDicePlayer({
+			load: async () => {
+				throw new Error('no webgl');
+			},
+			isEnabled: () => true,
+			onSettled: (n) => settled.push(n)
+		});
+		player.play([anim('a')]);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(settled).toEqual([0]);
+	});
+
+	it('reports the failure once, and later rolls neither load nor wait', async () => {
+		const load = vi.fn(async (): Promise<DiceRenderer> => {
+			throw new Error('no webgl');
+		});
+		const onFailed = vi.fn();
+		const player = createDicePlayer({ load, isEnabled: () => true, onFailed });
+		player.play([anim('a')]);
+		await vi.advanceTimersByTimeAsync(0);
+		player.play([anim('b')]);
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(onFailed).toHaveBeenCalledTimes(1);
+		expect(load).toHaveBeenCalledTimes(1);
+	});
+
+	it('lets waiting sounds go when stopped mid-throw', async () => {
+		const stuck: DiceRenderer = { throw: () => new Promise(() => {}), clear: vi.fn() };
+		const settled: number[] = [];
+		const player = createDicePlayer({
+			load: async () => stuck,
+			isEnabled: () => true,
+			onSettled: (n) => settled.push(n)
+		});
+		player.play([anim('a'), anim('b')]);
+		await vi.advanceTimersByTimeAsync(100);
+		player.stop();
+		expect(settled).toEqual([0]);
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(settled).toEqual([0]);
+	});
+
+	it('lets waiting sounds go when the switch turns off before a queued throw', async () => {
+		let on = true;
+		const settled: number[] = [];
+		const { renderer } = fakeRenderer();
+		let land: () => void = () => {};
+		renderer.throw = () => new Promise<void>((resolve) => (land = resolve));
+		const player = createDicePlayer({
+			load: async () => renderer,
+			isEnabled: () => on,
+			onSettled: (n) => settled.push(n)
+		});
+		player.play([anim('a')]);
+		await vi.advanceTimersByTimeAsync(0);
+		// b waits for the next throw, then the switch turns off before it goes out.
+		player.play([anim('b')]);
+		on = false;
+		land();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(settled).toEqual([1, 0]);
+	});
 });
