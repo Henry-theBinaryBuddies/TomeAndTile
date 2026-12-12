@@ -893,7 +893,7 @@ fn scenarios() -> Vec<Scenario> {
             ],
         ),
         s(
-            "Q07 hidden goblin: an encounter with it hides every roll and the encounter",
+            "Q07 hidden goblin: players see the encounter without it",
             &c0,
             |_, t| hide(t, "token-goblin"),
             vec![
@@ -945,6 +945,42 @@ fn scenarios() -> Vec<Scenario> {
                 (PL, end_turn("$ENC")),
                 (PL, ua("token-brannoch", "longsword", &["token-goblin"])),
                 (PL, mv("token-brannoch", vec![(0.0, 0.0)], "")),
+            ],
+        ),
+        s(
+            "Q12 hidden goblin and aria: the fight stops on a hidden turn",
+            &c0,
+            |_, t| {
+                hide(t, "token-goblin");
+                hide(t, "token-aria");
+            },
+            vec![
+                // All roll 1: brannoch 3, goblin 3 (after brannoch by list
+                // order), aria 1. The player has brannoch alone.
+                (GM, start(&["token-brannoch", "token-goblin", "token-aria"])),
+                // To the goblin: the player's turn index is one past the end.
+                (PL, end_turn("$ENC")),
+                // The goblin keeps its place and the turn: nothing for the player.
+                (GM, set_init("token-goblin", 2, 0)),
+                // Goblin to aria, both hidden: nothing for the player.
+                (GM, end_turn("$ENC")),
+                // The player controls aria but cannot end its hidden turn.
+                (PL, end_turn("$ENC")),
+            ],
+        ),
+        s(
+            "Q13 hidden goblin first: the players' copy is renumbered",
+            &c0,
+            |_, t| hide(t, "token-goblin"),
+            vec![
+                // All roll 1: goblin 3 (before brannoch by list order),
+                // brannoch 3, aria 1. Full order goblin 0, brannoch 1, aria 2;
+                // the player's copy is brannoch 0, aria 1, turn past the end.
+                (GM, start(&["token-goblin", "token-brannoch", "token-aria"])),
+                // Goblin to brannoch: full turn 1, the player's turn 0.
+                (GM, end_turn("$ENC")),
+                // Brannoch to aria: full turn 2, the player's turn 1.
+                (GM, end_turn("$ENC")),
             ],
         ),
         // ---- MoveTokenIntent
@@ -1954,6 +1990,55 @@ fn the_scenarios_cover_the_items_of_the_issue() {
     // Hidden information: the player sees nothing of the hidden goblin.
     let t = run("Q01 ");
     assert!(t.contains("PL hidden"), "{t}");
+    // #207: the player's copy leaves the hidden goblin out.
+    let t = run("Q07 ");
+    assert!(
+        t.contains("PL seq3 by mock-gm intent'step1' scene'scene-mock' W[] | encounter $ENC scenescene-mock round1 turn0 [(\"token-brannoch\", 3, 0)]"),
+        "{t}"
+    );
+    // #207: a hidden turn points past the end of the player's copy, and the
+    // updates that leave it unchanged are withheld.
+    let t = run("Q12 ");
+    let lines: Vec<&str> = t.lines().collect();
+    let after = |step: &str| {
+        let i = lines
+            .iter()
+            .position(|l| l.starts_with(step))
+            .unwrap_or_else(|| panic!("no {step} in {t}"));
+        lines[i + 2]
+    };
+    assert_eq!(after("step3 "), "  PL hidden", "{t}");
+    assert_eq!(after("step4 "), "  PL hidden", "{t}");
+    assert!(
+        t.contains("step5 mock-player: REJECTED not_permitted"),
+        "{t}"
+    );
+    let player = t
+        .split("final snapshot for mock-player")
+        .nth(1)
+        .expect("the player's snapshot");
+    assert!(
+        player.contains("encounter $ENC scenescene-mock round1 turn1 [(\"token-brannoch\", 3, 0)]"),
+        "{t}"
+    );
+    // #207: a visible combatant after a hidden one is renumbered in the
+    // player's copy, and the turn index is remapped to its place there.
+    let t = run("Q13 ");
+    let gm_enc = |turn: u32| {
+        format!("GM seq{} by mock-gm intent'step{}' scene'scene-mock' W[] | encounter $ENC scenescene-mock round1 turn{turn} [(\"token-goblin\", 3, 0), (\"token-brannoch\", 3, 1), (\"token-aria\", 1, 2)]", turn + 4, turn + 1)
+    };
+    let pl_enc = |seq: u32, turn: u32| {
+        format!("PL seq{seq} by mock-gm intent'step{}' scene'scene-mock' W[] | encounter $ENC scenescene-mock round1 turn{turn} [(\"token-brannoch\", 3, 0), (\"token-aria\", 1, 1)]", seq - 3)
+    };
+    // The goblin's turn: past the end of the player's copy.
+    assert!(t.contains(&gm_enc(0)), "{t}");
+    assert!(t.contains(&pl_enc(4, 2)), "{t}");
+    // Brannoch's turn: full order 1 and turn 1, the player's order 0 and turn 0.
+    assert!(t.contains(&gm_enc(1)), "{t}");
+    assert!(t.contains(&pl_enc(5, 0)), "{t}");
+    // Aria's turn: full turn 2, the player's turn 1.
+    assert!(t.contains(&gm_enc(2)), "{t}");
+    assert!(t.contains(&pl_enc(6, 1)), "{t}");
 }
 
 // ------------------------------------------------------- the wire, both sides

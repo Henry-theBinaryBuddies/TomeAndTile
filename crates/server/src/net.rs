@@ -394,6 +394,9 @@ async fn connection(mut socket: WebSocket, shared: Arc<Shared>) {
                     // NOTE(#133): this filters against the campaign state NOW, not the state
                     // when the event was applied. Harmless while `hidden` never changes; a
                     // reveal/hide feature must filter at apply time (see the issue).
+                    // The same holds for the players' copy of an encounter (#207): it is
+                    // built from the tokens now, which is the same answer because `hidden`
+                    // is set only at creation and a combatant's token cannot be removed.
                     let filtered = shared.lock().campaign.event_for(&event, &viewer);
                     if let Some(event) = filtered {
                         let bytes = encode(server_message::Kind::Event(event));
