@@ -31,6 +31,7 @@
 		targetingSession
 	} from '../sheet';
 
+	import { howToOpen } from '../guide';
 	const { state: gameState } = getGameClient();
 	// Said when the table has loaded but no map image is on it.
 	const emptyMap = $derived(
@@ -168,7 +169,13 @@
 </script>
 
 <!-- Escape ends target picking even while the Sheet is closed (it is, on a phone). -->
-<svelte:window onkeydowncapture={endTargetingOnEscape} onkeydown={onMapKey} />
+<!-- While the how-to card is open, the first Escape belongs to the card. -->
+<svelte:window
+	onkeydowncapture={(e) => {
+		if (!$howToOpen) endTargetingOnEscape(e);
+	}}
+	onkeydown={onMapKey}
+/>
 
 <main id="map" class="map" aria-label="Map">
 	<div id="map-canvas-slot" class="map-slot" data-map-canvas-slot bind:this={slot}>

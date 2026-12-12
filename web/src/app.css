@@ -14,6 +14,7 @@
 	--panel-min-w: 15rem;
 	--tabs-h: 3.5rem;
 	/* The strip the home bar or a notch covers. Needs viewport-fit=cover (app.html) to be non-zero. */
+	--safe-top: env(safe-area-inset-top, 0px);
 	--safe-bottom: env(safe-area-inset-bottom, 0px);
 	--safe-left: env(safe-area-inset-left, 0px);
 	--safe-right: env(safe-area-inset-right, 0px);
@@ -88,7 +89,9 @@ body {
    refused move is never hidden behind one. */
 .map-refusal-region {
 	position: fixed;
-	top: 0.75rem;
+	/* On a phone the turn strip is fixed at the top; it publishes where it ends (TurnBanner), so this
+	   notice sits just below it instead of over it. */
+	top: max(0.75rem, calc(var(--turn-banner-bottom, 0px) + 0.4rem));
 	left: 50%;
 	transform: translateX(-50%);
 	z-index: 40;
@@ -354,6 +357,10 @@ body {
 	/* Tall enough for a stat block and the ability list; dvh follows the browser bars on a phone. */
 	height: min(55vh, 28rem);
 	height: min(62dvh, 32rem);
+	/* Never taller than the room under the phone turn strip (TurnBanner publishes where it ends), so
+	   a long strip on a short screen does not hide the open sheet's header. */
+	max-height: calc(100vh - var(--turn-banner-bottom, 0px) - var(--tabs-h) - var(--safe-bottom) - 0.4rem);
+	max-height: calc(100dvh - var(--turn-banner-bottom, 0px) - var(--tabs-h) - var(--safe-bottom) - 0.4rem);
 	display: flex;
 	border-radius: 12px 12px 0 0;
 	overflow: hidden;

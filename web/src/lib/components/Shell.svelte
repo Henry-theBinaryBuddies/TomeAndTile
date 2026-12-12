@@ -9,10 +9,12 @@
 	import ConnectionBanner from './ConnectionBanner.svelte';
 	import DiceOverlay from './DiceOverlay.svelte';
 	import DockRegion from './DockRegion.svelte';
+	import HowToPlay from './HowToPlay.svelte';
 	import LayoutMenu from './LayoutMenu.svelte';
 	import MapPlaceholder from './MapPlaceholder.svelte';
 	import Panel from './Panel.svelte';
 	import PhoneTabs from './PhoneTabs.svelte';
+	import TurnBanner from './TurnBanner.svelte';
 	import VideoAudio from './VideoAudio.svelte';
 
 	const floating = $derived(floatingPanels($layout));
@@ -39,8 +41,10 @@
 <ConditionAnnouncer />
 <ConnectionBanner />
 <DiceOverlay />
+<HowToPlay />
 
 {#if $isPhone}
+	<TurnBanner placement="screen" />
 	<PhoneTabs />
 {:else}
 	<div class="shell">
@@ -48,6 +52,7 @@
 		<DockRegion edge="left" />
 		<DockRegion edge="right" />
 		<DockRegion edge="bottom" />
+		<TurnBanner placement="grid" />
 		<LayoutMenu />
 	</div>
 	{#each floating as id (id)}

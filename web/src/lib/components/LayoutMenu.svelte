@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { layout } from '../layout/store';
+	import { requestHowTo } from '../guide';
 
 	// One button that puts the panels back where they started. It sits in the corner of the map
 	// area, where it is easy to find and never covers a panel.
@@ -16,6 +17,8 @@
 
 <div class="layout-menu" class:phone>
 	<button type="button" class="reset-layout" onclick={reset}>Reset layout</button>
+	<!-- HowToPlay puts focus back here by the howto-menu-button class when the card closes. -->
+	<button type="button" class="reset-layout howto-menu-button" onclick={requestHowTo}>How to play</button>
 	<p class="sr-only" role="status" aria-live="polite">{said}</p>
 </div>
 
@@ -27,6 +30,8 @@
 		margin: 0.5rem;
 		pointer-events: auto;
 		z-index: 6;
+		display: flex;
+		gap: 0.4rem;
 	}
 	/* Phone tabs: there is no map grid, so the button is pinned to the top corner with a touch-sized target. */
 	.layout-menu.phone {

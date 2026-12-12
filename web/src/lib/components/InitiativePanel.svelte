@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { onDestroy, tick } from 'svelte';
 	import { getGameClient, type IntentKind } from '../net';
+	import { Role } from '@tomeandtile/contracts';
 	import { rejectionText } from '../chat';
+	import { isMyToken } from '../guide';
 	import { canEditConditions, conditionLabel, conditionList, roundOf, shortList } from '../conditions';
 	import ConditionEditor from './ConditionEditor.svelte';
 	import HealthBadge from './HealthBadge.svelte';
@@ -37,6 +39,12 @@
 	const gmEncounter = $derived(canControlEncounter($panelState.role));
 	const currentToken = $derived(
 		encounter ? $panelState.tokens[encounter.combatants[encounter.turnIndex]?.tokenId ?? ''] : undefined
+	);
+	// The viewer's own turn is said in words on the row, not only by the marker.
+	const myTurnName = $derived(
+		$panelState.role === Role.PLAYER && currentToken && isMyToken($panelState.userId, currentToken)
+			? view?.currentName
+			: null
 	);
 	const showEndTurn = $derived(
 		encounter !== null &&
@@ -171,8 +179,9 @@
 {#if view}
 	<div class="initiative">
 		<p class="round">Round <strong>{view.round}</strong></p>
-		<!-- Spoken when the turn or the round changes. -->
-		<p class="sr-only" aria-live="polite" aria-atomic="true">{turnAnnouncement(view)}</p>
+		<!-- The turn and the round are spoken by the strip over the map (TurnBanner), which is always in
+		     the page. This text is only for reading the panel, so it is not a live region (one voice). -->
+		<p class="sr-only">{turnAnnouncement(view)}</p>
 		<ol class="order" aria-label="Turn order">
 			{#each view.rows as row, i (keys[i])}
 				{@const key = keys[i]}
@@ -186,6 +195,7 @@
 				<li class:current={row.current} aria-current={row.current ? 'true' : undefined}>
 					{#if row.current}<span class="marker" aria-hidden="true">▶</span>{/if}
 					<span class="name">{rowLabel(row)}</span>
+					{#if row.current && myTurnName}<span class="you">Your turn</span>{/if}
 					{#if editingOrder && gmEncounter}
 						<form
 							class="edit"
@@ -330,6 +340,14 @@
 {/if}
 
 <style>
+	/* The viewer's own turn, in words. */
+	.you {
+		font-size: 0.75rem;
+		font-weight: 700;
+		padding: 0 0.4rem;
+		border: 1px solid var(--accent);
+		border-radius: 0.6rem;
+	}
 	.start-drawer summary {
 		cursor: pointer;
 		font-weight: 600;
