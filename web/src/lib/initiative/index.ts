@@ -3,6 +3,7 @@ export {
 	initiativeView,
 	nameFor,
 	rowKeys,
+	rowLabel,
 	turnAnnouncement,
 	type InitiativeRow,
 	type InitiativeView,

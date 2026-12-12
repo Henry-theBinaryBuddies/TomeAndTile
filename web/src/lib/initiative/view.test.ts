@@ -1,7 +1,7 @@
 import { create } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
 import { CombatantSchema, EncounterSchema, HealthState } from '@tomeandtile/contracts';
-import { currentEncounter, initiativeView, nameFor, rowKeys, turnAnnouncement } from './view';
+import { currentEncounter, initiativeView, nameFor, rowKeys, rowLabel, turnAnnouncement } from './view';
 
 const named = (m: Record<string, string>) =>
 	Object.fromEntries(Object.entries(m).map(([id, name]) => [id, { name }]));
@@ -65,6 +65,21 @@ describe('initiativeView', () => {
 		const v = initiativeView(encounter({ turnIndex: 7 }), names);
 		expect(v.rows.some((r) => r.current)).toBe(false);
 		expect(v.currentName).toBeNull();
+	});
+
+	it('has nobody current when turn_index equals the length: a hidden combatant has the turn (ADR 0019)', () => {
+		const v = initiativeView(encounter({ turnIndex: 3 }), names);
+		expect(v.rows).toHaveLength(3);
+		expect(v.rows.some((r) => r.current)).toBe(false);
+		expect(v.currentName).toBeNull();
+		expect(turnAnnouncement(v)).toBe('Round 2');
+	});
+
+	it('tags a hidden token (only the GM token list holds them)', () => {
+		const tokens = { ...names, g: { name: 'Goblin', hidden: true } };
+		const v = initiativeView(encounter(), tokens);
+		expect(v.rows.map((r) => r.hidden)).toEqual([false, false, true]);
+		expect(v.rows.map(rowLabel)).toEqual(['Goblin Boss', 'Aria', 'Goblin (hidden)']);
 	});
 
 	it('handles an encounter with no combatants', () => {

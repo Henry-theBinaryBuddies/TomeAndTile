@@ -10,6 +10,7 @@ export {
 } from './controller';
 export { startRenderer } from './load';
 export {
+	createHoldNotice,
 	createStepThrottle,
 	focusIsOnMap,
 	NUDGE_INTERVAL_MS,
@@ -20,3 +21,4 @@ export {
 	type StepResult
 } from './keys';
 export { holdMapEffects, mapEffectsHeld } from './hold';
+export { NOT_YOUR_TURN, turnRefusal } from './turn';

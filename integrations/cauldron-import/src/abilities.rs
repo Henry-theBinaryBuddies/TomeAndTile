@@ -724,6 +724,7 @@ fn action_ability(
         provenance: Some(provenance()),
         recharge: recharge(entry, name, report),
         recharge_spent: false,
+        spell_level: 0,
     })
 }
 
@@ -781,6 +782,7 @@ fn legendary_actions(
             provenance: Some(provenance()),
             recharge: None,
             recharge_spent: false,
+            spell_level: 0,
         });
     }
 }
@@ -825,6 +827,7 @@ fn spell_ability(
         provenance: Some(provenance()),
         recharge: None,
         recharge_spent: false,
+        spell_level: 0,
     });
 }
 
@@ -855,6 +858,7 @@ fn spellcasting_abilities(
             provenance: Some(provenance()),
             recharge: None,
             recharge_spent: false,
+            spell_level: 0,
         });
     }
 

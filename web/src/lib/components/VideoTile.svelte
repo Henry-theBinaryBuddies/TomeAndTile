@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { MediaClient, MediaClientState, ParticipantInfo } from '../../../media/index';
-	import { shownParticipant, tileView, track, videoTrackParams } from '../video';
+	import { mirrorSelfView, shownParticipant, tileView, track, videoTrackParams } from '../video';
 
 	let {
 		participant,
@@ -16,6 +16,12 @@
 	// Yourself: the call's own mic and camera state, so the tile matches the buttons.
 	const shown = $derived(shownParticipant(participant, call));
 	const view = $derived(tileView(shown));
+	// Only your own picture is turned to look like a mirror (display only; what others get is
+	// unchanged). A phone's back camera is not mirrored. Looked at after each attach.
+	let mirror = $state(false);
+	function looked(element: HTMLMediaElement) {
+		mirror = mirrorSelfView(participant.isLocal, element);
+	}
 </script>
 
 <article class="tile" class:speaking={view.speaking} aria-label={view.summary}>
@@ -27,7 +33,8 @@
 			playsinline
 			aria-hidden="true"
 			class:hidden={view.camera !== 'on'}
-			use:track={videoTrackParams(media, participant, call)}
+			class:mirror
+			use:track={videoTrackParams(media, participant, call, looked)}
 		></video>
 		{#if view.camera !== 'on'}<span class="off" aria-hidden="true">{view.cameraText}</span>{/if}
 	</div>
@@ -57,6 +64,9 @@
 		width: 100%;
 		height: 100%;
 		object-fit: cover;
+	}
+	video.mirror {
+		transform: scaleX(-1);
 	}
 	video.hidden {
 		display: none;

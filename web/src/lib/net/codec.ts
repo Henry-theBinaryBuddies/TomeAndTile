@@ -5,9 +5,11 @@ import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import {
 	ClientMessageSchema,
 	HelloSchema,
+	IntentRejectedSchema,
 	IntentSchema,
 	MediaTokenRequestSchema,
 	ServerMessageSchema,
+	type ClientMessage,
 	type Intent,
 	type ServerMessage
 } from '@tomeandtile/contracts';
@@ -56,4 +58,26 @@ export function decodeServerMessage(bytes: Uint8Array): ServerMessage | null {
 	} catch {
 		return null;
 	}
+}
+
+/** Decode a frame going up, or return null if it is not a valid `ClientMessage`. */
+export function decodeClientMessage(bytes: Uint8Array): ClientMessage | null {
+	try {
+		return fromBinary(ClientMessageSchema, bytes);
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * An `IntentRejected` frame for an intent this page chose not to send. The map hands it to the
+ * renderer so the renderer drops that move's preview (#208); it never reaches the server, and
+ * nothing else reads it.
+ */
+export function encodeNotSent(clientIntentId: string, code: string): Uint8Array {
+	const rejected = create(IntentRejectedSchema, { clientIntentId, code, message: '' });
+	return toBinary(
+		ServerMessageSchema,
+		create(ServerMessageSchema, { kind: { case: 'intentRejected', value: rejected } })
+	);
 }

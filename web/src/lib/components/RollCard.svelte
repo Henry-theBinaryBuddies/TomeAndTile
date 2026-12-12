@@ -58,7 +58,8 @@
 		align-items: baseline;
 	}
 	.who {
-		color: var(--muted);
+		/* The same accent as the sender name on a chat line. */
+		color: var(--accent);
 	}
 	.title {
 		font-weight: 600;

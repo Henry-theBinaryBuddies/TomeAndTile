@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ParticipantInfo } from '../../../media/index';
-import { audioTrackParams, track, videoTrackParams, type TrackParams } from './track';
+import { audioTrackParams, isBackCamera, mirrorSelfView, track, videoTrackParams, type TrackParams } from './track';
 
 function fakeMedia() {
 	const calls: string[] = [];
@@ -154,5 +154,48 @@ describe('what a tile re-attaches on', () => {
 		action.update(audioTrackParams(media, { ...waiting }));
 		action.update(audioTrackParams(media, person()));
 		expect(calls).toEqual(['attach p1 audio', 'detach p1 audio', 'attach p1 audio']);
+	});
+});
+
+describe('self-view mirror', () => {
+	const streamOf = (...settings: MediaTrackSettings[]) =>
+		({ getVideoTracks: () => settings.map((s) => ({ getSettings: () => s })) }) as unknown as MediaStream;
+	const el = (srcObject: unknown) => ({ srcObject }) as Pick<HTMLMediaElement, 'srcObject'>;
+
+	it('treats a front camera, an unknown camera and no stream as not the back camera', () => {
+		expect(isBackCamera(el(streamOf({ facingMode: 'user' })))).toBe(false);
+		expect(isBackCamera(el(streamOf({})))).toBe(false);
+		expect(isBackCamera(el(streamOf()))).toBe(false);
+		expect(isBackCamera(el(null))).toBe(false);
+		expect(isBackCamera(el({}))).toBe(false);
+	});
+
+	it('spots a back camera by facingMode "environment"', () => {
+		expect(isBackCamera(el(streamOf({ facingMode: 'environment' })))).toBe(true);
+	});
+
+	it('mirrors your own front or unknown camera', () => {
+		expect(mirrorSelfView(true, el(streamOf({ facingMode: 'user' })))).toBe(true);
+		expect(mirrorSelfView(true, el(streamOf({})))).toBe(true);
+		expect(mirrorSelfView(true, el(null))).toBe(true);
+	});
+
+	it('does not mirror your own back camera', () => {
+		expect(mirrorSelfView(true, el(streamOf({ facingMode: 'environment' })))).toBe(false);
+	});
+
+	it("never mirrors anyone else's tile, whatever the camera", () => {
+		expect(mirrorSelfView(false, el(streamOf({ facingMode: 'user' })))).toBe(false);
+		expect(mirrorSelfView(false, el(streamOf({})))).toBe(false);
+		expect(mirrorSelfView(false, el(null))).toBe(false);
+	});
+
+	it('tells the tile after each attach, with whether a track was there', () => {
+		const seen: boolean[] = [];
+		const media = { attachTrack: () => true, detachTrack: () => {} } as TrackParams['media'];
+		const action = track(element, { media, participantId: 'p1', kind: 'video', version: 1, onAttach: (_e, ok) => seen.push(ok) });
+		action.update({ media, participantId: 'p1', kind: 'video', version: 2, onAttach: (_e, ok) => seen.push(ok) });
+		action.update({ media, participantId: 'p1', kind: 'video', version: 2 });
+		expect(seen).toEqual([true, true]);
 	});
 });

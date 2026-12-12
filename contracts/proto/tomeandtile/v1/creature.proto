@@ -80,12 +80,18 @@ message Targeting {
   float range_feet = 2;
   // Long range for ranged weapons; 0 if none.
   float long_range_feet = 3;
-  // Number of creatures for TARGET_SHAPE_CREATURES.
+  // Number of creatures for TARGET_SHAPE_CREATURES. For a levelled spell
+  // (Ability.spell_level > 0), the number at spell_level; see
+  // extra_targets_per_slot_level.
   uint32 max_targets = 4;
   // Radius, cone length, line length or cube edge.
   float size_feet = 5;
   // Line width; 0 otherwise.
   float width_feet = 6;
+  // For a levelled spell (Ability.spell_level > 0): how many more creatures
+  // it may target for each slot level above spell_level it is cast at, for
+  // example 1 for Hold Person. 0: the limit does not grow (ADR 0020).
+  uint32 extra_targets_per_slot_level = 7;
 }
 
 // A dice expression plus a damage type, e.g. "2d6+3" slashing.
@@ -204,6 +210,10 @@ message Ability {
   // token (Token.recharge_spent_ability_ids): using the ability marks it
   // spent on the source token only, and this flag is not changed in play.
   bool recharge_spent = 11;
+  // The spell's level, 1 to 9, for a levelled spell; 0 for anything else
+  // (cantrips, weapons, features). A levelled spell is cast with a slot of
+  // that level or higher (UseAbilityIntent.slot_level, ADR 0020).
+  uint32 spell_level = 12;
 }
 
 // A character, monster or NPC. Full form: sent only to viewers allowed to

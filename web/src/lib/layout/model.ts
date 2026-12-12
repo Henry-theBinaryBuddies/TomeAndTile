@@ -199,9 +199,10 @@ export function toggleCollapsed(state: LayoutState, id: PanelId): LayoutState {
 }
 
 /**
- * Re-clamp what the window can change: every floating panel, and every dock size. A dock size can
- * come from a bigger screen or from a saved layout, so it is kept inside `dockLimits` here, on load
- * and on resize. Returns the same object if nothing moved.
+ * Re-clamp what the window can change: every floating panel. Dock sizes are deliberately left
+ * alone. A squeezed window (page zoom, a small screen) must not shrink the saved docks, because
+ * zooming back out would never restore them. Docks are clamped at draw time by `dockSize`.
+ * Returns the same object if nothing moved.
  */
 export function clampAll(state: LayoutState, vp: Viewport): LayoutState {
 	let changed = false;
@@ -215,18 +216,7 @@ export function clampAll(state: LayoutState, vp: Viewport): LayoutState {
 			changed = true;
 		}
 	}
-	const floated = changed ? { ...state, panels } : state;
-	return clampDocks(floated, vp);
-}
-
-/** Keep every dock size inside its limits, one edge after the other. Same object if all fit. */
-export function clampDocks(state: LayoutState, vp: Viewport): LayoutState {
-	let next = state;
-	for (const edge of EDGES) {
-		const size = dockSize(next, edge, vp);
-		if (size !== next.docks[edge]) next = { ...next, docks: { ...next.docks, [edge]: size } };
-	}
-	return next;
+	return changed ? { ...state, panels } : state;
 }
 
 const OPPOSITE: Record<Edge, Edge> = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' };
@@ -240,30 +230,62 @@ export function dockMin(state: LayoutState, edge: Edge): number {
 	return holdsMore ? Math.max(MIN_DOCK[edge], MIN_DOCK_WITH_CONTENT) : MIN_DOCK[edge];
 }
 
-/** How far an edge's dock can be dragged: from its minimum to what leaves the map its share. */
-export function dockLimits(state: LayoutState, edge: Edge, vp: Viewport): { min: number; max: number } {
+const isDrawn = (state: LayoutState, edge: Edge): boolean =>
+	panelsAt(state, edge).some((id) => !state.panels[id].collapsed);
+
+/** The map share across an edge: the most its dock and the opposite dock can take together. */
+function dockCap(edge: Edge, vp: Viewport): number {
 	const across = edge === 'left' || edge === 'right' ? vp.width : vp.height;
-	const cap = Math.floor(across * MAX_DOCK_SHARE);
-	const other = OPPOSITE[edge];
-	// A dock of only collapsed tabs is not drawn at its size, so it takes none of the room.
-	const otherDrawn = panelsAt(state, other).some((id) => !state.panels[id].collapsed);
-	const otherSize = otherDrawn ? Math.min(state.docks[other], cap) : 0;
-	const min = dockMin(state, edge);
-	return { min, max: Math.max(min, cap - otherSize) };
+	return Math.floor(across * MAX_DOCK_SHARE);
 }
 
-/** The size a dock is drawn at: the saved size, kept inside its limits. */
+/**
+ * The most an edge's dock can be drawn at, from the opposite dock's saved size alone. Each dock is
+ * sure of its half of the room above the two minimums (the odd px goes to the left or top dock), and
+ * it can grow past that into whatever the opposite dock's saved size leaves free. So the pair never
+ * passes max(cap, sum of minimums), and this dock's own saved size never changes the other's bound.
+ * A dock of only collapsed tabs takes no room and does not squeeze the other.
+ */
+function dockBound(state: LayoutState, edge: Edge, vp: Viewport): number {
+	const cap = dockCap(edge, vp);
+	const other = OPPOSITE[edge];
+	const minS = dockMin(state, edge);
+	if (!isDrawn(state, edge) || !isDrawn(state, other)) return Math.max(minS, cap);
+	const minO = dockMin(state, other);
+	const room = Math.max(0, cap - minS - minO);
+	const otherFirst = other === 'left' || other === 'top';
+	const halfO = minO + (otherFirst ? Math.ceil(room / 2) : Math.floor(room / 2));
+	const savedO = Math.max(state.docks[other], minO);
+	return Math.max(minS, cap - Math.min(savedO, halfO));
+}
+
+/**
+ * How far an edge's dock can be dragged: from its minimum to its bound. Dragging it never changes
+ * the opposite dock's saved size; the opposite dock is drawn smaller only down to its half of the room.
+ */
+export function dockLimits(state: LayoutState, edge: Edge, vp: Viewport): { min: number; max: number } {
+	return { min: dockMin(state, edge), max: dockBound(state, edge, vp) };
+}
+
+/** The size a dock is drawn at: the saved size, kept inside its limits and the room it shares. */
 export function dockSize(state: LayoutState, edge: Edge, vp: Viewport): number {
 	const { min, max } = dockLimits(state, edge, vp);
 	return Math.round(clamp(state.docks[edge], min, max));
 }
 
-/** Set one dock's size, kept inside its limits. Returns the same object if nothing changed. */
+/**
+ * Set one dock's size, kept inside its limits. Only this dock's saved size is written, never the
+ * opposite one's. Returns the same object if nothing changed, including when the dock is already
+ * drawn squeezed at the clamped size (pushing against a limit in a small window does not save the squeeze).
+ */
 export function setDockSize(state: LayoutState, edge: Edge, px: number, vp: Viewport): LayoutState {
 	if (!Number.isFinite(px)) return state;
 	const { min, max } = dockLimits(state, edge, vp);
 	const size = Math.round(clamp(px, min, max));
-	return size === state.docks[edge] ? state : { ...state, docks: { ...state.docks, [edge]: size } };
+	if (size === state.docks[edge]) return state;
+	// Already drawn there, squeezed below what was saved: keep the saved size for a bigger window.
+	if (size < state.docks[edge] && size === dockSize(state, edge, vp)) return state;
+	return { ...state, docks: { ...state.docks, [edge]: size } };
 }
 
 /** Make a dock bigger (positive) or smaller (negative) by some px, for the keyboard and for dragging. */

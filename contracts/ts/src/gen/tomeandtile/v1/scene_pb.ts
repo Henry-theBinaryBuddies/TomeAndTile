@@ -276,7 +276,8 @@ export const AuraSchema: GenMessage<Aura> = /*@__PURE__*/
  * tokens.
  * A non-GM viewer receives source_token_id "" when the source token is
  * hidden or no longer exists, and encounter_id "" when they cannot see that
- * encounter (it has a hidden combatant) or it no longer exists; ends_round
+ * encounter (every combatant is hidden from them) or it no longer exists;
+ * ends_round
  * and at_end_of_turn are always sent (#133). Treat "" as "unknown".
  *
  * @generated from message tomeandtile.v1.ConditionTimer

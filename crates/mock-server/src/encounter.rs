@@ -32,6 +32,36 @@ fn renumber(combatants: &mut [Combatant]) {
 }
 
 impl Game {
+    /// Whose turn it is in `encounter` as players see it, as `turn_token_for`
+    /// in `tt-server` (#208): the current combatant if its token is visible,
+    /// `None` while a hidden combatant has the turn (players see no one
+    /// marked, ADR 0019) or `turn_index` points at nobody.
+    pub(crate) fn players_turn_token<'a>(&self, encounter: &'a Encounter) -> Option<&'a str> {
+        let current = encounter.combatants.get(encounter.turn_index as usize)?;
+        self.token_visible(&current.token_id)
+            .then_some(current.token_id.as_str())
+    }
+
+    /// The turn rule for `MoveTokenIntent` (#208, ADR 0018), the one piece of
+    /// rules the mock keeps, for parity: a player's token that an encounter
+    /// lists moves only on its turn. The GM and tokens no encounter lists are
+    /// never refused.
+    pub(crate) fn check_move_turn(&self, user_id: &str, token_id: &str) -> Result<(), Rejection> {
+        if user_id == GM_USER {
+            return Ok(());
+        }
+        let listed = self
+            .encounters
+            .iter()
+            .find(|e| e.combatants.iter().any(|c| c.token_id == token_id));
+        match listed {
+            Some(e) if self.players_turn_token(e) != Some(token_id) => {
+                Err(("not_your_turn", "it is not this token's turn".to_string()))
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn encounter_index(&self, encounter_id: &str) -> Result<usize, Rejection> {
         self.encounters
             .iter()
@@ -87,16 +117,6 @@ impl Game {
             ));
         }
 
-        // One hidden combatant hides the whole encounter from players, so no
-        // initiative roll reaches them (as in the real server, #133).
-        let any_hidden = ids
-            .iter()
-            .any(|id| self.tokens.iter().any(|t| &t.token_id == *id && t.hidden));
-        let visibility = if any_hidden {
-            RollVisibility::GmOnly
-        } else {
-            RollVisibility::Public
-        };
         // Each DiceRolled is the next event, so its seq names its roll.
         let mut events = Vec::new();
         // (initiative, initiative_bonus, list position, combatant)
@@ -106,6 +126,13 @@ impl Game {
             let (name, creature_id) = token
                 .map(|t| (t.name.clone(), t.creature_id.clone()))
                 .unwrap_or_default();
+            // A hidden combatant's roll is the GM's alone (as in the real
+            // server, #207).
+            let visibility = if token.is_some_and(|t| t.hidden) {
+                RollVisibility::GmOnly
+            } else {
+                RollVisibility::Public
+            };
             let bonus = self
                 .template
                 .creatures
@@ -178,8 +205,9 @@ impl Game {
     ) -> Result<Group, Rejection> {
         // The sender's right depends on the encounter. A GM naming a missing
         // one gets `unknown_encounter`; a player gets `not_permitted` for a
-        // missing one, one they cannot see (a combatant is hidden) and one
-        // whose current combatant they do not control, as in the real server.
+        // missing one, one they cannot see (every combatant is hidden) and one
+        // whose current combatant they do not control (which includes every
+        // hidden combatant's turn), as in the real server.
         let is_gm = user_id == GM_USER;
         let found = self
             .encounters
@@ -209,9 +237,9 @@ impl Game {
                     && t.controller_user_ids.iter().any(|u| u == user_id)
             });
         if !may {
-            return Err(not_permitted(
-                "only the GM or the current combatant's controller may end the turn",
-            ));
+            // One message for every refusal, as the real server: a hidden
+            // turn reads like any other turn the player does not control.
+            return Err(not_permitted("you may not end that turn"));
         }
         let encounter = &mut self.encounters[index];
         encounter.turn_index += 1;

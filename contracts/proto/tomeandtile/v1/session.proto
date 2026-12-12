@@ -18,6 +18,16 @@ import "tomeandtile/v1/scene.proto";
 // ---------------------------------------------------------------- Intents
 
 // Move a token the sender controls.
+//
+// Rejection codes: not_permitted (a player who does not control the token, or
+// names a hidden or missing token), unknown_token (the GM names a missing
+// token), empty_path, path_too_long, bad_coordinate, unknown_level, and
+// not_your_turn (ADR 0018): the token is a combatant in a running encounter on
+// its scene, the sender is not the GM, and it is not that combatant's turn.
+// While a combatant hidden from the player has the turn, no combatant token of
+// theirs may move, with the same code. Tokens that are not combatants move
+// freely, and the GM may always move any token. not_your_turn is a refusal,
+// not a warning: the move is not applied.
 message MoveTokenIntent {
   string token_id = 1;
   // Waypoints in order; the last is the destination.
@@ -63,6 +73,19 @@ message ChatIntent {
 //                          (real server)
 //   rng_unavailable        the server could not get secure randomness
 //   not_supported_by_mock  the mock server does not handle this ability
+//   bad_slot_level         (ADR 0020) slot_level is set on an ability whose
+//                          spell_level is 0, or is below spell_level or above
+//                          9; or the source token has no spell_slot_<n> or
+//                          pact_slot_<n> of the cast level with resource_amount
+//                          uses left. A levelled spell always needs a slot of
+//                          the level it is cast at, also at its own level
+//   over_target_limit      (ADR 0020) a levelled spell (spell_level > 0) that
+//                          is not a multiattack lists more targets than its
+//                          limit at the cast level: max_targets +
+//                          extra_targets_per_slot_level x (cast level -
+//                          spell_level), when max_targets is not 0. Only for
+//                          TARGET_SHAPE_CREATURES and _UNSPECIFIED. The GM is
+//                          refused like a player
 //
 // Warning codes (Resolution.warnings and Event.warnings); the ability still
 // resolves (ADR 0005):
@@ -74,9 +97,12 @@ message ChatIntent {
 //                          max_targets; every target is still resolved. Only
 //                          for TARGET_SHAPE_CREATURES and _UNSPECIFIED: not
 //                          for area shapes, SELF or an ability with no
-//                          targeting
+//                          targeting. Never for a levelled spell, which is
+//                          refused with over_target_limit instead (ADR 0020)
 //   not_enough_resource    resource_key names a resource the creature lacks,
-//                          or it has too few uses
+//                          or it has too few uses. Never for a levelled
+//                          spell's slot, which is refused with bad_slot_level
+//                          instead (ADR 0020)
 //   extra_targets_ignored  an ability with several attack steps lists more
 //                          targets than it has attack steps; the extra
 //                          entries are ignored
@@ -120,12 +146,22 @@ message UseAbilityIntent {
   Vec2 template_origin = 4;
   float template_direction_degrees = 5;
   RollMode mode = 6;
+  // For a levelled spell (Ability.spell_level > 0): the slot level to cast it
+  // at, from spell_level to 9 (ADR 0020). The server spends a spell_slot_<n>
+  // or pact_slot_<n> of that level instead of the ability's resource_key
+  // (preferring the family resource_key names), and the target limit grows by
+  // Targeting.extra_targets_per_slot_level for each level above spell_level.
+  // 0 casts at the level of the slot resource_key names (spell_slot_N or
+  // pact_slot_N), or at spell_level if resource_key is not a slot. Must be 0
+  // for an ability whose spell_level is 0 (bad_slot_level otherwise).
+  uint32 slot_level = 7;
 }
 
 // GM only: start combat. The server rolls initiative for each listed token:
-// one DiceRolled per combatant (purpose ROLL_PURPOSE_INITIATIVE, GM_ONLY for
-// every roll when any listed token is hidden, PUBLIC otherwise: one hidden
-// combatant hides the whole encounter from players), then EncounterUpdated.
+// one DiceRolled per combatant (purpose ROLL_PURPOSE_INITIATIVE, GM_ONLY for a
+// hidden token and PUBLIC for a visible one, ADR 0019), then EncounterUpdated,
+// which each non-GM viewer receives as their own copy without the hidden
+// combatants (see Encounter in combat.proto).
 // Duplicate token ids are listed once. The turn order is set as described on
 // Encounter.combatants in combat.proto (initiative, then initiative_bonus,
 // then list order).
@@ -138,8 +174,10 @@ message StartEncounterIntent {
   repeated string token_ids = 2;
 }
 
-// GM, or a player who controls the current combatant's token. Answered with
-// EncounterUpdated and a TokenUpserted per token whose timed conditions ended.
+// GM, or a player who controls the current combatant's token while that token
+// is visible to them. A player cannot end the turn of a combatant hidden from
+// them (not_permitted). Answered with EncounterUpdated and a TokenUpserted per
+// token whose timed conditions ended.
 //
 // Rejection codes: not_permitted, unknown_encounter.
 message EndTurnIntent {
@@ -296,6 +334,19 @@ message EndEncounterIntent {
   string encounter_id = 1;
 }
 
+// Any member except a spectator: show a short marker at a spot on a level, for
+// everyone who can see that scene (#218). Answered with Pinged. Not undoable
+// (not_undoable). Not part of Snapshot.history.
+//
+// Rejection codes: not_permitted (a spectator), unknown_level (no level with
+// that id), bad_coordinate (position not finite), ping_throttled (the sender
+// pinged too often; the server allows a few per second per member).
+message PingIntent {
+  string level_id = 1;
+  // Where, in scene units.
+  Vec2 position = 2;
+}
+
 message Intent {
   // Chosen by the client; echoed in the events it causes and in rejections.
   string client_intent_id = 1;
@@ -315,6 +366,7 @@ message Intent {
     RemoveTokenIntent remove_token = 22;
     SetConditionsIntent set_conditions = 23;
     EndEncounterIntent end_encounter = 24;
+    PingIntent ping = 25;
   }
 }
 
@@ -351,14 +403,18 @@ message DiceRolled {
   RollResult roll = 1;
 }
 
+// Each non-GM viewer receives their own copy of the encounter, without the
+// combatants hidden from them (see Encounter in combat.proto, ADR 0019). An
+// update that leaves a viewer's copy unchanged (for example the turn passing
+// from one hidden combatant to another) is not sent to them; they see a gap
+// in seq (ADR 0004).
 message EncounterUpdated {
   Encounter encounter = 1;
 }
 
-// Sent to a non-GM viewer only if they could see the encounter when it ended,
-// that is, none of its combatants was hidden (the same rule as
-// EncounterUpdated). Seq numbers are global, so a viewer who is not sent an
-// event sees a gap in seq (ADR 0004).
+// Sent to a non-GM viewer only if at least one of its combatants was visible
+// to them when it ended (they had a copy of it). Seq numbers are global, so a
+// viewer who is not sent an event sees a gap in seq (ADR 0004).
 message EncounterEnded {
   string encounter_id = 1;
 }
@@ -387,6 +443,15 @@ message EventUndone {
   uint64 undone_seq = 1;
 }
 
+// Someone pinged a spot (#218). Event.actor_user_id says who, and
+// Event.scene_id which scene; sent to every viewer of that scene. Clients
+// show a short marker; it changes no state.
+message Pinged {
+  string level_id = 1;
+  // Where, in scene units.
+  Vec2 position = 2;
+}
+
 message Event {
   // Position in the campaign's event log. Strictly increasing.
   uint64 seq = 1;
@@ -410,6 +475,7 @@ message Event {
     CreatureUpserted creature_upserted = 18;
     SceneUpserted scene_upserted = 19;
     EventUndone event_undone = 20;
+    Pinged pinged = 21;
   }
 }
 
@@ -469,7 +535,9 @@ message Snapshot {
 }
 
 // The server refused an intent outright (not permitted, malformed). Rule
-// violations are warnings on events, not rejections.
+// violations are warnings on events, not rejections, except the ones later
+// ADRs made refusals: not_your_turn (ADR 0018), bad_slot_level and
+// over_target_limit (ADR 0020).
 //
 // Any client message after Hello (an intent or a MediaTokenRequest) can also
 // be refused with code "rate_limited" (#136): each connection has a token
@@ -493,11 +561,20 @@ message ClientMessage {
   }
 }
 
+// Sent by the server about every 2 seconds on a joined connection, the first
+// right after the Snapshot or the replayed events (#209). It carries nothing.
+// A client that hears nothing at all from the server (no Snapshot, Event,
+// Heartbeat or other message) for several heartbeats should treat the
+// connection as lost. It also keeps an idle connection open through proxies.
+// Clients never send it, and older clients ignore it.
+message Heartbeat {}
+
 message ServerMessage {
   oneof kind {
     Snapshot snapshot = 1;
     Event event = 2;
     IntentRejected intent_rejected = 3;
     MediaToken media_token = 10;
+    Heartbeat heartbeat = 11;
   }
 }

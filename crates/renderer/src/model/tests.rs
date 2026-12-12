@@ -1,9 +1,9 @@
 use tt_contracts::v1::{
     client_message, effect_step, event, intent, server_message, Ability, AssetRef, AttackStep,
     ClientMessage, Creature, CreatureSize, CreatureUpserted, DamageApplied, DamagePart, DamageType,
-    EffectStep, Event, EventUndone, Grid, GridKind, HitOutcome, IntentRejected, Level, Resolution,
-    ResolutionState, ResolutionUpdated, Role, RollResult, Scene, SceneUpserted, ServerMessage,
-    Snapshot, TargetOutcome, Token, TokenMoved, TokenRemoved, TokenUpserted, Vec2,
+    EffectStep, Event, EventUndone, Grid, GridKind, HitOutcome, IntentRejected, Level, PingIntent,
+    Pinged, Resolution, ResolutionState, ResolutionUpdated, Role, RollResult, Scene, SceneUpserted,
+    ServerMessage, Snapshot, TargetOutcome, Token, TokenMoved, TokenRemoved, TokenUpserted, Vec2,
 };
 
 use super::*;
@@ -2817,4 +2817,258 @@ fn the_clock_never_runs_backwards() {
     m.set_time(T0);
     m.set_time(f64::NAN);
     assert!(!m.is_animating());
+}
+
+// ------------------------------------------------------------- pings (#218)
+
+/// The one `PingIntent` in an encoded `ClientMessage`.
+fn decode_ping(bytes: &[u8]) -> (String, PingIntent) {
+    let msg = ClientMessage::decode(bytes).expect("decodes");
+    let Some(client_message::Kind::Intent(i)) = msg.kind else {
+        panic!("not an intent");
+    };
+    let Some(intent::Kind::Ping(p)) = i.kind else {
+        panic!("not a ping");
+    };
+    (i.client_intent_id, p)
+}
+
+/// `player_model` with its clock at `T0`.
+fn ping_model() -> Model {
+    let mut m = player_model();
+    m.set_time(T0);
+    m
+}
+
+#[test]
+fn a_press_held_on_empty_ground_sends_one_ping() {
+    let mut m = ping_model();
+    m.pointer_down(400.0, 300.0, 0);
+    assert!(m.is_holding());
+    assert!(m.is_animating(), "the host must keep timing the hold");
+    m.set_time(T0 + HOLD_MS - 1.0);
+    assert!(m.take_intents().is_empty());
+    // A little wobble inside the slop still counts as holding still.
+    m.pointer_move(404.0, 303.0);
+    m.set_time(T0 + HOLD_MS);
+    let sent = m.take_intents();
+    assert_eq!(sent.len(), 1);
+    let (id, ping) = decode_ping(&sent[0]);
+    assert!(id.starts_with("ci-abc-"));
+    assert_eq!(ping.level_id, "L1");
+    // The spot pressed, not where the wobble went.
+    assert_eq!(ping.position, v2(400.0, 300.0));
+    assert!(!m.is_holding());
+    // The press is spent: the rest of it pans nothing and sends nothing more.
+    let origin = m.camera().origin;
+    m.pointer_move(500.0, 300.0);
+    assert_eq!(m.pointer_up(500.0, 300.0, T0 + 900.0), None);
+    assert_eq!(m.camera().origin, origin);
+    m.set_time(T0 + 5000.0);
+    assert!(m.take_intents().is_empty());
+}
+
+#[test]
+fn a_press_that_drifts_past_the_slop_pans_and_sends_nothing() {
+    let mut m = ping_model();
+    let origin = m.camera().origin;
+    m.pointer_down(400.0, 300.0, 0);
+    m.pointer_move(400.0 + PICK_SLOP_PX + 1.0, 300.0);
+    assert!(!m.is_holding());
+    assert_ne!(m.camera().origin, origin, "the map pans as before");
+    // Coming back near the start does not arm it again.
+    m.pointer_move(400.0, 300.0);
+    m.set_time(T0 + HOLD_MS * 3.0);
+    assert!(m.take_intents().is_empty());
+    assert_eq!(m.pointer_up(400.0, 300.0, T0 + HOLD_MS * 3.0), None);
+}
+
+#[test]
+fn a_release_before_the_hold_is_an_ordinary_click() {
+    let mut m = ping_model();
+    select_at(&mut m, 385.0, 245.0);
+    assert_eq!(m.selected(), Some("theirs"));
+    m.pointer_down(600.0, 500.0, 0);
+    m.set_time(T0 + HOLD_MS - 50.0);
+    m.pointer_up(600.0, 500.0, T0 + HOLD_MS - 50.0);
+    m.set_time(T0 + HOLD_MS * 2.0);
+    assert!(m.take_intents().is_empty());
+    // A click on empty ground still clears the selection.
+    assert_eq!(m.selected(), None);
+}
+
+#[test]
+fn no_ping_while_picking_targets() {
+    let mut m = ping_model();
+    m.set_picking(true);
+    // On empty ground, on someone else's token and on one's own.
+    for (x, y) in [(600.0, 500.0), (385.0, 245.0), (105.0, 105.0)] {
+        m.pointer_down(x, y, 0);
+        assert!(!m.is_holding());
+        m.set_time(m.clock_ms + HOLD_MS * 2.0);
+        m.pointer_up(x, y, m.clock_ms);
+    }
+    assert!(m.take_intents().is_empty());
+    // Picking turned on during a hold ends it.
+    m.set_picking(false);
+    m.pointer_down(600.0, 500.0, 0);
+    assert!(m.is_holding());
+    m.set_picking(true);
+    m.set_time(m.clock_ms + HOLD_MS * 2.0);
+    assert!(m.take_intents().is_empty());
+}
+
+#[test]
+fn an_own_token_that_moved_sends_no_ping_but_its_move() {
+    let mut m = ping_model();
+    m.pointer_down(105.0, 105.0, 0);
+    assert!(m.is_holding());
+    // Past the 3 px drag threshold but inside the 8 px slop: a drag now.
+    m.pointer_move(105.0 + DRAG_THRESHOLD_PX + 1.0, 105.0);
+    assert!(!m.is_holding());
+    m.set_time(T0 + HOLD_MS * 2.0);
+    assert!(m.take_intents().is_empty());
+    m.pointer_move(175.0, 105.0);
+    let bytes = m
+        .pointer_up(175.0, 105.0, T0 + HOLD_MS * 2.0)
+        .expect("a move");
+    let (_, mv) = decode_move(&bytes);
+    assert_eq!(mv.token_id, "mine");
+}
+
+#[test]
+fn a_hold_on_an_own_token_pings_without_dragging_or_selecting() {
+    let mut m = ping_model();
+    select_at(&mut m, 385.0, 245.0);
+    m.pointer_down(105.0, 105.0, 0);
+    m.set_time(T0 + HOLD_MS);
+    let sent = m.take_intents();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(decode_ping(&sent[0]).1.position, v2(105.0, 105.0));
+    // The selection is as it was before the press.
+    assert_eq!(m.selected(), Some("theirs"));
+    // Moving on afterwards drags nothing and sends no move.
+    m.pointer_move(200.0, 105.0);
+    assert!(!m.is_dragging());
+    assert_eq!(m.pointer_up(200.0, 105.0, T0 + HOLD_MS + 100.0), None);
+    assert_eq!(pos(&m, "mine"), (105.0, 105.0));
+}
+
+#[test]
+fn a_hold_on_someone_elses_token_pings_and_selects_nothing() {
+    let mut m = ping_model();
+    m.pointer_down(385.0, 245.0, 0);
+    m.set_time(T0 + HOLD_MS);
+    assert_eq!(m.take_intents().len(), 1);
+    assert_eq!(m.selected(), None);
+}
+
+#[test]
+fn other_buttons_cancels_and_snapshots_send_no_ping() {
+    let mut m = ping_model();
+    m.pointer_down(400.0, 300.0, 2);
+    assert!(!m.is_holding());
+    m.pointer_down(400.0, 300.0, 0);
+    m.pointer_cancel();
+    assert!(!m.is_holding());
+    m.pointer_down(400.0, 300.0, 0);
+    m.apply_snapshot(snapshot("p", Role::Player, vec![]));
+    assert!(!m.is_holding());
+    m.set_time(T0 + HOLD_MS * 2.0);
+    assert!(m.take_intents().is_empty());
+}
+
+#[test]
+fn no_hold_without_a_level_or_beyond_the_servers_range() {
+    let mut m = Model::new(1);
+    m.resize(800.0, 600.0);
+    m.pointer_down(400.0, 300.0, 0);
+    assert!(!m.is_holding());
+    let mut m = ping_model();
+    m.camera.origin = Pt::new(2.0e6, 0.0);
+    m.pointer_down(400.0, 300.0, 0);
+    assert!(!m.is_holding());
+}
+
+fn pinged(seq: u64, actor: &str, level: &str, x: f32, y: f32) -> Event {
+    Event {
+        seq,
+        at_ms: T0 as i64,
+        scene_id: "S".into(),
+        actor_user_id: actor.into(),
+        kind: Some(event::Kind::Pinged(Pinged {
+            level_id: level.into(),
+            position: v2(x, y),
+        })),
+        ..Default::default()
+    }
+}
+
+fn ping_rings(list: &DrawList) -> Vec<(f32, f32, [f32; 4])> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Glow {
+                shape: GlowShape::Ring,
+                cx,
+                cy,
+                color,
+                ..
+            } => Some((*cx, *cy, *color)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_pinged_event_draws_a_ring_in_the_pingers_colour() {
+    let mut m = effects_model();
+    let bytes = server_bytes(server_message::Kind::Event(pinged(
+        7, "p2", "L1", 300.0, 200.0,
+    )));
+    assert_eq!(m.apply_server_message(&bytes).unwrap(), Applied::Event);
+    assert!(m.is_animating());
+    m.set_time(T0 + 100.0);
+    let r = ping_rings(&m.draw_list());
+    assert!(!r.is_empty());
+    let want = color_for_id("p2");
+    for (cx, cy, c) in &r {
+        assert_eq!((*cx, *cy), (300.0, 200.0));
+        assert_eq!(&c[..3], &want[..3]);
+    }
+    m.set_time(T0 + crate::effects::PING_MS + 1.0);
+    assert!(!m.is_animating());
+    assert!(ping_rings(&m.draw_list()).is_empty());
+}
+
+#[test]
+fn a_ping_seen_before_or_replayed_late_does_not_play() {
+    let mut m = effects_model();
+    m.apply_event(pinged(7, "p2", "L1", 300.0, 200.0));
+    m.set_time(T0 + crate::effects::PING_MS + 1.0);
+    assert!(!m.is_animating());
+    // The same event again (a resume) and one older than the snapshot.
+    m.apply_event(pinged(7, "p2", "L1", 300.0, 200.0));
+    m.apply_event(pinged(3, "p2", "L1", 300.0, 200.0));
+    assert!(!m.is_animating());
+    // A newer seq whose server time is long past is history, not news.
+    let mut late = pinged(8, "p2", "L1", 300.0, 200.0);
+    late.at_ms = (T0 - 60_000.0) as i64;
+    m.apply_event(late);
+    assert!(!m.is_animating());
+}
+
+#[test]
+fn a_ping_elsewhere_or_with_reduced_motion_draws_nothing() {
+    let mut m = effects_model();
+    m.apply_event(pinged(7, "p2", "L2", 300.0, 200.0));
+    let mut other_scene = pinged(8, "p2", "L1", 300.0, 200.0);
+    other_scene.scene_id = "S2".into();
+    m.apply_event(other_scene);
+    m.apply_event(pinged(9, "p2", "L1", f32::NAN, 200.0));
+    assert!(!m.is_animating());
+    m.set_effects_enabled(false);
+    m.apply_event(pinged(10, "p2", "L1", 300.0, 200.0));
+    assert!(!m.is_animating());
+    assert!(ping_rings(&m.draw_list()).is_empty());
 }

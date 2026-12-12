@@ -22,10 +22,20 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file tomeandtile/v1/session.proto.
  */
 export const file_tomeandtile_v1_session: GenFile = /*@__PURE__*/
-  fileDesc("Chx0b21lYW5kdGlsZS92MS9zZXNzaW9uLnByb3RvEg50b21lYW5kdGlsZS52MSJZCg9Nb3ZlVG9rZW5JbnRlbnQSEAoIdG9rZW5faWQYASABKAkSIgoEcGF0aBgCIAMoCzIULnRvbWVhbmR0aWxlLnYxLlZlYzISEAoIbGV2ZWxfaWQYAyABKAkijQEKDlJvbGxEaWNlSW50ZW50EhAKCG5vdGF0aW9uGAEgASgJEiYKBG1vZGUYAiABKA4yGC50b21lYW5kdGlsZS52MS5Sb2xsTW9kZRIyCgp2aXNpYmlsaXR5GAMgASgOMh4udG9tZWFuZHRpbGUudjEuUm9sbFZpc2liaWxpdHkSDQoFbGFiZWwYBCABKAkiGgoKQ2hhdEludGVudBIMCgR0ZXh0GAEgASgJItQBChBVc2VBYmlsaXR5SW50ZW50EhcKD3NvdXJjZV90b2tlbl9pZBgBIAEoCRISCgphYmlsaXR5X2lkGAIgASgJEhgKEHRhcmdldF90b2tlbl9pZHMYAyADKAkSLQoPdGVtcGxhdGVfb3JpZ2luGAQgASgLMhQudG9tZWFuZHRpbGUudjEuVmVjMhIiChp0ZW1wbGF0ZV9kaXJlY3Rpb25fZGVncmVlcxgFIAEoAhImCgRtb2RlGAYgASgOMhgudG9tZWFuZHRpbGUudjEuUm9sbE1vZGUiOwoUU3RhcnRFbmNvdW50ZXJJbnRlbnQSEAoIc2NlbmVfaWQYASABKAkSEQoJdG9rZW5faWRzGAIgAygJIiUKDUVuZFR1cm5JbnRlbnQSFAoMZW5jb3VudGVyX2lkGAEgASgJImAKE1NldEluaXRpYXRpdmVJbnRlbnQSFAoMZW5jb3VudGVyX2lkGAEgASgJEhAKCHRva2VuX2lkGAIgASgJEhIKCmluaXRpYXRpdmUYAyABKAUSDQoFb3JkZXIYBCABKA0iHwoKVW5kb0ludGVudBIRCglldmVudF9zZXEYASABKAQiSwoSU2V0SGl0UG9pbnRzSW50ZW50EhAKCHRva2VuX2lkGAEgASgJEhIKCmhwX2N1cnJlbnQYAiABKAUSDwoHaHBfdGVtcBgDIAEoBSJFChRTZXRDb250cm9sbGVyc0ludGVudBIQCgh0b2tlbl9pZBgBIAEoCRIbChNjb250cm9sbGVyX3VzZXJfaWRzGAIgAygJIlAKGFNldExldmVsQmFja2dyb3VuZEludGVudBIQCghzY2VuZV9pZBgBIAEoCRIQCghsZXZlbF9pZBgCIAEoCRIQCghhc3NldF9pZBgDIAEoCSLbAQoRQ3JlYXRlVG9rZW5JbnRlbnQSEAoIc2NlbmVfaWQYASABKAkSEAoIbGV2ZWxfaWQYAiABKAkSEwoLY3JlYXR1cmVfaWQYAyABKAkSDAoEbmFtZRgEIAEoCRImCghwb3NpdGlvbhgFIAEoCzIULnRvbWVhbmR0aWxlLnYxLlZlYzISKgoEc2l6ZRgGIAEoDjIcLnRvbWVhbmR0aWxlLnYxLkNyZWF0dXJlU2l6ZRIOCgZoaWRkZW4YByABKAgSGwoTY29udHJvbGxlcl91c2VyX2lkcxgIIAMoCSIlChFSZW1vdmVUb2tlbkludGVudBIQCgh0b2tlbl9pZBgBIAEoCSJEChNTZXRDb25kaXRpb25zSW50ZW50EhAKCHRva2VuX2lkGAEgASgJEgsKA2FkZBgCIAMoCRIOCgZyZW1vdmUYAyADKAkiKgoSRW5kRW5jb3VudGVySW50ZW50EhQKDGVuY291bnRlcl9pZBgBIAEoCSKVBwoGSW50ZW50EhgKEGNsaWVudF9pbnRlbnRfaWQYASABKAkSNQoKbW92ZV90b2tlbhgKIAEoCzIfLnRvbWVhbmR0aWxlLnYxLk1vdmVUb2tlbkludGVudEgAEjMKCXJvbGxfZGljZRgLIAEoCzIeLnRvbWVhbmR0aWxlLnYxLlJvbGxEaWNlSW50ZW50SAASKgoEY2hhdBgMIAEoCzIaLnRvbWVhbmR0aWxlLnYxLkNoYXRJbnRlbnRIABI3Cgt1c2VfYWJpbGl0eRgNIAEoCzIgLnRvbWVhbmR0aWxlLnYxLlVzZUFiaWxpdHlJbnRlbnRIABI/Cg9zdGFydF9lbmNvdW50ZXIYDiABKAsyJC50b21lYW5kdGlsZS52MS5TdGFydEVuY291bnRlckludGVudEgAEjEKCGVuZF90dXJuGA8gASgLMh0udG9tZWFuZHRpbGUudjEuRW5kVHVybkludGVudEgAEj0KDnNldF9pbml0aWF0aXZlGBAgASgLMiMudG9tZWFuZHRpbGUudjEuU2V0SW5pdGlhdGl2ZUludGVudEgAEioKBHVuZG8YESABKAsyGi50b21lYW5kdGlsZS52MS5VbmRvSW50ZW50SAASPAoOc2V0X2hpdF9wb2ludHMYEiABKAsyIi50b21lYW5kdGlsZS52MS5TZXRIaXRQb2ludHNJbnRlbnRIABI/Cg9zZXRfY29udHJvbGxlcnMYEyABKAsyJC50b21lYW5kdGlsZS52MS5TZXRDb250cm9sbGVyc0ludGVudEgAEkgKFHNldF9sZXZlbF9iYWNrZ3JvdW5kGBQgASgLMigudG9tZWFuZHRpbGUudjEuU2V0TGV2ZWxCYWNrZ3JvdW5kSW50ZW50SAASOQoMY3JlYXRlX3Rva2VuGBUgASgLMiEudG9tZWFuZHRpbGUudjEuQ3JlYXRlVG9rZW5JbnRlbnRIABI5CgxyZW1vdmVfdG9rZW4YFiABKAsyIS50b21lYW5kdGlsZS52MS5SZW1vdmVUb2tlbkludGVudEgAEj0KDnNldF9jb25kaXRpb25zGBcgASgLMiMudG9tZWFuZHRpbGUudjEuU2V0Q29uZGl0aW9uc0ludGVudEgAEjsKDWVuZF9lbmNvdW50ZXIYGCABKAsyIi50b21lYW5kdGlsZS52MS5FbmRFbmNvdW50ZXJJbnRlbnRIAEIGCgRraW5kIjUKDVRva2VuVXBzZXJ0ZWQSJAoFdG9rZW4YASABKAsyFS50b21lYW5kdGlsZS52MS5Ub2tlbiIgCgxUb2tlblJlbW92ZWQSEAoIdG9rZW5faWQYASABKAkiawoKVG9rZW5Nb3ZlZBIQCgh0b2tlbl9pZBgBIAEoCRIiCgRwYXRoGAIgAygLMhQudG9tZWFuZHRpbGUudjEuVmVjMhIQCghsZXZlbF9pZBgDIAEoCRIVCg1kaXN0YW5jZV9mZWV0GAQgASgCIisKCkNoYXRQb3N0ZWQSDwoHdXNlcl9pZBgBIAEoCRIMCgR0ZXh0GAIgASgJIjYKCkRpY2VSb2xsZWQSKAoEcm9sbBgBIAEoCzIaLnRvbWVhbmR0aWxlLnYxLlJvbGxSZXN1bHQiQAoQRW5jb3VudGVyVXBkYXRlZBIsCgllbmNvdW50ZXIYASABKAsyGS50b21lYW5kdGlsZS52MS5FbmNvdW50ZXIiJgoORW5jb3VudGVyRW5kZWQSFAoMZW5jb3VudGVyX2lkGAEgASgJIkMKEVJlc29sdXRpb25VcGRhdGVkEi4KCnJlc29sdXRpb24YASABKAsyGi50b21lYW5kdGlsZS52MS5SZXNvbHV0aW9uIj4KEENyZWF0dXJlVXBzZXJ0ZWQSKgoIY3JlYXR1cmUYASABKAsyGC50b21lYW5kdGlsZS52MS5DcmVhdHVyZSI1Cg1TY2VuZVVwc2VydGVkEiQKBXNjZW5lGAEgASgLMhUudG9tZWFuZHRpbGUudjEuU2NlbmUiIQoLRXZlbnRVbmRvbmUSEgoKdW5kb25lX3NlcRgBIAEoBCKKBgoFRXZlbnQSCwoDc2VxGAEgASgEEg0KBWF0X21zGAIgASgDEhAKCHNjZW5lX2lkGAMgASgJEhUKDWFjdG9yX3VzZXJfaWQYBCABKAkSGAoQY2xpZW50X2ludGVudF9pZBgFIAEoCRIpCgh3YXJuaW5ncxgGIAMoCzIXLnRvbWVhbmR0aWxlLnYxLldhcm5pbmcSNwoOdG9rZW5fdXBzZXJ0ZWQYCiABKAsyHS50b21lYW5kdGlsZS52MS5Ub2tlblVwc2VydGVkSAASNQoNdG9rZW5fcmVtb3ZlZBgLIAEoCzIcLnRvbWVhbmR0aWxlLnYxLlRva2VuUmVtb3ZlZEgAEjEKC3Rva2VuX21vdmVkGAwgASgLMhoudG9tZWFuZHRpbGUudjEuVG9rZW5Nb3ZlZEgAEjEKC2NoYXRfcG9zdGVkGA0gASgLMhoudG9tZWFuZHRpbGUudjEuQ2hhdFBvc3RlZEgAEjEKC2RpY2Vfcm9sbGVkGA4gASgLMhoudG9tZWFuZHRpbGUudjEuRGljZVJvbGxlZEgAEj0KEWVuY291bnRlcl91cGRhdGVkGA8gASgLMiAudG9tZWFuZHRpbGUudjEuRW5jb3VudGVyVXBkYXRlZEgAEjkKD2VuY291bnRlcl9lbmRlZBgQIAEoCzIeLnRvbWVhbmR0aWxlLnYxLkVuY291bnRlckVuZGVkSAASPwoScmVzb2x1dGlvbl91cGRhdGVkGBEgASgLMiEudG9tZWFuZHRpbGUudjEuUmVzb2x1dGlvblVwZGF0ZWRIABI9ChFjcmVhdHVyZV91cHNlcnRlZBgSIAEoCzIgLnRvbWVhbmR0aWxlLnYxLkNyZWF0dXJlVXBzZXJ0ZWRIABI3Cg5zY2VuZV91cHNlcnRlZBgTIAEoCzIdLnRvbWVhbmR0aWxlLnYxLlNjZW5lVXBzZXJ0ZWRIABIzCgxldmVudF91bmRvbmUYFCABKAsyGy50b21lYW5kdGlsZS52MS5FdmVudFVuZG9uZUgAQgYKBGtpbmQiXgoFSGVsbG8SEwoLY2FtcGFpZ25faWQYASABKAkSFQoNc2Vzc2lvbl90b2tlbhgCIAEoCRIQCghsYXN0X3NlcRgDIAEoBBIXCg9zZXJ2ZXJfaW5zdGFuY2UYBCABKAkiYwoGTWVtYmVyEg8KB3VzZXJfaWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJEiIKBHJvbGUYAyABKA4yFC50b21lYW5kdGlsZS52MS5Sb2xlEg4KBm9ubGluZRgEIAEoCCL5AgoIU25hcHNob3QSCwoDc2VxGAEgASgEEg8KB3VzZXJfaWQYAiABKAkSIgoEcm9sZRgDIAEoDjIULnRvbWVhbmR0aWxlLnYxLlJvbGUSJwoHbWVtYmVycxgEIAMoCzIWLnRvbWVhbmR0aWxlLnYxLk1lbWJlchIlCgZzY2VuZXMYBSADKAsyFS50b21lYW5kdGlsZS52MS5TY2VuZRIlCgZ0b2tlbnMYBiADKAsyFS50b21lYW5kdGlsZS52MS5Ub2tlbhIrCgljcmVhdHVyZXMYByADKAsyGC50b21lYW5kdGlsZS52MS5DcmVhdHVyZRItCgplbmNvdW50ZXJzGAggAygLMhkudG9tZWFuZHRpbGUudjEuRW5jb3VudGVyEhcKD2FjdGl2ZV9zY2VuZV9pZBgJIAEoCRIXCg9zZXJ2ZXJfaW5zdGFuY2UYCiABKAkSJgoHaGlzdG9yeRgLIAMoCzIVLnRvbWVhbmR0aWxlLnYxLkV2ZW50IkkKDkludGVudFJlamVjdGVkEhgKEGNsaWVudF9pbnRlbnRfaWQYASABKAkSDAoEY29kZRgCIAEoCRIPCgdtZXNzYWdlGAMgASgJIqsBCg1DbGllbnRNZXNzYWdlEiYKBWhlbGxvGAEgASgLMhUudG9tZWFuZHRpbGUudjEuSGVsbG9IABIoCgZpbnRlbnQYAiABKAsyFi50b21lYW5kdGlsZS52MS5JbnRlbnRIABJAChNtZWRpYV90b2tlbl9yZXF1ZXN0GAogASgLMiEudG9tZWFuZHRpbGUudjEuTWVkaWFUb2tlblJlcXVlc3RIAEIGCgRraW5kItsBCg1TZXJ2ZXJNZXNzYWdlEiwKCHNuYXBzaG90GAEgASgLMhgudG9tZWFuZHRpbGUudjEuU25hcHNob3RIABImCgVldmVudBgCIAEoCzIVLnRvbWVhbmR0aWxlLnYxLkV2ZW50SAASOQoPaW50ZW50X3JlamVjdGVkGAMgASgLMh4udG9tZWFuZHRpbGUudjEuSW50ZW50UmVqZWN0ZWRIABIxCgttZWRpYV90b2tlbhgKIAEoCzIaLnRvbWVhbmR0aWxlLnYxLk1lZGlhVG9rZW5IAEIGCgRraW5kYgZwcm90bzM", [file_tomeandtile_v1_combat, file_tomeandtile_v1_common, file_tomeandtile_v1_creature, file_tomeandtile_v1_dice, file_tomeandtile_v1_media, file_tomeandtile_v1_scene]);
+  fileDesc("Chx0b21lYW5kdGlsZS92MS9zZXNzaW9uLnByb3RvEg50b21lYW5kdGlsZS52MSJZCg9Nb3ZlVG9rZW5JbnRlbnQSEAoIdG9rZW5faWQYASABKAkSIgoEcGF0aBgCIAMoCzIULnRvbWVhbmR0aWxlLnYxLlZlYzISEAoIbGV2ZWxfaWQYAyABKAkijQEKDlJvbGxEaWNlSW50ZW50EhAKCG5vdGF0aW9uGAEgASgJEiYKBG1vZGUYAiABKA4yGC50b21lYW5kdGlsZS52MS5Sb2xsTW9kZRIyCgp2aXNpYmlsaXR5GAMgASgOMh4udG9tZWFuZHRpbGUudjEuUm9sbFZpc2liaWxpdHkSDQoFbGFiZWwYBCABKAkiGgoKQ2hhdEludGVudBIMCgR0ZXh0GAEgASgJIugBChBVc2VBYmlsaXR5SW50ZW50EhcKD3NvdXJjZV90b2tlbl9pZBgBIAEoCRISCgphYmlsaXR5X2lkGAIgASgJEhgKEHRhcmdldF90b2tlbl9pZHMYAyADKAkSLQoPdGVtcGxhdGVfb3JpZ2luGAQgASgLMhQudG9tZWFuZHRpbGUudjEuVmVjMhIiChp0ZW1wbGF0ZV9kaXJlY3Rpb25fZGVncmVlcxgFIAEoAhImCgRtb2RlGAYgASgOMhgudG9tZWFuZHRpbGUudjEuUm9sbE1vZGUSEgoKc2xvdF9sZXZlbBgHIAEoDSI7ChRTdGFydEVuY291bnRlckludGVudBIQCghzY2VuZV9pZBgBIAEoCRIRCgl0b2tlbl9pZHMYAiADKAkiJQoNRW5kVHVybkludGVudBIUCgxlbmNvdW50ZXJfaWQYASABKAkiYAoTU2V0SW5pdGlhdGl2ZUludGVudBIUCgxlbmNvdW50ZXJfaWQYASABKAkSEAoIdG9rZW5faWQYAiABKAkSEgoKaW5pdGlhdGl2ZRgDIAEoBRINCgVvcmRlchgEIAEoDSIfCgpVbmRvSW50ZW50EhEKCWV2ZW50X3NlcRgBIAEoBCJLChJTZXRIaXRQb2ludHNJbnRlbnQSEAoIdG9rZW5faWQYASABKAkSEgoKaHBfY3VycmVudBgCIAEoBRIPCgdocF90ZW1wGAMgASgFIkUKFFNldENvbnRyb2xsZXJzSW50ZW50EhAKCHRva2VuX2lkGAEgASgJEhsKE2NvbnRyb2xsZXJfdXNlcl9pZHMYAiADKAkiUAoYU2V0TGV2ZWxCYWNrZ3JvdW5kSW50ZW50EhAKCHNjZW5lX2lkGAEgASgJEhAKCGxldmVsX2lkGAIgASgJEhAKCGFzc2V0X2lkGAMgASgJItsBChFDcmVhdGVUb2tlbkludGVudBIQCghzY2VuZV9pZBgBIAEoCRIQCghsZXZlbF9pZBgCIAEoCRITCgtjcmVhdHVyZV9pZBgDIAEoCRIMCgRuYW1lGAQgASgJEiYKCHBvc2l0aW9uGAUgASgLMhQudG9tZWFuZHRpbGUudjEuVmVjMhIqCgRzaXplGAYgASgOMhwudG9tZWFuZHRpbGUudjEuQ3JlYXR1cmVTaXplEg4KBmhpZGRlbhgHIAEoCBIbChNjb250cm9sbGVyX3VzZXJfaWRzGAggAygJIiUKEVJlbW92ZVRva2VuSW50ZW50EhAKCHRva2VuX2lkGAEgASgJIkQKE1NldENvbmRpdGlvbnNJbnRlbnQSEAoIdG9rZW5faWQYASABKAkSCwoDYWRkGAIgAygJEg4KBnJlbW92ZRgDIAMoCSIqChJFbmRFbmNvdW50ZXJJbnRlbnQSFAoMZW5jb3VudGVyX2lkGAEgASgJIkYKClBpbmdJbnRlbnQSEAoIbGV2ZWxfaWQYASABKAkSJgoIcG9zaXRpb24YAiABKAsyFC50b21lYW5kdGlsZS52MS5WZWMyIsEHCgZJbnRlbnQSGAoQY2xpZW50X2ludGVudF9pZBgBIAEoCRI1Cgptb3ZlX3Rva2VuGAogASgLMh8udG9tZWFuZHRpbGUudjEuTW92ZVRva2VuSW50ZW50SAASMwoJcm9sbF9kaWNlGAsgASgLMh4udG9tZWFuZHRpbGUudjEuUm9sbERpY2VJbnRlbnRIABIqCgRjaGF0GAwgASgLMhoudG9tZWFuZHRpbGUudjEuQ2hhdEludGVudEgAEjcKC3VzZV9hYmlsaXR5GA0gASgLMiAudG9tZWFuZHRpbGUudjEuVXNlQWJpbGl0eUludGVudEgAEj8KD3N0YXJ0X2VuY291bnRlchgOIAEoCzIkLnRvbWVhbmR0aWxlLnYxLlN0YXJ0RW5jb3VudGVySW50ZW50SAASMQoIZW5kX3R1cm4YDyABKAsyHS50b21lYW5kdGlsZS52MS5FbmRUdXJuSW50ZW50SAASPQoOc2V0X2luaXRpYXRpdmUYECABKAsyIy50b21lYW5kdGlsZS52MS5TZXRJbml0aWF0aXZlSW50ZW50SAASKgoEdW5kbxgRIAEoCzIaLnRvbWVhbmR0aWxlLnYxLlVuZG9JbnRlbnRIABI8Cg5zZXRfaGl0X3BvaW50cxgSIAEoCzIiLnRvbWVhbmR0aWxlLnYxLlNldEhpdFBvaW50c0ludGVudEgAEj8KD3NldF9jb250cm9sbGVycxgTIAEoCzIkLnRvbWVhbmR0aWxlLnYxLlNldENvbnRyb2xsZXJzSW50ZW50SAASSAoUc2V0X2xldmVsX2JhY2tncm91bmQYFCABKAsyKC50b21lYW5kdGlsZS52MS5TZXRMZXZlbEJhY2tncm91bmRJbnRlbnRIABI5CgxjcmVhdGVfdG9rZW4YFSABKAsyIS50b21lYW5kdGlsZS52MS5DcmVhdGVUb2tlbkludGVudEgAEjkKDHJlbW92ZV90b2tlbhgWIAEoCzIhLnRvbWVhbmR0aWxlLnYxLlJlbW92ZVRva2VuSW50ZW50SAASPQoOc2V0X2NvbmRpdGlvbnMYFyABKAsyIy50b21lYW5kdGlsZS52MS5TZXRDb25kaXRpb25zSW50ZW50SAASOwoNZW5kX2VuY291bnRlchgYIAEoCzIiLnRvbWVhbmR0aWxlLnYxLkVuZEVuY291bnRlckludGVudEgAEioKBHBpbmcYGSABKAsyGi50b21lYW5kdGlsZS52MS5QaW5nSW50ZW50SABCBgoEa2luZCI1Cg1Ub2tlblVwc2VydGVkEiQKBXRva2VuGAEgASgLMhUudG9tZWFuZHRpbGUudjEuVG9rZW4iIAoMVG9rZW5SZW1vdmVkEhAKCHRva2VuX2lkGAEgASgJImsKClRva2VuTW92ZWQSEAoIdG9rZW5faWQYASABKAkSIgoEcGF0aBgCIAMoCzIULnRvbWVhbmR0aWxlLnYxLlZlYzISEAoIbGV2ZWxfaWQYAyABKAkSFQoNZGlzdGFuY2VfZmVldBgEIAEoAiIrCgpDaGF0UG9zdGVkEg8KB3VzZXJfaWQYASABKAkSDAoEdGV4dBgCIAEoCSI2CgpEaWNlUm9sbGVkEigKBHJvbGwYASABKAsyGi50b21lYW5kdGlsZS52MS5Sb2xsUmVzdWx0IkAKEEVuY291bnRlclVwZGF0ZWQSLAoJZW5jb3VudGVyGAEgASgLMhkudG9tZWFuZHRpbGUudjEuRW5jb3VudGVyIiYKDkVuY291bnRlckVuZGVkEhQKDGVuY291bnRlcl9pZBgBIAEoCSJDChFSZXNvbHV0aW9uVXBkYXRlZBIuCgpyZXNvbHV0aW9uGAEgASgLMhoudG9tZWFuZHRpbGUudjEuUmVzb2x1dGlvbiI+ChBDcmVhdHVyZVVwc2VydGVkEioKCGNyZWF0dXJlGAEgASgLMhgudG9tZWFuZHRpbGUudjEuQ3JlYXR1cmUiNQoNU2NlbmVVcHNlcnRlZBIkCgVzY2VuZRgBIAEoCzIVLnRvbWVhbmR0aWxlLnYxLlNjZW5lIiEKC0V2ZW50VW5kb25lEhIKCnVuZG9uZV9zZXEYASABKAQiQgoGUGluZ2VkEhAKCGxldmVsX2lkGAEgASgJEiYKCHBvc2l0aW9uGAIgASgLMhQudG9tZWFuZHRpbGUudjEuVmVjMiK0BgoFRXZlbnQSCwoDc2VxGAEgASgEEg0KBWF0X21zGAIgASgDEhAKCHNjZW5lX2lkGAMgASgJEhUKDWFjdG9yX3VzZXJfaWQYBCABKAkSGAoQY2xpZW50X2ludGVudF9pZBgFIAEoCRIpCgh3YXJuaW5ncxgGIAMoCzIXLnRvbWVhbmR0aWxlLnYxLldhcm5pbmcSNwoOdG9rZW5fdXBzZXJ0ZWQYCiABKAsyHS50b21lYW5kdGlsZS52MS5Ub2tlblVwc2VydGVkSAASNQoNdG9rZW5fcmVtb3ZlZBgLIAEoCzIcLnRvbWVhbmR0aWxlLnYxLlRva2VuUmVtb3ZlZEgAEjEKC3Rva2VuX21vdmVkGAwgASgLMhoudG9tZWFuZHRpbGUudjEuVG9rZW5Nb3ZlZEgAEjEKC2NoYXRfcG9zdGVkGA0gASgLMhoudG9tZWFuZHRpbGUudjEuQ2hhdFBvc3RlZEgAEjEKC2RpY2Vfcm9sbGVkGA4gASgLMhoudG9tZWFuZHRpbGUudjEuRGljZVJvbGxlZEgAEj0KEWVuY291bnRlcl91cGRhdGVkGA8gASgLMiAudG9tZWFuZHRpbGUudjEuRW5jb3VudGVyVXBkYXRlZEgAEjkKD2VuY291bnRlcl9lbmRlZBgQIAEoCzIeLnRvbWVhbmR0aWxlLnYxLkVuY291bnRlckVuZGVkSAASPwoScmVzb2x1dGlvbl91cGRhdGVkGBEgASgLMiEudG9tZWFuZHRpbGUudjEuUmVzb2x1dGlvblVwZGF0ZWRIABI9ChFjcmVhdHVyZV91cHNlcnRlZBgSIAEoCzIgLnRvbWVhbmR0aWxlLnYxLkNyZWF0dXJlVXBzZXJ0ZWRIABI3Cg5zY2VuZV91cHNlcnRlZBgTIAEoCzIdLnRvbWVhbmR0aWxlLnYxLlNjZW5lVXBzZXJ0ZWRIABIzCgxldmVudF91bmRvbmUYFCABKAsyGy50b21lYW5kdGlsZS52MS5FdmVudFVuZG9uZUgAEigKBnBpbmdlZBgVIAEoCzIWLnRvbWVhbmR0aWxlLnYxLlBpbmdlZEgAQgYKBGtpbmQiXgoFSGVsbG8SEwoLY2FtcGFpZ25faWQYASABKAkSFQoNc2Vzc2lvbl90b2tlbhgCIAEoCRIQCghsYXN0X3NlcRgDIAEoBBIXCg9zZXJ2ZXJfaW5zdGFuY2UYBCABKAkiYwoGTWVtYmVyEg8KB3VzZXJfaWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJEiIKBHJvbGUYAyABKA4yFC50b21lYW5kdGlsZS52MS5Sb2xlEg4KBm9ubGluZRgEIAEoCCL5AgoIU25hcHNob3QSCwoDc2VxGAEgASgEEg8KB3VzZXJfaWQYAiABKAkSIgoEcm9sZRgDIAEoDjIULnRvbWVhbmR0aWxlLnYxLlJvbGUSJwoHbWVtYmVycxgEIAMoCzIWLnRvbWVhbmR0aWxlLnYxLk1lbWJlchIlCgZzY2VuZXMYBSADKAsyFS50b21lYW5kdGlsZS52MS5TY2VuZRIlCgZ0b2tlbnMYBiADKAsyFS50b21lYW5kdGlsZS52MS5Ub2tlbhIrCgljcmVhdHVyZXMYByADKAsyGC50b21lYW5kdGlsZS52MS5DcmVhdHVyZRItCgplbmNvdW50ZXJzGAggAygLMhkudG9tZWFuZHRpbGUudjEuRW5jb3VudGVyEhcKD2FjdGl2ZV9zY2VuZV9pZBgJIAEoCRIXCg9zZXJ2ZXJfaW5zdGFuY2UYCiABKAkSJgoHaGlzdG9yeRgLIAMoCzIVLnRvbWVhbmR0aWxlLnYxLkV2ZW50IkkKDkludGVudFJlamVjdGVkEhgKEGNsaWVudF9pbnRlbnRfaWQYASABKAkSDAoEY29kZRgCIAEoCRIPCgdtZXNzYWdlGAMgASgJIqsBCg1DbGllbnRNZXNzYWdlEiYKBWhlbGxvGAEgASgLMhUudG9tZWFuZHRpbGUudjEuSGVsbG9IABIoCgZpbnRlbnQYAiABKAsyFi50b21lYW5kdGlsZS52MS5JbnRlbnRIABJAChNtZWRpYV90b2tlbl9yZXF1ZXN0GAogASgLMiEudG9tZWFuZHRpbGUudjEuTWVkaWFUb2tlblJlcXVlc3RIAEIGCgRraW5kIgsKCUhlYXJ0YmVhdCKLAgoNU2VydmVyTWVzc2FnZRIsCghzbmFwc2hvdBgBIAEoCzIYLnRvbWVhbmR0aWxlLnYxLlNuYXBzaG90SAASJgoFZXZlbnQYAiABKAsyFS50b21lYW5kdGlsZS52MS5FdmVudEgAEjkKD2ludGVudF9yZWplY3RlZBgDIAEoCzIeLnRvbWVhbmR0aWxlLnYxLkludGVudFJlamVjdGVkSAASMQoLbWVkaWFfdG9rZW4YCiABKAsyGi50b21lYW5kdGlsZS52MS5NZWRpYVRva2VuSAASLgoJaGVhcnRiZWF0GAsgASgLMhkudG9tZWFuZHRpbGUudjEuSGVhcnRiZWF0SABCBgoEa2luZGIGcHJvdG8z", [file_tomeandtile_v1_combat, file_tomeandtile_v1_common, file_tomeandtile_v1_creature, file_tomeandtile_v1_dice, file_tomeandtile_v1_media, file_tomeandtile_v1_scene]);
 
 /**
  * Move a token the sender controls.
+ *
+ * Rejection codes: not_permitted (a player who does not control the token, or
+ * names a hidden or missing token), unknown_token (the GM names a missing
+ * token), empty_path, path_too_long, bad_coordinate, unknown_level, and
+ * not_your_turn (ADR 0018): the token is a combatant in a running encounter on
+ * its scene, the sender is not the GM, and it is not that combatant's turn.
+ * While a combatant hidden from the player has the turn, no combatant token of
+ * theirs may move, with the same code. Tokens that are not combatants move
+ * freely, and the GM may always move any token. not_your_turn is a refusal,
+ * not a warning: the move is not applied.
  *
  * @generated from message tomeandtile.v1.MoveTokenIntent
  */
@@ -134,6 +144,19 @@ export const ChatIntentSchema: GenMessage<ChatIntent> = /*@__PURE__*/
  *                          (real server)
  *   rng_unavailable        the server could not get secure randomness
  *   not_supported_by_mock  the mock server does not handle this ability
+ *   bad_slot_level         (ADR 0020) slot_level is set on an ability whose
+ *                          spell_level is 0, or is below spell_level or above
+ *                          9; or the source token has no spell_slot_<n> or
+ *                          pact_slot_<n> of the cast level with resource_amount
+ *                          uses left. A levelled spell always needs a slot of
+ *                          the level it is cast at, also at its own level
+ *   over_target_limit      (ADR 0020) a levelled spell (spell_level > 0) that
+ *                          is not a multiattack lists more targets than its
+ *                          limit at the cast level: max_targets +
+ *                          extra_targets_per_slot_level x (cast level -
+ *                          spell_level), when max_targets is not 0. Only for
+ *                          TARGET_SHAPE_CREATURES and _UNSPECIFIED. The GM is
+ *                          refused like a player
  *
  * Warning codes (Resolution.warnings and Event.warnings); the ability still
  * resolves (ADR 0005):
@@ -145,9 +168,12 @@ export const ChatIntentSchema: GenMessage<ChatIntent> = /*@__PURE__*/
  *                          max_targets; every target is still resolved. Only
  *                          for TARGET_SHAPE_CREATURES and _UNSPECIFIED: not
  *                          for area shapes, SELF or an ability with no
- *                          targeting
+ *                          targeting. Never for a levelled spell, which is
+ *                          refused with over_target_limit instead (ADR 0020)
  *   not_enough_resource    resource_key names a resource the creature lacks,
- *                          or it has too few uses
+ *                          or it has too few uses. Never for a levelled
+ *                          spell's slot, which is refused with bad_slot_level
+ *                          instead (ADR 0020)
  *   extra_targets_ignored  an ability with several attack steps lists more
  *                          targets than it has attack steps; the extra
  *                          entries are ignored
@@ -219,6 +245,20 @@ export type UseAbilityIntent = Message<"tomeandtile.v1.UseAbilityIntent"> & {
    * @generated from field: tomeandtile.v1.RollMode mode = 6;
    */
   mode: RollMode;
+
+  /**
+   * For a levelled spell (Ability.spell_level > 0): the slot level to cast it
+   * at, from spell_level to 9 (ADR 0020). The server spends a spell_slot_<n>
+   * or pact_slot_<n> of that level instead of the ability's resource_key
+   * (preferring the family resource_key names), and the target limit grows by
+   * Targeting.extra_targets_per_slot_level for each level above spell_level.
+   * 0 casts at the level of the slot resource_key names (spell_slot_N or
+   * pact_slot_N), or at spell_level if resource_key is not a slot. Must be 0
+   * for an ability whose spell_level is 0 (bad_slot_level otherwise).
+   *
+   * @generated from field: uint32 slot_level = 7;
+   */
+  slotLevel: number;
 };
 
 /**
@@ -230,9 +270,10 @@ export const UseAbilityIntentSchema: GenMessage<UseAbilityIntent> = /*@__PURE__*
 
 /**
  * GM only: start combat. The server rolls initiative for each listed token:
- * one DiceRolled per combatant (purpose ROLL_PURPOSE_INITIATIVE, GM_ONLY for
- * every roll when any listed token is hidden, PUBLIC otherwise: one hidden
- * combatant hides the whole encounter from players), then EncounterUpdated.
+ * one DiceRolled per combatant (purpose ROLL_PURPOSE_INITIATIVE, GM_ONLY for a
+ * hidden token and PUBLIC for a visible one, ADR 0019), then EncounterUpdated,
+ * which each non-GM viewer receives as their own copy without the hidden
+ * combatants (see Encounter in combat.proto).
  * Duplicate token ids are listed once. The turn order is set as described on
  * Encounter.combatants in combat.proto (initiative, then initiative_bonus,
  * then list order).
@@ -263,8 +304,10 @@ export const StartEncounterIntentSchema: GenMessage<StartEncounterIntent> = /*@_
   messageDesc(file_tomeandtile_v1_session, 4);
 
 /**
- * GM, or a player who controls the current combatant's token. Answered with
- * EncounterUpdated and a TokenUpserted per token whose timed conditions ended.
+ * GM, or a player who controls the current combatant's token while that token
+ * is visible to them. A player cannot end the turn of a combatant hidden from
+ * them (not_permitted). Answered with EncounterUpdated and a TokenUpserted per
+ * token whose timed conditions ended.
  *
  * Rejection codes: not_permitted, unknown_encounter.
  *
@@ -635,6 +678,38 @@ export const EndEncounterIntentSchema: GenMessage<EndEncounterIntent> = /*@__PUR
   messageDesc(file_tomeandtile_v1_session, 14);
 
 /**
+ * Any member except a spectator: show a short marker at a spot on a level, for
+ * everyone who can see that scene (#218). Answered with Pinged. Not undoable
+ * (not_undoable). Not part of Snapshot.history.
+ *
+ * Rejection codes: not_permitted (a spectator), unknown_level (no level with
+ * that id), bad_coordinate (position not finite), ping_throttled (the sender
+ * pinged too often; the server allows a few per second per member).
+ *
+ * @generated from message tomeandtile.v1.PingIntent
+ */
+export type PingIntent = Message<"tomeandtile.v1.PingIntent"> & {
+  /**
+   * @generated from field: string level_id = 1;
+   */
+  levelId: string;
+
+  /**
+   * Where, in scene units.
+   *
+   * @generated from field: tomeandtile.v1.Vec2 position = 2;
+   */
+  position?: Vec2 | undefined;
+};
+
+/**
+ * Describes the message tomeandtile.v1.PingIntent.
+ * Use `create(PingIntentSchema)` to create a new message.
+ */
+export const PingIntentSchema: GenMessage<PingIntent> = /*@__PURE__*/
+  messageDesc(file_tomeandtile_v1_session, 15);
+
+/**
  * @generated from message tomeandtile.v1.Intent
  */
 export type Intent = Message<"tomeandtile.v1.Intent"> & {
@@ -738,6 +813,12 @@ export type Intent = Message<"tomeandtile.v1.Intent"> & {
      */
     value: EndEncounterIntent;
     case: "endEncounter";
+  } | {
+    /**
+     * @generated from field: tomeandtile.v1.PingIntent ping = 25;
+     */
+    value: PingIntent;
+    case: "ping";
   } | { case: undefined; value?: undefined };
 };
 
@@ -746,7 +827,7 @@ export type Intent = Message<"tomeandtile.v1.Intent"> & {
  * Use `create(IntentSchema)` to create a new message.
  */
 export const IntentSchema: GenMessage<Intent> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 15);
+  messageDesc(file_tomeandtile_v1_session, 16);
 
 /**
  * What non-GM viewers receive (#133): the Token is redacted as described on
@@ -768,7 +849,7 @@ export type TokenUpserted = Message<"tomeandtile.v1.TokenUpserted"> & {
  * Use `create(TokenUpsertedSchema)` to create a new message.
  */
 export const TokenUpsertedSchema: GenMessage<TokenUpserted> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 16);
+  messageDesc(file_tomeandtile_v1_session, 17);
 
 /**
  * @generated from message tomeandtile.v1.TokenRemoved
@@ -785,7 +866,7 @@ export type TokenRemoved = Message<"tomeandtile.v1.TokenRemoved"> & {
  * Use `create(TokenRemovedSchema)` to create a new message.
  */
 export const TokenRemovedSchema: GenMessage<TokenRemoved> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 17);
+  messageDesc(file_tomeandtile_v1_session, 18);
 
 /**
  * @generated from message tomeandtile.v1.TokenMoved
@@ -817,7 +898,7 @@ export type TokenMoved = Message<"tomeandtile.v1.TokenMoved"> & {
  * Use `create(TokenMovedSchema)` to create a new message.
  */
 export const TokenMovedSchema: GenMessage<TokenMoved> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 18);
+  messageDesc(file_tomeandtile_v1_session, 19);
 
 /**
  * @generated from message tomeandtile.v1.ChatPosted
@@ -839,7 +920,7 @@ export type ChatPosted = Message<"tomeandtile.v1.ChatPosted"> & {
  * Use `create(ChatPostedSchema)` to create a new message.
  */
 export const ChatPostedSchema: GenMessage<ChatPosted> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 19);
+  messageDesc(file_tomeandtile_v1_session, 20);
 
 /**
  * Only PUBLIC rolls reach non-GM viewers. A public roll by a creature the
@@ -860,9 +941,15 @@ export type DiceRolled = Message<"tomeandtile.v1.DiceRolled"> & {
  * Use `create(DiceRolledSchema)` to create a new message.
  */
 export const DiceRolledSchema: GenMessage<DiceRolled> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 20);
+  messageDesc(file_tomeandtile_v1_session, 21);
 
 /**
+ * Each non-GM viewer receives their own copy of the encounter, without the
+ * combatants hidden from them (see Encounter in combat.proto, ADR 0019). An
+ * update that leaves a viewer's copy unchanged (for example the turn passing
+ * from one hidden combatant to another) is not sent to them; they see a gap
+ * in seq (ADR 0004).
+ *
  * @generated from message tomeandtile.v1.EncounterUpdated
  */
 export type EncounterUpdated = Message<"tomeandtile.v1.EncounterUpdated"> & {
@@ -877,13 +964,12 @@ export type EncounterUpdated = Message<"tomeandtile.v1.EncounterUpdated"> & {
  * Use `create(EncounterUpdatedSchema)` to create a new message.
  */
 export const EncounterUpdatedSchema: GenMessage<EncounterUpdated> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 21);
+  messageDesc(file_tomeandtile_v1_session, 22);
 
 /**
- * Sent to a non-GM viewer only if they could see the encounter when it ended,
- * that is, none of its combatants was hidden (the same rule as
- * EncounterUpdated). Seq numbers are global, so a viewer who is not sent an
- * event sees a gap in seq (ADR 0004).
+ * Sent to a non-GM viewer only if at least one of its combatants was visible
+ * to them when it ended (they had a copy of it). Seq numbers are global, so a
+ * viewer who is not sent an event sees a gap in seq (ADR 0004).
  *
  * @generated from message tomeandtile.v1.EncounterEnded
  */
@@ -899,7 +985,7 @@ export type EncounterEnded = Message<"tomeandtile.v1.EncounterEnded"> & {
  * Use `create(EncounterEndedSchema)` to create a new message.
  */
 export const EncounterEndedSchema: GenMessage<EncounterEnded> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 22);
+  messageDesc(file_tomeandtile_v1_session, 23);
 
 /**
  * Sent each time a resolution changes state, so clients can animate it.
@@ -922,7 +1008,7 @@ export type ResolutionUpdated = Message<"tomeandtile.v1.ResolutionUpdated"> & {
  * Use `create(ResolutionUpdatedSchema)` to create a new message.
  */
 export const ResolutionUpdatedSchema: GenMessage<ResolutionUpdated> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 23);
+  messageDesc(file_tomeandtile_v1_session, 24);
 
 /**
  * Full sheet, sent only to viewers allowed to see it.
@@ -941,7 +1027,7 @@ export type CreatureUpserted = Message<"tomeandtile.v1.CreatureUpserted"> & {
  * Use `create(CreatureUpsertedSchema)` to create a new message.
  */
 export const CreatureUpsertedSchema: GenMessage<CreatureUpserted> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 24);
+  messageDesc(file_tomeandtile_v1_session, 25);
 
 /**
  * @generated from message tomeandtile.v1.SceneUpserted
@@ -958,7 +1044,7 @@ export type SceneUpserted = Message<"tomeandtile.v1.SceneUpserted"> & {
  * Use `create(SceneUpsertedSchema)` to create a new message.
  */
 export const SceneUpsertedSchema: GenMessage<SceneUpserted> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 25);
+  messageDesc(file_tomeandtile_v1_session, 26);
 
 /**
  * Marks an earlier event as undone. One is appended per event of an undone
@@ -978,7 +1064,35 @@ export type EventUndone = Message<"tomeandtile.v1.EventUndone"> & {
  * Use `create(EventUndoneSchema)` to create a new message.
  */
 export const EventUndoneSchema: GenMessage<EventUndone> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 26);
+  messageDesc(file_tomeandtile_v1_session, 27);
+
+/**
+ * Someone pinged a spot (#218). Event.actor_user_id says who, and
+ * Event.scene_id which scene; sent to every viewer of that scene. Clients
+ * show a short marker; it changes no state.
+ *
+ * @generated from message tomeandtile.v1.Pinged
+ */
+export type Pinged = Message<"tomeandtile.v1.Pinged"> & {
+  /**
+   * @generated from field: string level_id = 1;
+   */
+  levelId: string;
+
+  /**
+   * Where, in scene units.
+   *
+   * @generated from field: tomeandtile.v1.Vec2 position = 2;
+   */
+  position?: Vec2 | undefined;
+};
+
+/**
+ * Describes the message tomeandtile.v1.Pinged.
+ * Use `create(PingedSchema)` to create a new message.
+ */
+export const PingedSchema: GenMessage<Pinged> = /*@__PURE__*/
+  messageDesc(file_tomeandtile_v1_session, 28);
 
 /**
  * @generated from message tomeandtile.v1.Event
@@ -1091,6 +1205,12 @@ export type Event = Message<"tomeandtile.v1.Event"> & {
      */
     value: EventUndone;
     case: "eventUndone";
+  } | {
+    /**
+     * @generated from field: tomeandtile.v1.Pinged pinged = 21;
+     */
+    value: Pinged;
+    case: "pinged";
   } | { case: undefined; value?: undefined };
 };
 
@@ -1099,7 +1219,7 @@ export type Event = Message<"tomeandtile.v1.Event"> & {
  * Use `create(EventSchema)` to create a new message.
  */
 export const EventSchema: GenMessage<Event> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 27);
+  messageDesc(file_tomeandtile_v1_session, 29);
 
 /**
  * First message on a new socket.
@@ -1146,7 +1266,7 @@ export type Hello = Message<"tomeandtile.v1.Hello"> & {
  * Use `create(HelloSchema)` to create a new message.
  */
 export const HelloSchema: GenMessage<Hello> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 28);
+  messageDesc(file_tomeandtile_v1_session, 30);
 
 /**
  * @generated from message tomeandtile.v1.Member
@@ -1178,7 +1298,7 @@ export type Member = Message<"tomeandtile.v1.Member"> & {
  * Use `create(MemberSchema)` to create a new message.
  */
 export const MemberSchema: GenMessage<Member> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 29);
+  messageDesc(file_tomeandtile_v1_session, 31);
 
 /**
  * Reply to Hello: everything this viewer may see, as of `seq`.
@@ -1263,11 +1383,13 @@ export type Snapshot = Message<"tomeandtile.v1.Snapshot"> & {
  * Use `create(SnapshotSchema)` to create a new message.
  */
 export const SnapshotSchema: GenMessage<Snapshot> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 30);
+  messageDesc(file_tomeandtile_v1_session, 32);
 
 /**
  * The server refused an intent outright (not permitted, malformed). Rule
- * violations are warnings on events, not rejections.
+ * violations are warnings on events, not rejections, except the ones later
+ * ADRs made refusals: not_your_turn (ADR 0018), bad_slot_level and
+ * over_target_limit (ADR 0020).
  *
  * Any client message after Hello (an intent or a MediaTokenRequest) can also
  * be refused with code "rate_limited" (#136): each connection has a token
@@ -1303,7 +1425,7 @@ export type IntentRejected = Message<"tomeandtile.v1.IntentRejected"> & {
  * Use `create(IntentRejectedSchema)` to create a new message.
  */
 export const IntentRejectedSchema: GenMessage<IntentRejected> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 31);
+  messageDesc(file_tomeandtile_v1_session, 33);
 
 /**
  * @generated from message tomeandtile.v1.ClientMessage
@@ -1338,7 +1460,27 @@ export type ClientMessage = Message<"tomeandtile.v1.ClientMessage"> & {
  * Use `create(ClientMessageSchema)` to create a new message.
  */
 export const ClientMessageSchema: GenMessage<ClientMessage> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 32);
+  messageDesc(file_tomeandtile_v1_session, 34);
+
+/**
+ * Sent by the server about every 2 seconds on a joined connection, the first
+ * right after the Snapshot or the replayed events (#209). It carries nothing.
+ * A client that hears nothing at all from the server (no Snapshot, Event,
+ * Heartbeat or other message) for several heartbeats should treat the
+ * connection as lost. It also keeps an idle connection open through proxies.
+ * Clients never send it, and older clients ignore it.
+ *
+ * @generated from message tomeandtile.v1.Heartbeat
+ */
+export type Heartbeat = Message<"tomeandtile.v1.Heartbeat"> & {
+};
+
+/**
+ * Describes the message tomeandtile.v1.Heartbeat.
+ * Use `create(HeartbeatSchema)` to create a new message.
+ */
+export const HeartbeatSchema: GenMessage<Heartbeat> = /*@__PURE__*/
+  messageDesc(file_tomeandtile_v1_session, 35);
 
 /**
  * @generated from message tomeandtile.v1.ServerMessage
@@ -1371,6 +1513,12 @@ export type ServerMessage = Message<"tomeandtile.v1.ServerMessage"> & {
      */
     value: MediaToken;
     case: "mediaToken";
+  } | {
+    /**
+     * @generated from field: tomeandtile.v1.Heartbeat heartbeat = 11;
+     */
+    value: Heartbeat;
+    case: "heartbeat";
   } | { case: undefined; value?: undefined };
 };
 
@@ -1379,5 +1527,5 @@ export type ServerMessage = Message<"tomeandtile.v1.ServerMessage"> & {
  * Use `create(ServerMessageSchema)` to create a new message.
  */
 export const ServerMessageSchema: GenMessage<ServerMessage> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 33);
+  messageDesc(file_tomeandtile_v1_session, 36);
 

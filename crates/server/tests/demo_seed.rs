@@ -7,8 +7,13 @@
 use std::fs;
 use std::path::PathBuf;
 
-use tt_contracts::v1::{Creature, Role, Snapshot, Token};
+use tt_contracts::v1::{
+    event, intent, Creature, Event, Intent, Role, Snapshot, Token, UseAbilityIntent,
+};
+use tt_rules::dice::Rng;
 use tt_server::campaign::{validate_import, Campaign};
+use tt_server::ids::SequentialIds;
+use tt_server::rng::RollSource;
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contracts/fixtures")
@@ -222,4 +227,233 @@ fn the_server_loads_it() {
     let campaign = Campaign::from_snapshot(seed());
     assert_eq!(campaign.tokens.len(), PARTY.len() + 4);
     assert_eq!(campaign.creatures.len(), PARTY.len() + MONSTERS.len());
+}
+
+/// Fixed dice: a d-N die shows `value % N + 1`.
+struct FixedRolls(Vec<u64>, usize);
+
+impl Rng for FixedRolls {
+    fn next_u64(&mut self) -> u64 {
+        let v = self.0[self.1 % self.0.len()];
+        self.1 += 1;
+        v
+    }
+}
+
+impl RollSource for FixedRolls {
+    fn take_failure(&mut self) -> bool {
+        false
+    }
+}
+
+/// Mordecai casts Hold Person on the Hollowvale Hexer with the d20 showing
+/// `face`; returns the applied effects and the Hexer's resulting conditions.
+fn hold_person(face: u64) -> (Vec<String>, Vec<String>) {
+    let mut campaign = Campaign::from_snapshot(seed());
+    let intent = Intent {
+        client_intent_id: "hold".into(),
+        kind: Some(intent::Kind::UseAbility(UseAbilityIntent {
+            source_token_id: "token-mordecai".into(),
+            ability_id: "spell-hold-person".into(),
+            target_token_ids: vec!["token-hexer".into()],
+            ..Default::default()
+        })),
+    };
+    let events = campaign
+        .apply(
+            "mock-player",
+            intent,
+            0,
+            &mut FixedRolls(vec![face - 1], 0),
+            &mut SequentialIds::new(),
+        )
+        .unwrap_or_else(|e| panic!("Hold Person was refused: {e:?}"));
+    let applied = events
+        .iter()
+        .find_map(|e| match e.kind.as_ref() {
+            Some(event::Kind::ResolutionUpdated(u)) => u.resolution.as_ref(),
+            _ => None,
+        })
+        .expect("a resolution event")
+        .outcomes
+        .iter()
+        .flat_map(|o| o.effects_applied.clone())
+        .collect();
+    let conditions = token(&campaign_snapshot(&campaign), "token-hexer")
+        .conditions
+        .clone();
+    (applied, conditions)
+}
+
+fn campaign_snapshot(c: &Campaign) -> Snapshot {
+    Snapshot {
+        tokens: c.tokens.clone(),
+        creatures: c.creatures.clone(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn hold_person_paralyzes_a_target_that_fails_its_save() {
+    // Natural 1 against Wisdom DC 13: the save fails.
+    let (applied, conditions) = hold_person(1);
+    assert_eq!(applied, ["paralyzed"]);
+    assert_eq!(conditions, ["paralyzed"]);
+}
+
+#[test]
+fn hold_person_does_nothing_to_a_target_that_makes_its_save() {
+    // Natural 20: the save succeeds whatever the target's modifier.
+    let (applied, conditions) = hold_person(20);
+    assert!(applied.is_empty());
+    assert!(conditions.is_empty());
+}
+
+/// The real engine on the demo seed's spell levels and target limits
+/// (#210, ADR 0020).
+fn cast(source: &str, ability: &str, targets: &[&str]) -> Intent {
+    Intent {
+        client_intent_id: format!("cast-{ability}"),
+        kind: Some(intent::Kind::UseAbility(UseAbilityIntent {
+            source_token_id: source.into(),
+            ability_id: ability.into(),
+            target_token_ids: targets.iter().map(|t| t.to_string()).collect(),
+            ..Default::default()
+        })),
+    }
+}
+
+/// The player who controls `source` casts; returns the events.
+fn cast_ok(campaign: &mut Campaign, source: &str, ability: &str, targets: &[&str]) -> Vec<Event> {
+    let player = player_for(&token(&campaign_snapshot(campaign), source).creature_id);
+    campaign
+        .apply(
+            player,
+            cast(source, ability, targets),
+            0,
+            &mut FixedRolls(vec![0], 0),
+            &mut SequentialIds::new(),
+        )
+        .unwrap_or_else(|e| panic!("{ability} was refused: {e:?}"))
+}
+
+/// The cast is refused with `code`: no die rolled, no token or creature
+/// changed (so no slot spent).
+fn refused(campaign: &mut Campaign, source: &str, ability: &str, targets: &[&str], code: &str) {
+    let player = player_for(&token(&campaign_snapshot(campaign), source).creature_id);
+    let before = campaign_snapshot(campaign);
+    let mut rolls = FixedRolls(vec![0], 0);
+    let r = campaign
+        .apply(
+            player,
+            cast(source, ability, targets),
+            0,
+            &mut rolls,
+            &mut SequentialIds::new(),
+        )
+        .expect_err("expected a refusal");
+    assert_eq!(r.code, code, "{}", r.message);
+    assert_eq!(rolls.1, 0, "{code}: a die was rolled");
+    assert_eq!(campaign_snapshot(campaign), before, "{code}: state changed");
+}
+
+fn slot(campaign: &Campaign, token_id: &str, key: &str) -> i32 {
+    token(&campaign_snapshot(campaign), token_id)
+        .resources
+        .iter()
+        .find(|r| r.key == key)
+        .unwrap_or_else(|| panic!("{token_id} has no {key}"))
+        .current
+}
+
+fn outcomes(events: &[Event]) -> usize {
+    events
+        .iter()
+        .find_map(|e| match e.kind.as_ref() {
+            Some(event::Kind::ResolutionUpdated(u)) => u.resolution.as_ref(),
+            _ => None,
+        })
+        .expect("a resolution event")
+        .outcomes
+        .len()
+}
+
+#[test]
+fn hold_person_on_two_targets_is_refused() {
+    let mut campaign = Campaign::from_snapshot(seed());
+    refused(
+        &mut campaign,
+        "token-mordecai",
+        "spell-hold-person",
+        &["token-hexer", "token-cinderkite-1"],
+        "over_target_limit",
+    );
+    assert_eq!(slot(&campaign, "token-mordecai", "pact_slot_2"), 2);
+}
+
+#[test]
+fn hold_person_on_one_target_spends_a_pact_slot() {
+    let mut campaign = Campaign::from_snapshot(seed());
+    let events = cast_ok(
+        &mut campaign,
+        "token-mordecai",
+        "spell-hold-person",
+        &["token-hexer"],
+    );
+    assert_eq!(outcomes(&events), 1);
+    assert_eq!(slot(&campaign, "token-mordecai", "pact_slot_2"), 1);
+}
+
+#[test]
+fn charm_person_from_a_2nd_level_pact_slot_takes_two_targets_not_three() {
+    let mut campaign = Campaign::from_snapshot(seed());
+    refused(
+        &mut campaign,
+        "token-mordecai",
+        "spell-charm-person",
+        &["token-hexer", "token-cinderkite-1", "token-cinderkite-2"],
+        "over_target_limit",
+    );
+    let events = cast_ok(
+        &mut campaign,
+        "token-mordecai",
+        "spell-charm-person",
+        &["token-hexer", "token-cinderkite-1"],
+    );
+    assert_eq!(outcomes(&events), 2);
+    assert_eq!(slot(&campaign, "token-mordecai", "pact_slot_2"), 1);
+}
+
+#[test]
+fn magic_missile_on_three_targets_is_refused() {
+    let mut campaign = Campaign::from_snapshot(seed());
+    refused(
+        &mut campaign,
+        "token-borin",
+        "spell-magic-missile",
+        &["token-hexer", "token-cinderkite-1", "token-cinderkite-2"],
+        "over_target_limit",
+    );
+    assert_eq!(slot(&campaign, "token-borin", "spell_slot_1"), 2);
+}
+
+#[test]
+fn magic_missile_with_no_1st_level_slot_left_is_refused() {
+    let mut campaign = Campaign::from_snapshot(seed());
+    for _ in 0..2 {
+        cast_ok(
+            &mut campaign,
+            "token-borin",
+            "spell-magic-missile",
+            &["token-hexer"],
+        );
+    }
+    assert_eq!(slot(&campaign, "token-borin", "spell_slot_1"), 0);
+    refused(
+        &mut campaign,
+        "token-borin",
+        "spell-magic-missile",
+        &["token-hexer"],
+        "bad_slot_level",
+    );
 }

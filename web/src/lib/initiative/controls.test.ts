@@ -185,6 +185,18 @@ describe('a hidden token ticked at Start', () => {
 		expect(hiddenTicked(withHidden, ['a', 'spy', 'ambush'])).toEqual(['Ambusher', 'Spy']);
 	});
 
+	it('Select all creatures keeps ticking hidden creatures (ADR 0019)', () => {
+		const all = startChoices(
+			{
+				a: token('a', 'Aria', { creatureId: 'c1' }),
+				ambush: token('ambush', 'Ambusher', { hidden: true, creatureId: 'c2' }),
+				prop: token('prop', 'Barrel', { creatureId: '' })
+			},
+			's1'
+		);
+		expect(creatureIds(all)).toEqual(['ambush', 'a']);
+	});
+
 	it('does not stop Start: it is a heads-up', () => {
 		expect(buildStartKind('s1', withHidden, ['ambush'])).not.toBeNull();
 		expect(startBlockedReason(['ambush'], 's1')).toBe('');

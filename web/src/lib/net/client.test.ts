@@ -7,6 +7,7 @@ import {
 	chatKind,
 	eventFrame,
 	FakeSocket,
+	heartbeatFrame,
 	historyEvent,
 	mediaTokenFrame,
 	rejectedFrame,
@@ -588,5 +589,165 @@ describe('tokenFromSearch', () => {
 	});
 	it('is always empty outside development', () => {
 		expect(tokenFromSearch('?token=gm', false)).toBe('');
+	});
+});
+
+describe('heartbeat (#209)', () => {
+	// Tests run in Node, so the page's visibility comes from a small stand-in for `document`.
+	const fakeDocument = Object.assign(new EventTarget(), { hidden: false });
+	function setHidden(hidden: boolean) {
+		fakeDocument.hidden = hidden;
+		fakeDocument.dispatchEvent(new Event('visibilitychange'));
+	}
+	beforeEach(() => {
+		fakeDocument.hidden = false;
+		vi.stubGlobal('document', fakeDocument);
+	});
+	afterEach(() => vi.unstubAllGlobals());
+
+	/** Join, then hear the first Heartbeat, which starts the silence check. */
+	function beating() {
+		const client = join();
+		FakeSocket.last().receive(heartbeatFrame());
+		return client;
+	}
+
+	it('counts more than 8 s of silence as lost, abandons the socket and reconnects', () => {
+		const client = beating();
+		const old = FakeSocket.last();
+		vi.advanceTimersByTime(8000);
+		expect(get(client.connection)).toBe('open');
+		vi.advanceTimersByTime(1000);
+		expect(get(client.connection)).toBe('closed');
+		expect(get(client.caughtUp)).toBe(false);
+		expect(old.readyState).toBe(3); // closed, best effort
+		vi.advanceTimersByTime(500); // the backoff, without any close event from the old socket
+		expect(FakeSocket.instances).toHaveLength(2);
+		expect(get(client.connection)).toBe('connecting');
+	});
+
+	it('ignores a late close and late frames from the abandoned socket', () => {
+		const client = beating();
+		const old = FakeSocket.last();
+		vi.advanceTimersByTime(9000);
+		vi.advanceTimersByTime(500);
+		expect(FakeSocket.instances).toHaveLength(2);
+		old.drop();
+		old.receive(snapshotFrame(99n));
+		expect(FakeSocket.instances).toHaveLength(2);
+		expect(get(client.connection)).toBe('connecting');
+		expect(get(client.state).seq).toBe(5n);
+	});
+
+	it('any frame counts as hearing from the server', () => {
+		const client = beating();
+		for (let i = 0; i < 5; i++) {
+			vi.advanceTimersByTime(6000);
+			FakeSocket.last().receive(eventFrame(BigInt(6 + i), chatKind('u', 'x')));
+		}
+		expect(get(client.connection)).toBe('open');
+	});
+
+	it('stays open when the server never sent a Heartbeat', () => {
+		const client = join();
+		vi.advanceTimersByTime(30_000);
+		expect(get(client.connection)).toBe('open');
+		expect(FakeSocket.instances).toHaveLength(1);
+	});
+
+	it('does not count silence while the tab is hidden, only after it is visible again', () => {
+		const client = beating();
+		setHidden(true);
+		vi.advanceTimersByTime(30_000);
+		expect(get(client.connection)).toBe('open');
+		setHidden(false);
+		vi.advanceTimersByTime(8000);
+		expect(get(client.connection)).toBe('open');
+		vi.advanceTimersByTime(1000);
+		expect(get(client.connection)).toBe('closed');
+	});
+
+	it('does not count a check that ran late', () => {
+		const client = beating();
+		vi.setSystemTime(Date.now() + 10_000); // the page was frozen, then the timers resume
+		vi.advanceTimersByTime(1000);
+		expect(get(client.connection)).toBe('open');
+		vi.advanceTimersByTime(8000);
+		expect(get(client.connection)).toBe('open');
+		vi.advanceTimersByTime(1000);
+		expect(get(client.connection)).toBe('closed');
+	});
+
+	it('never passes a Heartbeat to onFrame handlers', () => {
+		const client = join();
+		const seen: Uint8Array[] = [];
+		client.onFrame((f) => seen.push(f));
+		FakeSocket.last().receive(heartbeatFrame());
+		expect(seen).toHaveLength(0);
+		FakeSocket.last().receive(eventFrame(6n, chatKind('u', 'x')));
+		expect(seen).toHaveLength(1);
+	});
+
+	it('does not reset the backoff; only the stable-open rule does', () => {
+		const client = make();
+		client.connect();
+		FakeSocket.last().drop(); // try 1 failed
+		vi.advanceTimersByTime(500);
+		FakeSocket.last().open();
+		FakeSocket.last().receive(heartbeatFrame());
+		FakeSocket.last().drop(); // opened, heard a Heartbeat, dropped at once
+		vi.advanceTimersByTime(999);
+		expect(FakeSocket.instances).toHaveLength(2);
+		vi.advanceTimersByTime(1); // the second delay, not the first
+		expect(FakeSocket.instances).toHaveLength(3);
+	});
+
+	it('rejects a pending media request when silence ends the connection', async () => {
+		const client = beating();
+		const caught = client.requestMediaToken().catch((e) => e);
+		vi.advanceTimersByTime(9000);
+		expect(await caught).toBeInstanceOf(MediaRequestError);
+	});
+
+	it('stops checking after close()', () => {
+		const client = beating();
+		client.close();
+		vi.advanceTimersByTime(60_000);
+		expect(FakeSocket.instances).toHaveLength(1);
+	});
+
+	it('does not carry a silence check from one connection into the next', () => {
+		const client = beating();
+		FakeSocket.last().drop();
+		vi.advanceTimersByTime(500);
+		FakeSocket.last().open();
+		vi.advanceTimersByTime(30_000); // no Heartbeat on this connection yet
+		expect(get(client.connection)).toBe('open');
+	});
+});
+
+describe('caughtUp (#209)', () => {
+	it('is false while connecting and after the socket opens, true at the first server frame', () => {
+		const client = make();
+		client.connect();
+		expect(get(client.caughtUp)).toBe(false);
+		FakeSocket.last().open();
+		expect(get(client.caughtUp)).toBe(false);
+		FakeSocket.last().receive(heartbeatFrame());
+		expect(get(client.caughtUp)).toBe(true);
+	});
+
+	it('goes false on a drop and stays false on the next connection until the server answers', () => {
+		const client = join();
+		expect(get(client.caughtUp)).toBe(true);
+		FakeSocket.last().drop();
+		expect(get(client.caughtUp)).toBe(false);
+		vi.advanceTimersByTime(500);
+		expect(get(client.caughtUp)).toBe(false);
+		expect(get(client.state).joined).toBe(true); // kept for the resume
+		FakeSocket.last().open();
+		expect(get(client.caughtUp)).toBe(false);
+		FakeSocket.last().receive(eventFrame(6n, chatKind('u', 'x')));
+		expect(get(client.caughtUp)).toBe(true);
 	});
 });

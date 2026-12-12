@@ -106,9 +106,12 @@ export type Warning = Message<"tomeandtile.v1.Warning"> & {
    *                          max_targets; every target is still resolved. Only
    *                          for TARGET_SHAPE_CREATURES and _UNSPECIFIED: not
    *                          for area shapes, SELF or an ability with no
-   *                          targeting
+   *                          targeting. Never for a levelled spell, which is
+   *                          refused with over_target_limit (ADR 0020)
    *   not_enough_resource    resource_key names a resource the creature lacks,
-   *                          or it has too few uses; the ability still resolves
+   *                          or it has too few uses; the ability still
+   *                          resolves. Never for a levelled spell's slot, which
+   *                          is refused with bad_slot_level (ADR 0020)
    *   extra_targets_ignored  an ability with several attack steps lists more
    *                          targets than it has attack steps; the extra
    *                          entries are ignored

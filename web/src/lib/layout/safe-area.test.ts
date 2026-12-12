@@ -19,6 +19,7 @@ describe('safe areas on a phone with a home bar or a notch', () => {
 	});
 
 	it('reads the insets once, with a 0 fallback', () => {
+		expect(css).toContain('--safe-top: env(safe-area-inset-top, 0px);');
 		expect(css).toContain('--safe-bottom: env(safe-area-inset-bottom, 0px);');
 		expect(css).toContain('--safe-left: env(safe-area-inset-left, 0px);');
 		expect(css).toContain('--safe-right: env(safe-area-inset-right, 0px);');
@@ -32,6 +33,21 @@ describe('safe areas on a phone with a home bar or a notch', () => {
 	it('lifts the open sheet by the bar and the strip', () => {
 		const sheet = css.slice(css.indexOf('.phone-sheet {'));
 		expect(sheet.slice(0, sheet.indexOf('}'))).toContain('bottom: calc(var(--tabs-h) + var(--safe-bottom));');
+	});
+
+	// The phone turn strip starts one control below the layout menu, so it never covers Reset layout
+	// or How to play (#172). Both read the same top inset, so they move together under a notch.
+	it('keeps the phone turn strip below the layout menu', () => {
+		const block = (text: string, selector: string): string => {
+			const from = text.slice(text.indexOf(`${selector} {`));
+			return from.slice(0, from.indexOf('}'));
+		};
+		const top = (text: string): string => text.match(/\btop: ([^;]+);/)?.[1] ?? '';
+		const strip = top(block(read('../components/TurnBanner.svelte'), '.turn-region.screen'));
+		expect(strip).toContain('var(--control)');
+		expect(strip).toContain('var(--safe-top)');
+		const menu = top(block(read('../components/LayoutMenu.svelte'), '.layout-menu.phone'));
+		expect(menu).toContain('var(--safe-top');
 	});
 });
 

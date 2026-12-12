@@ -1,5 +1,7 @@
+import { create } from '@bufbuild/protobuf';
 import { describe, expect, it, vi } from 'vitest';
-import { decodeServerMessage } from '../net/codec';
+import { MoveTokenIntentSchema } from '@tomeandtile/contracts';
+import { decodeServerMessage, encodeIntent } from '../net/codec';
 import { eventFrame, snapshotFrame, chatKind } from '../net/testing';
 import {
 	createMapController,
@@ -26,9 +28,14 @@ class FakeRenderer implements MapRenderer {
 	nudges: Array<[number, number]> = [];
 	nudgeResult = true;
 	throwOnNudge = false;
+	// The move frame a step hands to the intent handler, as the real renderer does.
+	stepFrame: Uint8Array | null = null;
+	// Like the real renderer: an applied IntentRejected calls the rejection handler.
+	answerRejections = false;
 	nudgeSelected(dx: number, dy: number) {
 		if (this.throwOnNudge) throw new Error('renderer is busy');
 		this.nudges.push([dx, dy]);
+		if (this.stepFrame) this.intent?.(this.stepFrame);
 		return this.nudgeResult;
 	}
 	effects: boolean[] = [];
@@ -36,6 +43,11 @@ class FakeRenderer implements MapRenderer {
 	applyServerMessage(bytes: Uint8Array) {
 		if (this.throwOnApply) throw new Error('bad bytes: secret server text');
 		this.applied.push(bytes);
+		const msg = this.answerRejections ? decodeServerMessage(bytes) : null;
+		if (msg?.kind.case === 'intentRejected') {
+			const r = msg.kind.value;
+			this.rejection?.(r.code, r.message, r.clientIntentId);
+		}
 	}
 	setIntentHandler(handler: (bytes: Uint8Array) => void) {
 		this.intent = handler;
@@ -112,7 +124,12 @@ class FakeScheduler implements FrameScheduler {
 	}
 }
 
-function setup(overrides: { create?: () => Promise<MapRenderer> } = {}) {
+function setup(
+	overrides: {
+		create?: () => Promise<MapRenderer>;
+		refuseStep?: (tokenId: string) => string | null;
+	} = {}
+) {
 	const renderer = new FakeRenderer();
 	const socket = new FakeSocket();
 	const scheduler = new FakeScheduler();
@@ -138,7 +155,8 @@ function setup(overrides: { create?: () => Promise<MapRenderer> } = {}) {
 		onUnavailable: events.unavailable,
 		onRejection: events.rejection,
 		onFrameProblem: events.problem,
-		onPick: events.pick
+		onPick: events.pick,
+		refuseStep: overrides.refuseStep
 	});
 	return { renderer, socket, scheduler, events, controller, resolve, reject };
 }
@@ -485,6 +503,69 @@ describe('keyboard steps', () => {
 		t.renderer.throwOnNudge = true;
 		expect(t.controller.nudgeSelected(1, 0)).toBe(false);
 		expect(t.events.unavailable).not.toHaveBeenCalled();
+	});
+});
+
+describe('keyboard steps the server would refuse (#208)', () => {
+	const moveFrame = (id: string, tokenId: string) =>
+		encodeIntent(id, {
+			case: 'moveToken',
+			value: create(MoveTokenIntentSchema, { tokenId, path: [{ x: 175, y: 105 }] })
+		});
+
+	async function started(refuse: string | null) {
+		const asked: string[] = [];
+		const t = setup({
+			refuseStep: (tokenId) => {
+				asked.push(tokenId);
+				return refuse;
+			}
+		});
+		t.resolve(t.renderer);
+		await flush();
+		t.renderer.answerRejections = true;
+		return { ...t, asked };
+	}
+
+	it("asks about the step's token and sends the move when nothing refuses it", async () => {
+		const t = await started(null);
+		const frame = moveFrame('ci-1', 't-aria');
+		t.renderer.stepFrame = frame;
+		expect(t.controller.nudgeSelected(1, 0)).toBe(true);
+		expect(t.asked).toEqual(['t-aria']);
+		expect(t.socket.sent).toEqual([frame]);
+		expect(t.renderer.applied).toHaveLength(0);
+	});
+
+	it('sends nothing for a refused step and has the renderer drop its preview', async () => {
+		const t = await started('not_your_turn');
+		t.renderer.stepFrame = moveFrame('ci-2', 't-aria');
+		expect(t.controller.nudgeSelected(1, 0)).toBe(false);
+		expect(t.socket.sent).toHaveLength(0);
+		expect(t.renderer.applied).toHaveLength(1);
+		const msg = decodeServerMessage(t.renderer.applied[0]);
+		expect(msg?.kind.case).toBe('intentRejected');
+		if (msg?.kind.case !== 'intentRejected') return;
+		expect(msg.kind.value.clientIntentId).toBe('ci-2');
+		expect(msg.kind.value.code).toBe('not_your_turn');
+		// The page shows its own notice once per key hold; this is not a server refusal.
+		expect(t.events.rejection).not.toHaveBeenCalled();
+	});
+
+	it("still reports the server's own refusal of a step that was sent", async () => {
+		const t = await started(null);
+		t.renderer.stepFrame = moveFrame('ci-3', 't-aria');
+		t.controller.nudgeSelected(1, 0);
+		t.renderer.rejection?.('not_your_turn', 'text', 'ci-3');
+		expect(t.events.rejection).toHaveBeenCalledWith('not_your_turn');
+	});
+
+	it('does not check drags or other intents, only keyboard steps', async () => {
+		const t = await started('not_your_turn');
+		const drag = moveFrame('ci-4', 't-aria');
+		t.renderer.intent?.(drag);
+		expect(t.asked).toEqual([]);
+		expect(t.socket.sent).toEqual([drag]);
 	});
 });
 

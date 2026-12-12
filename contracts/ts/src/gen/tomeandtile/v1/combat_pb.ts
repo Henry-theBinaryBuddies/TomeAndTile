@@ -40,7 +40,9 @@ export type Combatant = Message<"tomeandtile.v1.Combatant"> & {
    * renumbers it to 0..n-1 after every StartEncounterIntent and
    * SetInitiativeIntent, so it always equals the list index. Clients read the
    * turn order from the list; a SetInitiativeIntent `order` is only a hint for
-   * where to put the combatant among equal initiatives (lower first).
+   * where to put the combatant among equal initiatives (lower first). In a
+   * non-GM viewer's copy of an encounter (see Encounter) it is renumbered over
+   * the combatants listed in that copy, so it still equals the list index.
    *
    * @generated from field: uint32 order = 3;
    */
@@ -96,7 +98,9 @@ export type Encounter = Message<"tomeandtile.v1.Encounter"> & {
   round: number;
 
   /**
-   * Index into `combatants` of whose turn it is.
+   * Index into `combatants` of whose turn it is. In a non-GM viewer's copy it
+   * can equal the length of `combatants`: a combatant left out of that copy
+   * (hidden from the viewer) has the turn, and no listed combatant is current.
    *
    * @generated from field: uint32 turn_index = 4;
    */
@@ -111,6 +115,13 @@ export type Encounter = Message<"tomeandtile.v1.Encounter"> & {
    * StartEncounterIntent. After a SetInitiativeIntent it is initiative,
    * highest first, then the `order` the GM gave, then the earlier position in
    * the list. Both servers follow these rules.
+   *
+   * What a non-GM viewer receives (#207, ADR 0019): a copy that lists only the
+   * combatants whose tokens they may see, in the same order, with `order`
+   * renumbered 0..m-1. `turn_index` points at the current combatant's place in
+   * that copy, or equals m while a combatant left out of it has the turn. A
+   * non-GM viewer receives no encounter at all when every combatant is hidden
+   * from them. The GM's copy is complete.
    *
    * @generated from field: repeated tomeandtile.v1.Combatant combatants = 5;
    */

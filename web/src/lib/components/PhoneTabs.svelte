@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { PANEL_IDS, PANEL_TITLES } from '../layout/model';
 	import { isSheetOpen, nextOpen, phoneOpen } from '../layout/viewport';
+	import LayoutMenu from './LayoutMenu.svelte';
 	import Panel from './Panel.svelte';
 
 	function toggle(id: (typeof PANEL_IDS)[number]) {
@@ -21,6 +22,10 @@
 		<Panel {id} mode="sheet" />
 	</div>
 {/each}
+
+<!-- Reset layout stays reachable here too: the docks are not drawn on a phone, but a saved layout still
+     decides where panels go once the window is big again. -->
+<LayoutMenu phone />
 
 <nav class="phone-tabs" aria-label="Panels">
 	{#each PANEL_IDS as id (id)}

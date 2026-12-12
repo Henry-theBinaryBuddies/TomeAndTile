@@ -23,7 +23,7 @@
 	// room the tabs need and no more, and has nothing to resize.
 	const onlyTabs = $derived(ids.every((id) => collapsed(id)));
 	const limits = $derived(dockLimits($layout, edge, $viewportSize));
-	// The size the dock is drawn at is always inside its limits, even before the layout is re-clamped.
+	// The size the dock is drawn at is always inside its limits; the saved size is never rewritten to match.
 	const size = $derived(dockSize($layout, edge, $viewportSize));
 
 	let dock: HTMLElement | undefined = $state();

@@ -15,14 +15,14 @@ use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 use tt_contracts::v1::{
     client_message, event, intent, server_message, ChatIntent, ClientMessage, CreateTokenIntent,
     Creature, EndTurnIntent, Event, HealthState, Hello, HitOutcome, Intent, Level, MediaToken,
-    MediaTokenRequest, Member, MoveTokenIntent, RemoveTokenIntent, ResolutionState, Role,
-    RollDiceIntent, RollMode, RollPurpose, RollVisibility, Scene, ServerMessage,
+    MediaTokenRequest, Member, MoveTokenIntent, PingIntent, RemoveTokenIntent, ResolutionState,
+    Role, RollDiceIntent, RollMode, RollPurpose, RollVisibility, Scene, ServerMessage,
     SetControllersIntent, Snapshot, StartEncounterIntent, Token, UndoIntent, UseAbilityIntent,
     Vec2,
 };
 use tt_server::auth::AuthMode;
 use tt_server::media::MediaConfig;
-use tt_server::net::MAX_MESSAGE_BYTES;
+use tt_server::net::{HEARTBEAT_EVERY, MAX_MESSAGE_BYTES};
 use tt_server::rng::RollSource;
 use tt_server::{serve, Config};
 
@@ -144,6 +144,17 @@ struct Client {
     ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
     /// Scratch for tests that keep an id they read from an event.
     encounter_id: String,
+    /// Heartbeats the helpers skipped so far (#209).
+    heartbeats: u32,
+}
+
+/// True when `bytes` is a server Heartbeat (#209). The helpers skip these so
+/// the tests read only what they are about.
+fn is_heartbeat(bytes: &[u8]) -> bool {
+    matches!(
+        ServerMessage::decode(bytes).map(|m| m.kind),
+        Ok(Some(server_message::Kind::Heartbeat(_)))
+    )
 }
 
 fn client_message(kind: client_message::Kind) -> Vec<u8> {
@@ -197,6 +208,7 @@ impl Client {
         Client {
             ws,
             encounter_id: String::new(),
+            heartbeats: 0,
         }
     }
 
@@ -211,10 +223,24 @@ impl Client {
         self.send_raw(intent_bytes(id, kind)).await;
     }
 
-    /// Next server message; panics on close, error or timeout.
+    /// Next server message other than a Heartbeat; panics on close, error or
+    /// timeout.
     async fn recv(&mut self) -> ServerMessage {
         loop {
-            let next = tokio::time::timeout(WAIT, self.ws.next())
+            let message = self.recv_any(WAIT).await;
+            if matches!(message.kind, Some(server_message::Kind::Heartbeat(_))) {
+                self.heartbeats += 1;
+                continue;
+            }
+            return message;
+        }
+    }
+
+    /// Next server message, Heartbeats included; panics on close, error or
+    /// when nothing arrives within `limit`.
+    async fn recv_any(&mut self, limit: Duration) -> ServerMessage {
+        loop {
+            let next = tokio::time::timeout(limit, self.ws.next())
                 .await
                 .expect("a message in time");
             match next {
@@ -269,13 +295,15 @@ impl Client {
         self.expect_closed_within(WAIT).await;
     }
 
-    /// Wait for the Close frame and return its code and reason.
+    /// Wait for the Close frame and return its code and reason. Heartbeats
+    /// are counted and skipped; any other data frame fails.
     async fn expect_close_frame(&mut self) -> Option<(u16, String)> {
         loop {
             let next = tokio::time::timeout(WAIT, self.ws.next())
                 .await
                 .expect("connection closed in time");
             match next {
+                Some(Ok(Message::Binary(b))) if is_heartbeat(&b) => self.heartbeats += 1,
                 Some(Ok(Message::Binary(b))) => panic!("unexpected data: {b:?}"),
                 Some(Ok(Message::Close(frame))) => {
                     return frame.map(|f| (u16::from(f.code), f.reason.to_string()))
@@ -292,6 +320,8 @@ impl Client {
                 .await
                 .expect("connection closed in time");
             match next {
+                // A joined socket may get a Heartbeat before the close.
+                Some(Ok(Message::Binary(b))) if is_heartbeat(&b) => self.heartbeats += 1,
                 Some(Ok(Message::Binary(b))) => {
                     panic!("unexpected data on a closing socket: {b:?}")
                 }
@@ -362,6 +392,7 @@ async fn dev_auth_off_closes_without_snapshot() {
     let mut c = Client::connect(server.addr).await;
     c.send_raw(hello("dev:gm", "")).await;
     c.expect_closed().await;
+    assert_eq!(c.heartbeats, 0, "no Heartbeat without a valid Hello");
 }
 
 #[tokio::test]
@@ -378,6 +409,7 @@ async fn bad_hellos_are_closed_without_snapshot() {
         let mut c = Client::connect(server.addr).await;
         c.send_raw(bytes).await;
         c.expect_closed().await;
+        assert_eq!(c.heartbeats, 0, "no Heartbeat without a valid Hello");
     }
 }
 
@@ -395,6 +427,7 @@ async fn a_bad_credential_is_closed_with_code_4401() {
             c.expect_close_frame().await,
             Some((4401, "unauthorized".to_string()))
         );
+        assert_eq!(c.heartbeats, 0, "no Heartbeat without a valid Hello");
     }
 }
 
@@ -449,6 +482,7 @@ async fn silent_socket_is_closed_by_the_hello_timeout() {
     let before = tokio::time::Instant::now();
     c.expect_closed_within(Duration::from_secs(60)).await;
     let waited = before.elapsed();
+    assert_eq!(c.heartbeats, 0, "no Heartbeat before a Hello");
     assert!(
         waited >= Duration::from_secs(9) && waited <= Duration::from_secs(11),
         "closed after {waited:?} of virtual time"
@@ -469,6 +503,40 @@ async fn chat_reaches_everyone_with_the_same_seq() {
     assert_eq!(a.actor_user_id, "alice");
     assert_eq!(g.client_intent_id, "c1");
     assert_eq!(a, g);
+}
+
+#[tokio::test]
+async fn a_ping_reaches_every_viewer_and_a_spectator_may_not_ping() {
+    let server = start(true).await;
+    let (mut gm, _) = join(&server, "gm").await;
+    let (mut alice, _) = join(&server, "alice").await;
+    let (mut bob, _) = join(&server, "bob").await;
+    let (mut spec, _) = join(&server, "spec").await;
+    let ping = |x: f32| {
+        intent::Kind::Ping(PingIntent {
+            level_id: "l1".into(),
+            position: Some(Vec2 { x, y: 7.0 }),
+        })
+    };
+    spec.send_intent("sp-1", ping(1.0)).await;
+    let r = spec.recv_rejection().await;
+    assert_eq!(
+        (r.code.as_str(), r.client_intent_id.as_str()),
+        ("not_permitted", "sp-1")
+    );
+    alice.send_intent("p-1", ping(3.5)).await;
+    let mine = alice.recv_event().await;
+    assert_eq!((mine.seq, mine.actor_user_id.as_str()), (1, "alice"));
+    match mine.kind.as_ref() {
+        Some(event::Kind::Pinged(p)) => {
+            assert_eq!(p.level_id, "l1");
+            assert_eq!(p.position, Some(Vec2 { x: 3.5, y: 7.0 }));
+        }
+        other => panic!("expected a ping, got {other:?}"),
+    }
+    for other in [&mut gm, &mut bob, &mut spec] {
+        assert_eq!(other.recv_event().await, mine);
+    }
 }
 
 #[tokio::test]
@@ -753,7 +821,8 @@ async fn a_client_that_stops_reading_is_dropped() {
             .await
             .expect("slow client sees the close in time");
         match next {
-            Some(Ok(Message::Binary(_))) => received += 1,
+            // Heartbeats (#209) are not events: they fall to `continue`.
+            Some(Ok(Message::Binary(b))) if !is_heartbeat(&b) => received += 1,
             Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
             Some(Ok(_)) => continue,
         }
@@ -1232,6 +1301,56 @@ async fn a_gm_starts_an_encounter_and_the_player_ends_only_brannochs_turn() {
     assert_eq!(snap.encounters.len(), 1);
 }
 
+#[tokio::test]
+async fn players_get_their_copy_of_an_encounter_with_a_hidden_combatant() {
+    // #207 over the real fan-out: one roll and the copy without t-hidden for
+    // alice, both rolls and the whole encounter for the GM.
+    let server = start(true).await;
+    let (mut gm, _) = join(&server, "gm").await;
+    let (mut alice, _) = join(&server, "alice").await;
+    gm.send_intent(
+        "start-1",
+        intent::Kind::StartEncounter(StartEncounterIntent {
+            scene_id: "s1".into(),
+            token_ids: vec!["t-alice".into(), "t-hidden".into()],
+        }),
+    )
+    .await;
+    let order = |e: Event| -> Vec<String> {
+        let Some(event::Kind::EncounterUpdated(u)) = e.kind else {
+            panic!("expected EncounterUpdated, got {:?}", e.kind);
+        };
+        let enc = u.encounter.expect("encounter");
+        assert_eq!(
+            enc.combatants.iter().map(|c| c.order).collect::<Vec<_>>(),
+            (0..enc.combatants.len() as u32).collect::<Vec<_>>()
+        );
+        let mut ids: Vec<String> = enc.combatants.into_iter().map(|c| c.token_id).collect();
+        ids.sort();
+        ids
+    };
+    for n in 1..=2 {
+        let e = gm.recv_event().await;
+        assert_eq!(e.seq, n);
+        assert!(matches!(e.kind, Some(event::Kind::DiceRolled(_))));
+    }
+    assert_eq!(order(gm.recv_event().await), ["t-alice", "t-hidden"]);
+    let e = alice.recv_event().await;
+    assert_eq!(e.seq, 1);
+    let Some(event::Kind::DiceRolled(d)) = e.kind else {
+        panic!("expected DiceRolled, got {:?}", e.kind);
+    };
+    assert_eq!(d.roll.expect("roll").label, "t-alice initiative");
+    let e = alice.recv_event().await;
+    assert_eq!(e.seq, 3, "the hidden roll is a gap");
+    assert_eq!(order(e), ["t-alice"]);
+    let s = sentinel(&mut gm, 1).await;
+    alice.expect_chat(&s).await;
+    let (_late, snap) = join(&server, "alice").await;
+    assert_eq!(snap.encounters.len(), 1);
+    assert_eq!(snap.encounters[0].combatants.len(), 1);
+}
+
 // ------------------------------------------------- history and resume (#126)
 
 /// Hello with a resume request.
@@ -1456,6 +1575,63 @@ async fn resume_replays_exactly_the_missed_events_and_no_snapshot() {
     // Then live, with nothing duplicated.
     gm.send_intent("c4", chat_kind("d")).await;
     assert_eq!(again.expect_chat("d").await.seq, 6);
+}
+
+// -------------------------------------------------------------- heartbeat
+
+fn is_heartbeat_message(m: &ServerMessage) -> bool {
+    matches!(m.kind, Some(server_message::Kind::Heartbeat(_)))
+}
+
+#[tokio::test]
+async fn a_joined_client_gets_a_heartbeat_after_its_snapshot_and_then_regularly() {
+    let server = start(true).await;
+    let mut c = Client::connect(server.addr).await;
+    c.send_raw(hello("dev:alice", "")).await;
+    let first = c.recv_any(WAIT).await;
+    assert!(
+        matches!(first.kind, Some(server_message::Kind::Snapshot(_))),
+        "the Snapshot comes first, got {first:?}"
+    );
+    // The first Heartbeat follows the Snapshot at once.
+    let next = c.recv_any(WAIT).await;
+    assert!(
+        is_heartbeat_message(&next),
+        "expected a Heartbeat, got {next:?}"
+    );
+    // And another within HEARTBEAT_EVERY plus a second.
+    let limit = HEARTBEAT_EVERY + Duration::from_secs(1);
+    let next = c.recv_any(limit).await;
+    assert!(
+        is_heartbeat_message(&next),
+        "expected a Heartbeat, got {next:?}"
+    );
+}
+
+#[tokio::test]
+async fn after_a_resume_the_first_heartbeat_follows_the_last_replayed_event() {
+    let server = start(true).await;
+    let (mut gm, _) = join(&server, "gm").await;
+    let (mut alice, snap) = join(&server, "alice").await;
+    gm.send_intent("c1", chat_kind("a")).await;
+    alice.expect_chat("a").await;
+    drop(alice);
+    gm.send_intent("c2", chat_kind("b")).await;
+    gm.send_intent("c3", chat_kind("c")).await;
+    gm.expect_chat("a").await;
+    gm.expect_chat("b").await;
+    gm.expect_chat("c").await;
+
+    let mut again = reconnect(&server, "alice", 1, &snap.server_instance).await;
+    let mut kinds = Vec::new();
+    for _ in 0..3 {
+        kinds.push(match again.recv_any(WAIT).await.kind {
+            Some(server_message::Kind::Event(e)) => format!("event {}", e.seq),
+            Some(server_message::Kind::Heartbeat(_)) => "heartbeat".to_string(),
+            other => panic!("expected an event or a Heartbeat, got {other:?}"),
+        });
+    }
+    assert_eq!(kinds, ["event 2", "event 3", "heartbeat"]);
 }
 
 #[tokio::test]

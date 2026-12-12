@@ -1,5 +1,5 @@
 //! Short spell and attack animations, played when an ability resolution
-//! arrives live. Pure: a `Resolution` plus token placements and the time
+//! arrives live, and the ring a ping draws (#218). Pure: a `Resolution` plus token placements and the time
 //! become effect instances (`plan`), and an instance plus a time become glow
 //! quads in world space (`Instance::quads_at`). The model owns an `Effects`
 //! and turns the quads into draw items. No browser, no GPU; tested natively.
@@ -55,6 +55,12 @@ const SLASH_RADIUS_FACTOR: f64 = 1.7;
 /// (hotspot, clock step) is absorbed in a few minutes of events.
 const LAG_RISE_PER_MS: f64 = 0.02;
 const AURA_MS: f64 = 900.0;
+/// How long a ping's rings play.
+pub const PING_MS: f64 = 1600.0;
+/// The ping's quad radius in grid cells; its rings grow to about 0.9 of it.
+pub const PING_RADIUS_CELLS: f64 = 1.6;
+/// The second ring of a ping starts this fraction of `PING_MS` after the first.
+const PING_SECOND_RING: f64 = 0.3;
 const HEAL_MS: f64 = 1000.0;
 const DROP_MS: f64 = 700.0;
 
@@ -131,6 +137,9 @@ pub enum Kind {
     Heal { at: Pt },
     /// A short dark pulse: the target dropped to 0 HP.
     Drop { at: Pt },
+    /// Someone pinged this spot: two rings in their colour grow from it and
+    /// fade, over a soft dot.
+    Ping { at: Pt },
 }
 
 /// One effect on one target.
@@ -467,6 +476,31 @@ impl Instance {
                     )
                 });
             }
+            Kind::Ping { at } => {
+                let v = u / self.duration_ms;
+                // Drawn over the map, not added to it, so the pinger's colour
+                // reads true on bright map art.
+                q.push(Quad {
+                    additive: false,
+                    ..glow(at, cell * 0.3, with_alpha(self.color, 0.8 * (1.0 - v)))
+                });
+                for lag in [0.0, PING_SECOND_RING] {
+                    let w = (v - lag) / (1.0 - lag);
+                    if w < 0.0 {
+                        continue;
+                    }
+                    q.push(Quad {
+                        shape: GlowShape::Ring,
+                        center: at,
+                        half_len: self.radius,
+                        half_width: self.radius,
+                        angle: 0.0,
+                        color: with_alpha(self.color, 0.95 * (1.0 - w)),
+                        param: (0.12 + 0.78 * ease_out(w)) as f32,
+                        additive: false,
+                    });
+                }
+            }
         }
         q
     }
@@ -735,6 +769,34 @@ impl Effects {
             }
             self.instances.push(inst);
         }
+    }
+
+    /// Someone pinged `at` (world units): play the ping's rings in `color`,
+    /// sized from the grid `cell`. `live` false (a replayed or already seen
+    /// event) plays nothing, as does a disabled `Effects` (reduced motion). A
+    /// hold and the cap apply as to any effect.
+    pub fn on_ping(&mut self, at: Pt, color: Color, cell: f64, now_ms: f64, seq: u64, live: bool) {
+        if !live || !self.enabled || !now_ms.is_finite() || !at.is_finite() {
+            return;
+        }
+        if self.instances.len() >= MAX_INSTANCES {
+            return;
+        }
+        let cell = if cell.is_finite() && cell > 0.0 {
+            cell
+        } else {
+            1.0
+        };
+        self.instances.push(Instance {
+            kind: Kind::Ping { at },
+            start_ms: now_ms,
+            duration_ms: PING_MS,
+            radius: cell * PING_RADIUS_CELLS,
+            cell,
+            color,
+            seq,
+            held_from: self.held.then_some(now_ms),
+        });
     }
 
     /// The event `seq` was undone: drop its effects that have not begun.

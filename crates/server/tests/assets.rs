@@ -671,6 +671,7 @@ impl Client {
         .await;
     }
 
+    /// Next server message other than a Heartbeat (#209).
     async fn recv(&mut self) -> ServerMessage {
         loop {
             let next = tokio::time::timeout(WAIT, self.ws.next())
@@ -678,8 +679,13 @@ impl Client {
                 .expect("a message in time");
             match next {
                 Some(Ok(Message::Binary(bytes))) => {
-                    return ServerMessage::decode(&bytes[..]).expect("decodes")
+                    let message = ServerMessage::decode(&bytes[..]).expect("decodes");
+                    if matches!(message.kind, Some(server_message::Kind::Heartbeat(_))) {
+                        continue;
+                    }
+                    return message;
                 }
+
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                 other => panic!("expected a binary message, got {other:?}"),
             }

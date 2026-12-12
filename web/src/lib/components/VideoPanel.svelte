@@ -3,14 +3,15 @@
 	import {
 		DEFAULT_DEVICE_LABEL,
 		cameraButtonLabel,
+		callView,
 		controlsView,
 		deviceLabel,
+		failureDetail,
 		failureText,
 		getMediaClient,
-		joinDisabled,
-		joinLabel,
 		micButtonLabel,
-		statusText
+		reconnectCounter,
+		showFailure
 	} from '../video';
 	import VideoTile from './VideoTile.svelte';
 
@@ -20,11 +21,25 @@
 
 	const controls = $derived(controlsView($callState));
 	const inCall = $derived($callState.status === 'joined');
+	const call = $derived(callView($callState));
+	const counter = $derived(reconnectCounter($callState));
 
 	let busyAction = $state(false);
 
+	async function onStopTrying() {
+		if (busyAction) return;
+		busyAction = true;
+		try {
+			await media.leave();
+		} catch {
+			// Reported through `failure`.
+		} finally {
+			busyAction = false;
+		}
+	}
+
 	async function onJoinLeave() {
-		if (joinDisabled($callState.status) || busyAction) return;
+		if (call.joinDisabled || busyAction) return;
 		busyAction = true;
 		try {
 			if ($callState.status === 'joined') await media.leave();
@@ -72,11 +87,19 @@
 		<button
 			type="button"
 			class="primary"
-			disabled={joinDisabled($callState.status) || busyAction}
+			disabled={call.joinDisabled || busyAction}
 			onclick={onJoinLeave}
 		>
-			{joinLabel($callState.status)}
+			{call.joinLabel}
 		</button>
+		{#if call.showStopTrying}
+			<button
+				type="button"
+				aria-describedby="video-stop-note"
+				disabled={busyAction}
+				onclick={onStopTrying}>Stop trying</button
+			>
+		{/if}
 		<button
 			type="button"
 			aria-pressed={$callState.micEnabled}
@@ -94,9 +117,16 @@
 	</div>
 
 	<p class="note" id="video-controls-note">{inCall && controls.enabled ? '' : controls.reason}</p>
-	<p class="status" role="status" aria-live="polite">{statusText($callState.status)}</p>
-	{#if $callState.failure}
-		<p class="error" role="alert">{failureText($callState.failure.kind)}</p>
+	<p class="status" role="status" aria-live="polite">{call.statusLine}</p>
+	{#if call.stopNote}<p class="note" id="video-stop-note">{call.stopNote}</p>{/if}
+	{#if counter}<p class="counter">{counter}</p>{/if}
+	{#if showFailure($callState) && $callState.failure}
+		<p class="error" role="alert">
+			{failureText($callState.failure.kind)}
+			{#if failureDetail($callState.failure)}
+				<span class="detail">Details: {failureDetail($callState.failure)}</span>
+			{/if}
+		</p>
 	{/if}
 
 	{#if inCall && controls.enabled}
@@ -158,6 +188,7 @@
 		}
 	}
 	.note,
+	.counter,
 	.status,
 	.error {
 		margin: 0;
@@ -173,6 +204,13 @@
 	}
 	.error {
 		color: #ff9e9e;
+	}
+	.detail {
+		display: block;
+		margin-top: 0.25rem;
+		font-size: 0.78rem;
+		opacity: 0.85;
+		overflow-wrap: anywhere;
 	}
 	.devices {
 		display: flex;

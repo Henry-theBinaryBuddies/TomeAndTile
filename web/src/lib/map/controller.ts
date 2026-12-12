@@ -7,7 +7,7 @@
 // The controller is plain TypeScript with the renderer, the frame scheduler and the
 // socket passed in, so tests run it without a browser or a GPU.
 
-import { decodeServerMessage } from '../net/codec';
+import { decodeClientMessage, decodeServerMessage, encodeNotSent } from '../net/codec';
 
 /** The part of the renderer's published WASM interface that web/ uses (crates/renderer/README.md). */
 export interface MapRenderer {
@@ -59,6 +59,12 @@ export interface MapControllerOptions {
 	onUnavailable: (message: string) => void;
 	/** The server refused a token move. `code` is the server's stable code. */
 	onRejection: (code: string) => void;
+	/**
+	 * Asked about each move a keyboard step makes, before it is sent: the code the server
+	 * would refuse it with, or null to send it (#208). A step given a code is not sent, the
+	 * renderer drops its preview at once, and `onRejection` is not called for it.
+	 */
+	refuseStep?: (tokenId: string) => string | null;
 	/** One frame could not be used. The map carries on with the next one. */
 	onFrameProblem?: (message: string) => void;
 	/** A token was clicked on the map while picking is on. Only the id is reported. */
@@ -78,7 +84,7 @@ export interface MapController {
 	/**
 	 * Steps the selected token by grid cells through the renderer, which works out the
 	 * destination and sends the move. Does nothing, and returns false, if the renderer is
-	 * not running or no move was sent.
+	 * not running or no move was sent, including a move `refuseStep` held back.
 	 */
 	nudgeSelected(dx: number, dy: number): boolean;
 	/**
@@ -127,6 +133,38 @@ export function createMapController(options: MapControllerOptions): MapControlle
 	let highlights: string[] = [];
 	let reducedMotion = false;
 	let effectsHeld = false;
+	// True while a keyboard step is inside the renderer, so its move can be checked before it
+	// goes out. Steps held back by `refuseStep`, by client_intent_id and code.
+	let stepping = false;
+	let heldBack: Array<{ id: string; code: string }> = [];
+	// Ids of the held-back steps whose preview is being dropped: their rejection is not reported.
+	const notSent = new Set<string>();
+
+	// The code `refuseStep` gives a keyboard step's move, or null to send the frame.
+	function stepRefusal(frame: Uint8Array): { id: string; code: string } | null {
+		if (!stepping || !options.refuseStep) return null;
+		const msg = decodeClientMessage(frame);
+		if (msg?.kind.case !== 'intent' || msg.kind.value.kind.case !== 'moveToken') return null;
+		const code = options.refuseStep(msg.kind.value.kind.value.tokenId);
+		return code ? { id: msg.kind.value.clientIntentId, code } : null;
+	}
+
+	// Hand each held-back step to the renderer as refused, so it drops the preview and the next
+	// step starts from where the token really is.
+	function dropHeldBack(target: MapRenderer): boolean {
+		const held = heldBack;
+		heldBack = [];
+		for (const { id, code } of held) {
+			notSent.add(id);
+			try {
+				target.applyServerMessage(encodeNotSent(id, code));
+			} catch {
+				// The preview then expires on its own after a few seconds.
+			}
+			notSent.delete(id);
+		}
+		return held.length > 0;
+	}
 
 	function sendPicking(target: MapRenderer): void {
 		try {
@@ -224,9 +262,15 @@ export function createMapController(options: MapControllerOptions): MapControlle
 		renderer = created;
 		try {
 			created.setIntentHandler((bytes) => {
+				const refused = stepRefusal(bytes);
+				if (refused) {
+					heldBack.push(refused);
+					return;
+				}
 				options.socket.sendFrame(bytes);
 			});
-			created.setRejectionHandler((code) => {
+			created.setRejectionHandler((code, _message, clientIntentId) => {
+				if (notSent.has(clientIntentId)) return;
 				options.onRejection(code);
 			});
 			created.onPick((tokenId) => {
@@ -269,12 +313,19 @@ export function createMapController(options: MapControllerOptions): MapControlle
 		},
 		nudgeSelected(dx, dy) {
 			if (destroyed || !renderer || failed) return false;
+			const target = renderer;
+			let sent: boolean;
+			stepping = true;
 			try {
-				return renderer.nudgeSelected(dx, dy);
+				sent = target.nudgeSelected(dx, dy);
 			} catch {
 				// The renderer was busy for this one key press; the next press tries again.
-				return false;
+				sent = false;
+			} finally {
+				stepping = false;
 			}
+			const refused = dropHeldBack(target);
+			return sent && !refused;
 		},
 		setReducedMotion(reduced) {
 			reducedMotion = reduced;

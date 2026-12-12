@@ -168,6 +168,8 @@ export interface UseRecord {
 	abilityId: string;
 	targetTokenIds: string[];
 	mode: RollMode;
+	/** The `slot_level` that was sent (ADR 0020); 0 or left out means the ability's own level. */
+	slotLevel?: number;
 }
 
 const sentUses = new Map<string, UseRecord>();
@@ -199,7 +201,8 @@ export function buildUseAgainKind(use: UseRecord): IntentKind {
 			sourceTokenId: use.sourceTokenId,
 			abilityId: use.abilityId,
 			targetTokenIds: use.targetTokenIds,
-			mode: use.mode
+			mode: use.mode,
+			slotLevel: use.slotLevel ?? 0
 		})
 	};
 }

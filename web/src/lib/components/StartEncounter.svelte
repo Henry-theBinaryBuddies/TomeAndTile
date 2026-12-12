@@ -77,8 +77,8 @@
 	<p id="start-reason" class="note">{blocked}</p>
 	{#if hiddenNames.length > 0}
 		<p class="note" role="status">
-			Hidden on the map and ticked: {hiddenNames.join(', ')}. The turn order is shown to
-			everyone, so check they should be in this fight.
+			Hidden on the map and ticked: {hiddenNames.join(', ')}. Players will not see them in
+			the turn order or their initiative rolls. On their turn, players see no one marked.
 		</p>
 	{/if}
 	<p class="note" role="status" aria-live="polite">
