@@ -10,6 +10,8 @@ Who calls it: **Joe** (the leader).
 
 Who fixes the server: **Henry is the GM on stage, so he cannot also fix the server.** Proposed: **Adrian** does server fixes on a laptop with Tailscale, while Joe keeps talking and Henry keeps the table going [AGREE]. The server is reached over Tailscale, not through the tunnel, so this should work from the room's network. **[CHECK]** that in the rehearsal.
 
+Note for that choice: `SCRIPT.md` also has Adrian as Player 2 on the phone (Borin and Bronna, the Sacred Flame save and the phone part), so he cannot fix the server and play at the same time. Whoever fixes the server should not also hold a part of the script.
+
 ## What can fail, and what to do
 
 | What failed | What the audience sees | Do this | Time |
