@@ -3,7 +3,6 @@
 	import { get } from 'svelte/store';
 	import { getGameClient } from '../net';
 	import { howToPlay, howToRequests, howToSession } from '../guide';
-	import { isPhone } from '../layout/viewport';
 
 	// A short card for a first visit, and a button to bring it back. It is closed with the button or
 	// Escape. It is not a modal: the table behind it keeps working. Once it has been closed it is
@@ -15,7 +14,6 @@
 
 	const card = $derived(howToPlay($gameState.role));
 	let closeButton = $state<HTMLButtonElement>();
-	let openButton = $state<HTMLButtonElement>();
 
 	// When the role is first known, the session opens the card if that role's card was never closed.
 	$effect(() => {
@@ -25,7 +23,8 @@
 		if (!wasOpen && get(open)) tick().then(() => closeButton?.focus());
 	});
 
-	// The How to play button in the layout menu asks for the card again.
+	// The How to play button in the layout menu (on a phone too, above the turn strip) asks for the
+	// card again.
 	let seenRequests = $howToRequests;
 	$effect(() => {
 		const n = $howToRequests;
@@ -36,8 +35,9 @@
 
 	async function afterClose() {
 		await tick();
-		// On a desktop the button is in the layout menu: put focus back there.
-		(openButton ?? document.querySelector<HTMLButtonElement>('.howto-menu-button'))?.focus();
+		// Put focus back on the How to play button in the layout menu. Only one layout menu is drawn
+		// at a time (the docked one, or the phone one).
+		document.querySelector<HTMLButtonElement>('.howto-menu-button')?.focus();
 	}
 	function close() {
 		session.close();
@@ -71,13 +71,6 @@
 			<button type="button" class="primary" bind:this={closeButton} onclick={close}>Got it</button>
 			<p class="hint">Press Escape to close. You can open this again with the How to play button.</p>
 		</div>
-	{/if}
-	<!-- On a desktop the button is in the layout menu. On a phone the shell has no layout menu, so
-	     there it sits just above the tabs. -->
-	{#if !$open && $isPhone}
-		<button type="button" class="howto-open" bind:this={openButton} onclick={reopen}
-			>How to play</button
-		>
 	{/if}
 {/if}
 
@@ -115,19 +108,5 @@
 		margin: 0.4rem 0 0;
 		font-size: 0.8rem;
 		color: var(--muted);
-	}
-	.howto-open {
-		position: fixed;
-		z-index: 6;
-		/* Above the phone tabs, at the right. */
-		bottom: calc(var(--tabs-h) + 0.5rem + env(safe-area-inset-bottom, 0px));
-		right: max(0.5rem, var(--safe-right));
-		font-size: 0.8rem;
-		padding: 0.25rem 0.6rem;
-		opacity: 0.85;
-	}
-	.howto-open:hover,
-	.howto-open:focus-visible {
-		opacity: 1;
 	}
 </style>
