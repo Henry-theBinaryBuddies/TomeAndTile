@@ -44,7 +44,16 @@ describe('rejectionText', () => {
 			'undo_blocked',
 			'no_hit_points',
 			'bad_hit_points',
-			'not_your_turn'
+			'not_your_turn',
+			'bad_slot_level',
+			'over_target_limit',
+			'ping_throttled',
+			'label_too_long',
+			'empty_path',
+			'path_too_long',
+			'too_many_targets',
+			'duplicate_target',
+			'rate_limited'
 		];
 		for (const code of codes) {
 			const text = rejectionText(code);

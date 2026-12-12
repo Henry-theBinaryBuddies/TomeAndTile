@@ -23,12 +23,19 @@ const TEXT: Record<string, string> = {
 	dice_bad_keep: 'The keep or drop part of that roll is not valid.',
 	dice_number_too_large: 'One of the numbers in that roll is too large.',
 	dice_too_long: 'That dice notation is too long.',
+	label_too_long: 'That roll label is too long. Keep it to 120 characters.',
 	// Using an ability (UseAbilityIntent).
 	unknown_token: 'That token is not on the map any more.',
 	no_creature: 'That token has no character sheet, so it cannot use abilities.',
 	unknown_ability: 'That character does not have that ability. Reload the page and try again.',
 	no_targets: 'Pick at least one target first.',
 	unknown_target: 'One of those targets is gone or cannot be targeted. Pick again.',
+	too_many_targets: 'That is too many targets in one go. Pick fewer.',
+	duplicate_target: 'The same target is picked more times than that ability allows. Pick again.',
+	// Casting a levelled spell (ADR 0020).
+	bad_slot_level:
+		'No spell slot of that level is left, or the spell cannot be cast at that level. Pick another slot level.',
+	over_target_limit: 'That spell cannot take that many targets at this slot level. Pick fewer targets.',
 	// Putting a creature on the map and removing a token.
 	unknown_creature: 'That creature is not in the campaign any more. Reload the page and try again.',
 	bad_coordinate: 'That position is not on the map. Choose a different cell.',
@@ -51,6 +58,12 @@ const TEXT: Record<string, string> = {
 	unknown_encounter: 'That fight is not running any more. Reload the page and try again.',
 	unknown_combatant: 'That token is not in the fight.',
 	not_your_turn: 'Not your turn: that character can move only on its own turn in the fight.',
+	// Moving a token.
+	empty_path: 'That move has no destination. Try again.',
+	path_too_long: 'That move has too many steps. Move a shorter way.',
+	// Pings (#218) and any message sent too fast (#136).
+	ping_throttled: 'Too many pings at once. Wait a moment and try again.',
+	rate_limited: 'You are sending too fast. Wait a moment and try again.',
 	// Setting conditions (SetConditionsIntent).
 	bad_condition_id: 'That condition name is not valid.',
 	conflicting_conditions: 'The same condition cannot be added and removed at once.',
