@@ -153,6 +153,45 @@ fn ua(src: &str, ab: &str, targets: &[&str]) -> Option<intent::Kind> {
     }))
 }
 
+fn ua_at(src: &str, ab: &str, targets: &[&str], slot_level: u32) -> Option<intent::Kind> {
+    Some(intent::Kind::UseAbility(UseAbilityIntent {
+        source_token_id: src.into(),
+        ability_id: ab.into(),
+        target_token_ids: targets.iter().map(|s| s.to_string()).collect(),
+        slot_level,
+        ..Default::default()
+    }))
+}
+
+/// Four party tokens, one more than bless and magic missile allow.
+const FOUR: [&str; 4] = [
+    "token-brannoch",
+    "token-tamsin",
+    "token-korvath",
+    "token-ilvaren",
+];
+
+/// Spell levels on the seed's spells (#210; the seed has none yet): bless
+/// 1st (+1 target per level), cure wounds 1st (Maribel and Korvath), cure
+/// wounds at 2nd 2nd, magic missile 1st, scorching ray 2nd.
+fn levelled(cs: &mut [Creature]) {
+    for (creature, ability, level, extra) in [
+        ("creature-maribel", "bless", 1, 1),
+        ("creature-maribel", "cure-wounds", 1, 0),
+        ("creature-maribel", "cure-wounds-2", 2, 0),
+        ("creature-korvath", "cure-wounds", 1, 0),
+        ("creature-ilvaren", "magic-missile", 1, 0),
+        ("creature-ilvaren", "scorching-ray", 2, 0),
+    ] {
+        let a = ability_mut(cs, creature, ability);
+        a.spell_level = level;
+        a.targeting
+            .as_mut()
+            .expect("targeting")
+            .extra_targets_per_slot_level = extra;
+    }
+}
+
 fn ua_mode(src: &str, ab: &str, targets: &[&str], mode: RollMode) -> Option<intent::Kind> {
     Some(intent::Kind::UseAbility(UseAbilityIntent {
         source_token_id: src.into(),
@@ -1484,6 +1523,74 @@ fn scenarios() -> Vec<Scenario> {
             none,
             vec![(PL, end_enc("nope")), (GM, end_enc("nope"))],
         ),
+        // ---- Levelled spells (#210, ADR 0020)
+        s(
+            "L01 bless on four targets at its own level: over_target_limit, GM too",
+            &c0,
+            |cs, _| levelled(cs),
+            vec![
+                (PL, ua("token-maribel", "bless", &FOUR)),
+                (GM, ua("token-maribel", "bless", &FOUR)),
+                (PL, ua("token-maribel", "bless", &["a", "b", "c", "d"])),
+                (PL, ua("token-maribel", "bless", &FOUR[..3])),
+            ],
+        ),
+        s(
+            "L02 bless at slot level 2: four targets, a 2nd-level slot spent",
+            &c0,
+            |cs, _| levelled(cs),
+            vec![(PL, ua_at("token-maribel", "bless", &FOUR, 2))],
+        ),
+        s(
+            "L03 slot level 3 with no 3rd-level slot: bad_slot_level",
+            &c0,
+            |cs, _| levelled(cs),
+            vec![(PL, ua_at("token-maribel", "bless", &FOUR[..1], 3))],
+        ),
+        s(
+            "L04 cure wounds with the 1st-level slots used up: refused",
+            &c19,
+            |cs, _| levelled(cs),
+            vec![
+                (PL, ua("token-korvath", "cure-wounds", &["token-tamsin"])),
+                (PL, ua("token-korvath", "cure-wounds", &["token-tamsin"])),
+                (PL, ua("token-korvath", "cure-wounds", &["token-tamsin"])),
+                (PL, ua("token-korvath", "cure-wounds", &["token-tamsin"])),
+            ],
+        ),
+        s(
+            "L05 slot levels below the spell, above 9, on a non-spell",
+            &c0,
+            |cs, _| levelled(cs),
+            vec![
+                (
+                    PL,
+                    ua_at("token-maribel", "cure-wounds-2", &["token-tamsin"], 1),
+                ),
+                (
+                    PL,
+                    ua_at("token-maribel", "cure-wounds", &["token-tamsin"], 10),
+                ),
+                (
+                    GM,
+                    ua_at(
+                        "token-maribel",
+                        "cantrip-sacred-flame",
+                        &["token-goblin"],
+                        1,
+                    ),
+                ),
+            ],
+        ),
+        s(
+            "L06 magic missile on four targets refused; scorching ray ignores extras",
+            &c0,
+            |cs, _| levelled(cs),
+            vec![
+                (PL, ua("token-ilvaren", "magic-missile", &FOUR)),
+                (PL, ua("token-ilvaren", "scorching-ray", &FOUR)),
+            ],
+        ),
         // ---- Undo
         // Not here: undoing an older group. The mock undoes only the latest
         // group (and has no dependency check); see its README.
@@ -2067,6 +2174,44 @@ fn the_scenarios_cover_the_items_of_the_issue() {
         t.contains("step6 mock-player: REJECTED not_your_turn"),
         "{t}"
     );
+    // #210: levelled spells, refusals before anything is rolled.
+    let t = run("L01 ");
+    for step in ["step1 mock-player", "step2 mock-gm", "step3 mock-player"] {
+        assert!(
+            t.contains(&format!("{step}: REJECTED over_target_limit")),
+            "{step}: {t}"
+        );
+    }
+    assert!(t.contains("step4 mock-player: ok"), "{t}");
+    // Maribel's slots: 1st untouched (4), 2nd down from 2 to 1.
+    assert!(
+        run("L02 ").contains("res[(\"spell_slot_1\", 4, 4), (\"spell_slot_2\", 1, 2)]"),
+        "{}",
+        run("L02 ")
+    );
+    assert!(run("L03 ").contains("step1 mock-player: REJECTED bad_slot_level"));
+    let t = run("L04 ");
+    assert!(t.contains("step3 mock-player: ok"), "{t}");
+    assert!(
+        t.contains("step4 mock-player: REJECTED bad_slot_level"),
+        "{t}"
+    );
+    let t = run("L05 ");
+    assert!(
+        t.contains("step1 mock-player: REJECTED bad_slot_level"),
+        "{t}"
+    );
+    assert!(
+        t.contains("step2 mock-player: REJECTED bad_slot_level"),
+        "{t}"
+    );
+    assert!(t.contains("step3 mock-gm: REJECTED bad_slot_level"), "{t}");
+    let t = run("L06 ");
+    assert!(
+        t.contains("step1 mock-player: REJECTED over_target_limit"),
+        "{t}"
+    );
+    assert!(t.contains("W[\"extra_targets_ignored\"]"), "{t}");
     assert!(run("C01 ").contains("REJECTED empty_chat"));
     assert!(run("E02 ").contains("REJECTED not_permitted"));
     assert!(run("N01 ").contains("REJECTED malformed_intent"));
