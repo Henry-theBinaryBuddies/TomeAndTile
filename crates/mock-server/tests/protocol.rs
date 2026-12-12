@@ -11,8 +11,9 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 use tt_contracts::v1::{
     client_message, event, intent, server_message, ChatIntent, ClientMessage, CreateTokenIntent,
-    Die, Event, HealthState, Hello, Intent, MediaTokenRequest, MoveTokenIntent, RemoveTokenIntent,
-    RollDiceIntent, RollMode, RollVisibility, ServerMessage, SetControllersIntent, Snapshot, Vec2,
+    Die, Event, HealthState, Hello, Intent, MediaTokenRequest, MoveTokenIntent, PingIntent,
+    RemoveTokenIntent, RollDiceIntent, RollMode, RollVisibility, ServerMessage,
+    SetControllersIntent, Snapshot, Vec2,
 };
 use tt_mock_server::dice::XorShift64Star;
 
@@ -417,6 +418,32 @@ async fn unsupported_intent_is_rejected_with_its_id() {
     let r = recv_rejected(&mut ws).await;
     assert_eq!(r.code, "not_supported_by_mock");
     assert_eq!(r.client_intent_id, "u1");
+}
+
+#[tokio::test]
+async fn a_ping_reaches_every_client_and_a_bad_level_is_refused() {
+    let addr = start_server().await;
+    let (mut gm, _) = join(addr, "gm").await;
+    let (mut player, _) = join(addr, "p").await;
+    let ping = |level: &str| {
+        intent::Kind::Ping(PingIntent {
+            level_id: level.to_string(),
+            position: Some(Vec2 { x: 70.0, y: 35.0 }),
+        })
+    };
+    send_intent(&mut player, "p0", ping("nope")).await;
+    let r = recv_rejected(&mut player).await;
+    assert_eq!(
+        (r.code.as_str(), r.client_intent_id.as_str()),
+        ("unknown_level", "p0")
+    );
+    send_intent(&mut player, "p1", ping("level-ground")).await;
+    let by_player = recv_event(&mut player).await;
+    let by_gm = recv_event(&mut gm).await;
+    assert_eq!(by_player, by_gm);
+    assert_eq!(by_gm.seq, 1);
+    assert_eq!(by_gm.actor_user_id, "mock-player");
+    assert!(matches!(by_gm.kind, Some(event::Kind::Pinged(_))));
 }
 
 /// The next binary frame within `limit`, Heartbeats included.

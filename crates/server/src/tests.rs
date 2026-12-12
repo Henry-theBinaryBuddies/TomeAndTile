@@ -6966,3 +6966,134 @@ fn creatures_over_the_byte_budget_are_refused_with_campaign_full() {
     c.import_creature("gm", sheet("two", 5000), Vec::new(), 5, &mut ids)
         .unwrap();
 }
+
+// ------------------------------------------------------------- pings (#218)
+
+fn ping(level: &str, at: Option<Vec2>) -> Intent {
+    intent_of(intent::Kind::Ping(tt_contracts::v1::PingIntent {
+        level_id: level.into(),
+        position: at,
+    }))
+}
+
+/// Apply at `now_ms`, for the throttle.
+fn run_at(c: &mut Campaign, actor: &str, i: Intent, now_ms: i64) -> Result<Vec<Event>, Rejection> {
+    c.apply(
+        actor,
+        i,
+        now_ms,
+        &mut Scripted::new(&[0]),
+        &mut SequentialIds::new(),
+    )
+}
+
+#[test]
+fn a_ping_is_logged_on_its_level_scene_and_sent_to_every_viewer() {
+    let mut c = campaign();
+    let before = copies();
+    let events = run(&mut c, "alice", ping("l-s2", Some(p(12.5, -3.0)))).unwrap();
+    assert_eq!(copies(), before, "a ping copies no tokens or creatures");
+    assert_eq!(events.len(), 1);
+    let e = &events[0];
+    assert_eq!(
+        (e.seq, e.scene_id.as_str(), e.actor_user_id.as_str()),
+        (1, "s2", "alice")
+    );
+    assert_eq!(e.client_intent_id, "ci-1");
+    match e.kind.as_ref() {
+        Some(event::Kind::Pinged(pg)) => {
+            assert_eq!(pg.level_id, "l-s2");
+            assert_eq!(pg.position, Some(p(12.5, -3.0)));
+        }
+        other => panic!("not a ping: {other:?}"),
+    }
+    assert_eq!(c.log.last(), Some(e), "a ping is in the log, for resume");
+    for who in ["gm", "alice", "bob", "spec"] {
+        assert_eq!(c.event_for(e, &viewer(&c, who)).as_ref(), Some(e), "{who}");
+    }
+    // Not part of the chat history.
+    assert!(c.history_for(&viewer(&c, "gm")).is_empty());
+    assert!(c.snapshot_for(&viewer(&c, "bob")).history.is_empty());
+    // The GM may ping too.
+    run(&mut c, "gm", ping("l1", Some(p(0.0, 0.0)))).unwrap();
+}
+
+#[test]
+fn a_ping_is_not_an_undo_target() {
+    let mut c = campaign();
+    let events = run(&mut c, "alice", ping("l1", Some(p(1.0, 2.0)))).unwrap();
+    let g = c.groups.last().unwrap();
+    assert!(g.changed_token_ids.is_empty() && g.changed_creature_ids.is_empty());
+    assert!(g.before_tokens.is_empty() && g.before_creatures.is_empty());
+    assert_eq!(
+        code(run(&mut c, "gm", undo_seq(events[0].seq))),
+        "not_undoable"
+    );
+}
+
+#[test]
+fn ping_refusals_in_order_change_nothing() {
+    let mut c = campaign();
+    let (seq, log) = (c.seq, c.log.len());
+    // A spectator or a non-member before anything else, even a bad level.
+    assert_eq!(
+        code(run(&mut c, "spec", ping("nope", None))),
+        "not_permitted"
+    );
+    assert_eq!(
+        code(run(&mut c, "stranger", ping("l1", Some(p(0.0, 0.0))))),
+        "not_permitted"
+    );
+    // unknown_level before bad_coordinate.
+    assert_eq!(
+        code(run(&mut c, "alice", ping("nope", None))),
+        "unknown_level"
+    );
+    assert_eq!(
+        code(run(&mut c, "alice", ping("", Some(p(0.0, 0.0))))),
+        "unknown_level"
+    );
+    for bad in [
+        None,
+        Some(p(f32::NAN, 0.0)),
+        Some(p(0.0, f32::INFINITY)),
+        Some(p(crate::campaign::MAX_COORDINATE * 2.0, 0.0)),
+    ] {
+        assert_eq!(
+            code(run(&mut c, "alice", ping("l1", bad))),
+            "bad_coordinate"
+        );
+    }
+    assert_eq!((c.seq, c.log.len()), (seq, log));
+    assert!(c.recent_pings.is_empty(), "refusals do not count");
+}
+
+#[test]
+fn rapid_pings_are_throttled_per_member() {
+    use crate::campaign::{PING_BURST, PING_WINDOW_MS};
+    let mut c = campaign();
+    let at = Some(p(5.0, 5.0));
+    for _ in 0..PING_BURST {
+        run_at(&mut c, "alice", ping("l1", at), 10_000).unwrap();
+    }
+    let seq = c.seq;
+    assert_eq!(
+        code(run_at(&mut c, "alice", ping("l1", at), 10_500)),
+        "ping_throttled"
+    );
+    assert_eq!(c.seq, seq, "a throttled ping is not logged");
+    // Another member has their own allowance.
+    run_at(&mut c, "bob", ping("l1", at), 10_500).unwrap();
+    // A throttled ping does not count: once the window has passed, alice may
+    // ping again, and the old stamps are dropped.
+    run_at(&mut c, "alice", ping("l1", at), 10_000 + PING_WINDOW_MS).unwrap();
+    assert_eq!(c.recent_pings["alice"], [10_000 + PING_WINDOW_MS]);
+    // A clock that steps back still counts the later stamps.
+    for _ in 1..PING_BURST {
+        run_at(&mut c, "alice", ping("l1", at), 11_000).unwrap();
+    }
+    assert_eq!(
+        code(run_at(&mut c, "alice", ping("l1", at), 9_000)),
+        "ping_throttled"
+    );
+}

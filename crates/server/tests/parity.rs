@@ -31,10 +31,10 @@ use tokio_tungstenite::tungstenite::Message;
 use tt_contracts::v1::{
     client_message, effect_step, event, intent, server_message, Ability, AbilityScore, ChatIntent,
     ClientMessage, CreateTokenIntent, Creature, EffectStep, EndEncounterIntent, EndTurnIntent,
-    Event, FlatStep, Hello, Intent, MediaTokenRequest, MoveTokenIntent, RemoveTokenIntent, Role,
-    RollDiceIntent, RollMode, RollResult, RollVisibility, SaveStep, SetConditionsIntent,
-    SetHitPointsIntent, SetInitiativeIntent, StartEncounterIntent, TargetShape, Targeting, Token,
-    UndoIntent, UseAbilityIntent, Vec2, Warning,
+    Event, FlatStep, Hello, Intent, MediaTokenRequest, MoveTokenIntent, PingIntent,
+    RemoveTokenIntent, Role, RollDiceIntent, RollMode, RollResult, RollVisibility, SaveStep,
+    SetConditionsIntent, SetHitPointsIntent, SetInitiativeIntent, StartEncounterIntent,
+    TargetShape, Targeting, Token, UndoIntent, UseAbilityIntent, Vec2, Warning,
 };
 use tt_mock_server::parity::ParityGame;
 use tt_server::auth::AuthMode;
@@ -253,6 +253,13 @@ fn set_init(t: &str, i: i32, o: u32) -> Option<intent::Kind> {
 
 fn undo(seq: u64) -> Option<intent::Kind> {
     Some(intent::Kind::Undo(UndoIntent { event_seq: seq }))
+}
+
+fn ping(level: &str, at: Option<(f32, f32)>) -> Option<intent::Kind> {
+    Some(intent::Kind::Ping(PingIntent {
+        level_id: level.into(),
+        position: at.map(|(x, y)| Vec2 { x, y }),
+    }))
 }
 
 fn create(c: &str, ctrl: &[&str], pos: Option<(f32, f32)>) -> Option<intent::Kind> {
@@ -1647,6 +1654,34 @@ fn scenarios() -> Vec<Scenario> {
             ],
         ),
         s("X09 a player undoes", &c0, none, vec![(PL, undo(1))]),
+        // ---- Pings (#218). The four player pings run well inside one
+        // PING_WINDOW_MS on the mock's clock; the real side's is fixed.
+        s(
+            "P01 pings reach both viewers; refusals; not undoable",
+            &c0,
+            none,
+            vec![
+                (PL, ping("level-ground", Some((140.0, -35.5)))),
+                (GM, ping("level-ground", Some((0.0, 0.0)))),
+                (GM, ping("nope", Some((0.0, 0.0)))),
+                (PL, ping("level-ground", None)),
+                (PL, ping("level-ground", Some((f32::NAN, 0.0)))),
+                (PL, ping("level-ground", Some((0.0, 2_000_000.0)))),
+                (GM, undo(1)),
+            ],
+        ),
+        s(
+            "P02 rapid pings are throttled per member",
+            &c0,
+            none,
+            vec![
+                (PL, ping("level-ground", Some((1.0, 1.0)))),
+                (PL, ping("level-ground", Some((2.0, 2.0)))),
+                (PL, ping("level-ground", Some((3.0, 3.0)))),
+                (PL, ping("level-ground", Some((4.0, 4.0)))),
+                (GM, ping("level-ground", Some((5.0, 5.0)))),
+            ],
+        ),
         // ---- Intents with no kind
         s(
             "N01 an intent with no kind",
@@ -2212,6 +2247,25 @@ fn the_scenarios_cover_the_items_of_the_issue() {
         "{t}"
     );
     assert!(t.contains("W[\"extra_targets_ignored\"]"), "{t}");
+    // #218: a ping goes to both viewers, its refusals, not undoable, and
+    // the fourth quick ping of one member is throttled.
+    let t = run("P01 ");
+    assert!(t.contains("step1 mock-player: ok, 1 events"), "{t}");
+    assert!(t.contains("| pinged level-ground"), "{t}");
+    assert!(t.contains("step3 mock-gm: REJECTED unknown_level"), "{t}");
+    assert!(
+        t.contains("step4 mock-player: REJECTED bad_coordinate"),
+        "{t}"
+    );
+    assert!(t.contains("step7 mock-gm: REJECTED not_undoable"), "{t}");
+    assert!(!t.contains("PL hidden"), "{t}");
+    let t = run("P02 ");
+    assert!(t.contains("step3 mock-player: ok"), "{t}");
+    assert!(
+        t.contains("step4 mock-player: REJECTED ping_throttled"),
+        "{t}"
+    );
+    assert!(t.contains("step5 mock-gm: ok"), "{t}");
     assert!(run("C01 ").contains("REJECTED empty_chat"));
     assert!(run("E02 ").contains("REJECTED not_permitted"));
     assert!(run("N01 ").contains("REJECTED malformed_intent"));
