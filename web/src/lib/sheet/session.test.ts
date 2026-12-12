@@ -20,7 +20,7 @@ import {
 	targetingSession,
 	updateTargeting
 } from './session';
-import { keepTargeting, pickToken, removePick, setMode, type TargetingState } from './targeting';
+import { keepTargeting, pickToken, removePick, setCastLevel, setMode, type TargetingState } from './targeting';
 import { actingTokenId, sheetChoices } from './view';
 
 function state(over: Partial<TargetingState> = {}): TargetingState {
@@ -32,7 +32,12 @@ function state(over: Partial<TargetingState> = {}): TargetingState {
 		mode: RollMode.NORMAL,
 		ordered: false,
 		limit: 1,
-		targetText: 'Up to 1 target',
+		maxTargets: 1,
+		spellLevel: 0,
+		extraTargetsPerSlotLevel: 0,
+		ownLevel: 0,
+		castLevel: 0,
+		levelChoices: [],
 		...over
 	};
 }
@@ -64,7 +69,7 @@ describe('the shared picking session', () => {
 	});
 
 	it('adds a token clicked on the map by the same rule as the list', () => {
-		beginTargeting('c1', state());
+		beginTargeting('c1', state({ limit: 2, maxTargets: 2 }));
 		pickOnMap('t1');
 		pickOnMap('t2');
 		expect(get(targetingSession)?.state.picks).toEqual(['t1', 't2']);
@@ -72,12 +77,30 @@ describe('the shared picking session', () => {
 		expect(get(targetingSession)?.state.picks).toEqual(['t2']);
 	});
 
-	it('never blocks a pick over the normal limit', () => {
+	it('with a limit of 1, a map pick replaces the old one (Hold Person)', () => {
 		beginTargeting('c1', state({ limit: 1 }));
 		pickOnMap('t1');
 		pickOnMap('t2');
+		expect(get(targetingSession)?.state.picks).toEqual(['t2']);
+	});
+
+	it('at a limit above 1, a map pick past it adds nothing', () => {
+		beginTargeting('c1', state({ limit: 2, maxTargets: 2 }));
+		pickOnMap('t1');
+		pickOnMap('t2');
 		pickOnMap('t3');
-		expect(get(targetingSession)?.state.picks).toEqual(['t1', 't2', 't3']);
+		expect(get(targetingSession)?.state.picks).toEqual(['t1', 't2']);
+	});
+
+	it('keeps the chosen cast level and its limit while the Sheet is closed (phone)', () => {
+		// The Sheet chose "Cast at level 2", then closed: only the store is left, and the map picks.
+		const charm = state({ spellLevel: 1, extraTargetsPerSlotLevel: 1, ownLevel: 1, castLevel: 1, levelChoices: [1, 2] });
+		beginTargeting('c1', charm);
+		updateTargeting((s) => setCastLevel(s, 2));
+		pickOnMap('t1');
+		pickOnMap('t2');
+		pickOnMap('t3');
+		expect(get(targetingSession)?.state).toMatchObject({ castLevel: 2, limit: 2, picks: ['t1', 't2'] });
 	});
 
 	it('lets an ordered (multi-attack) ability pick the same token again', () => {
@@ -88,7 +111,7 @@ describe('the shared picking session', () => {
 	});
 
 	it('shows a change from the list and a change from the map in the same picks', () => {
-		beginTargeting('c1', state());
+		beginTargeting('c1', state({ limit: 2, maxTargets: 2 }));
 		updateTargeting((s) => pickToken(s, 'from-list'));
 		pickOnMap('from-map');
 		expect(get(targetingSession)?.state.picks).toEqual(['from-list', 'from-map']);
@@ -264,7 +287,7 @@ describe('what reaches the map as the session changes', () => {
 		const stop = followTargeting(map);
 		expect(calls).toEqual(['picking false', 'rings ']);
 		calls.length = 0;
-		beginTargeting('c1', state());
+		beginTargeting('c1', state({ limit: 2, maxTargets: 2 }));
 		pickOnMap('t1');
 		pickOnMap('t2');
 		expect(calls.slice(-2)).toEqual(['picking true', 'rings t1,t2']);

@@ -43,7 +43,17 @@ describe('rejectionText', () => {
 			'already_undone',
 			'undo_blocked',
 			'no_hit_points',
-			'bad_hit_points'
+			'bad_hit_points',
+			'not_your_turn',
+			'bad_slot_level',
+			'over_target_limit',
+			'ping_throttled',
+			'label_too_long',
+			'empty_path',
+			'path_too_long',
+			'too_many_targets',
+			'duplicate_target',
+			'rate_limited'
 		];
 		for (const code of codes) {
 			const text = rejectionText(code);
@@ -70,6 +80,14 @@ describe('displayName', () => {
 		expect(displayName(members, 'u2')).toBe('Unknown');
 		expect(displayName(members, 'nobody')).toBe('Unknown');
 		expect(displayName(members, '')).toBe('Unknown');
+	});
+});
+
+describe('not_your_turn', () => {
+	it('says Not your turn in plain words', () => {
+		const text = rejectionText('not_your_turn');
+		expect(text).toMatch(/^Not your turn/);
+		expect(text).not.toContain('not_your_turn');
 	});
 });
 

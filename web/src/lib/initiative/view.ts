@@ -5,7 +5,7 @@ import type { Encounter, Token } from '@tomeandtile/contracts';
 import { healthView, type HealthInfo, type HealthView } from '../health';
 
 /** The state's token map, or anything with names (and, if known, health) by token id. */
-export type TokenNames = Readonly<Record<string, Pick<Token, 'name'> & HealthInfo>>;
+export type TokenNames = Readonly<Record<string, Pick<Token, 'name'> & Partial<Pick<Token, 'hidden'>> & HealthInfo>>;
 
 export interface InitiativeRow {
 	/** Position in the server's order. A creature that acts twice appears twice. */
@@ -16,6 +16,11 @@ export interface InitiativeRow {
 	/** The server's initiative number. */
 	initiative: number;
 	current: boolean;
+	/**
+	 * The token is hidden on the map. Only the GM's token list holds hidden tokens (a player's
+	 * copy of the order leaves them out, ADR 0019), so only the GM's bar can show this.
+	 */
+	hidden: boolean;
 	/** How hurt the combatant is: numbers only if the server sent them, else the state in words. */
 	health: HealthView;
 }
@@ -54,6 +59,7 @@ export function initiativeView(
 		name: nameFor(tokens, c.tokenId),
 		initiative: c.initiative,
 		current: index === encounter.turnIndex,
+		hidden: tokens[c.tokenId]?.hidden === true,
 		health: healthView(tokens[c.tokenId])
 	}));
 	return {
@@ -62,6 +68,11 @@ export function initiativeView(
 		rows,
 		currentName: rows.find((r) => r.current)?.name ?? null
 	};
+}
+
+/** A row's name for the bar: the GM's hidden creatures carry a tag, so they are not mistaken for visible ones. */
+export function rowLabel(row: Pick<InitiativeRow, 'name' | 'hidden'>): string {
+	return row.hidden ? `${row.name} (hidden)` : row.name;
 }
 
 /** One sentence for screen readers, said when the turn or the round changes. */

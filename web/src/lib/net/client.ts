@@ -70,6 +70,12 @@ const BACKOFF_MAX_MS = 10_000;
  * over. A resume with nothing missed sends no frame, so this is what resets it then.
  */
 const STABLE_OPEN_MS = 5000;
+/** After the first Heartbeat, this much silence from the server means the connection is lost (#209). */
+const SILENCE_LOST_MS = 8000;
+/** How often the silence is checked. */
+const SILENCE_CHECK_MS = 1000;
+/** A check this long after the previous one ran late (busy page), so the count restarts instead. */
+const SILENCE_LATE_MS = 2500;
 
 /** Reconnect delay after `attempt` failed tries (0 for the first): doubling, capped, jittered. */
 export function backoffDelay(attempt: number, random: () => number): number {
@@ -105,6 +111,12 @@ export interface GameClient {
 	readonly signInRefused: Readable<boolean>;
 	/** Whether this client was given a token to send. False means there was no invite link. */
 	readonly hadToken: boolean;
+	/**
+	 * True once the server has sent its first frame (Snapshot, Event or Heartbeat) on the current
+	 * connection. False while connecting, after the socket opens until the server answers, and
+	 * after the connection is lost. Unlike `state.joined`, which survives a drop for the resume.
+	 */
+	readonly caughtUp: Readable<boolean>;
 	/** What the panels show. Replaced by each Snapshot, changed only by server messages. */
 	readonly state: Readable<PanelState>;
 	/** The latest refusal of an intent, or null. */
@@ -156,6 +168,7 @@ export function createGameClient(options: GameClientOptions): GameClient {
 	const lastRejection = writable<IntentRejected | null>(null);
 	const problem = writable<string | null>(null);
 	const signInRefused = writable<boolean>(false);
+	const caughtUp = writable<boolean>(false);
 	const frameHandlers = new Set<(frame: Uint8Array) => void>();
 
 	let socket: SocketLike | null = null;
@@ -164,6 +177,9 @@ export function createGameClient(options: GameClientOptions): GameClient {
 	let retryTimer: ReturnType<typeof setTimeout> | null = null;
 	let stableTimer: ReturnType<typeof setTimeout> | null = null;
 	let pendingMedia: PendingMedia | null = null;
+	let lastHeard = 0;
+	let lastCheck = 0;
+	let silenceTimer: ReturnType<typeof setInterval> | null = null;
 
 	function settleMedia(
 		action: (pending: PendingMedia) => void
@@ -183,8 +199,72 @@ export function createGameClient(options: GameClientOptions): GameClient {
 		}
 	}
 
+	function clearSilenceTimer(): void {
+		if (silenceTimer !== null) {
+			clearInterval(silenceTimer);
+			silenceTimer = null;
+		}
+	}
+
+	const pageHidden = (): boolean => typeof document !== 'undefined' && document.hidden;
+
+	function onVisibility(): void {
+		// Back in view: whatever was missed while hidden does not count against the connection.
+		if (!pageHidden()) lastHeard = Date.now();
+	}
+
+	/** Start watching for silence. Called on the first Heartbeat of a connection. */
+	function startSilenceCheck(ws: SocketLike): void {
+		if (silenceTimer !== null) return;
+		lastCheck = Date.now();
+		silenceTimer = setInterval(() => {
+			if (socket !== ws) return;
+			const now = Date.now();
+			const late = now - lastCheck > SILENCE_LATE_MS;
+			lastCheck = now;
+			// A hidden tab is throttled by the browser, and a busy page runs checks late: neither
+			// says anything about the network.
+			if (pageHidden() || late) {
+				lastHeard = now;
+				return;
+			}
+			if (now - lastHeard > SILENCE_LOST_MS) connectionLost(ws, null, true);
+		}, SILENCE_CHECK_MS);
+	}
+
+	/**
+	 * The one way a connection ends by itself: the socket closed, or it went silent. Abandons the
+	 * socket first, so a late close or frame from it changes nothing, then schedules the reconnect.
+	 */
+	function connectionLost(ws: SocketLike, event: unknown, closeSocket: boolean): void {
+		if (socket !== ws) return;
+		socket = null;
+		clearStableTimer();
+		clearSilenceTimer();
+		caughtUp.set(false);
+		connection.set('closed');
+		settleMedia((p) => p.reject(new MediaRequestError('The connection closed.')));
+		if (closeSocket) {
+			try {
+				ws.close(); // best effort: on a dead path its close event can come very late
+			} catch {
+				// Nothing more to do with it.
+			}
+		}
+		if ((event as { code?: number } | null)?.code === CLOSE_UNAUTHORIZED) {
+			// Retrying with the same credential cannot work. Stop, and forget it.
+			running = false;
+			signInRefused.set(true);
+			options.onSignInRefused?.();
+			return;
+		}
+		if (running) scheduleReconnect();
+	}
+
 	function open(): void {
 		connection.set('connecting');
+		caughtUp.set(false);
+		clearSilenceTimer();
 		const ws = createSocket(options.url);
 		ws.binaryType = 'arraybuffer';
 		socket = ws;
@@ -204,26 +284,12 @@ export function createGameClient(options: GameClientOptions): GameClient {
 			ws.send(encodeHello(options.campaignId ?? '', options.token ?? '', lastSeq, serverInstance));
 		};
 		ws.onmessage = (event) => {
-			if (socket === ws) handleFrame(event.data);
+			if (socket === ws) handleFrame(ws, event.data);
 		};
 		ws.onerror = () => {
 			// A close event always follows; reconnecting is handled there.
 		};
-		ws.onclose = (event) => {
-			if (socket !== ws) return;
-			socket = null;
-			clearStableTimer();
-			connection.set('closed');
-			settleMedia((p) => p.reject(new MediaRequestError('The connection closed.')));
-			if ((event as { code?: number } | null)?.code === CLOSE_UNAUTHORIZED) {
-				// Retrying with the same credential cannot work. Stop, and forget it.
-				running = false;
-				signInRefused.set(true);
-				options.onSignInRefused?.();
-				return;
-			}
-			if (running) scheduleReconnect();
-		};
+		ws.onclose = (event) => connectionLost(ws, event, false);
 	}
 
 	function scheduleReconnect(): void {
@@ -235,11 +301,22 @@ export function createGameClient(options: GameClientOptions): GameClient {
 		}, delay);
 	}
 
-	function handleFrame(data: unknown): void {
+	function handleFrame(ws: SocketLike, data: unknown): void {
 		const bytes = toBytes(data);
 		if (!bytes) {
 			problem.set('The server sent a text message, which is ignored.');
 			return;
+		}
+		const message = decodeServerMessage(bytes);
+		if (message) {
+			lastHeard = Date.now();
+			caughtUp.set(true);
+			if (message.kind.case === 'heartbeat') {
+				// Proof the server is there; not for the map or anyone else, and not proof the
+				// connection works (the backoff resets only after STABLE_OPEN_MS).
+				startSilenceCheck(ws);
+				return;
+			}
 		}
 		for (const handler of frameHandlers) {
 			try {
@@ -248,7 +325,6 @@ export function createGameClient(options: GameClientOptions): GameClient {
 				problem.set('A frame handler failed.');
 			}
 		}
-		const message = decodeServerMessage(bytes);
 		if (!message) {
 			problem.set('The server sent a message that could not be read.');
 			return;
@@ -288,18 +364,27 @@ export function createGameClient(options: GameClientOptions): GameClient {
 		lastRejection: readonly(lastRejection),
 		problem: readonly(problem),
 		signInRefused: readonly(signInRefused),
+		caughtUp: readonly(caughtUp),
 		hadToken: Boolean(options.token),
 
 		connect() {
 			if (running || get(signInRefused)) return;
 			running = true;
 			attempt = 0;
+			if (typeof document !== 'undefined') {
+				document.addEventListener('visibilitychange', onVisibility);
+			}
 			open();
 		},
 
 		close() {
 			running = false;
 			clearStableTimer();
+			clearSilenceTimer();
+			caughtUp.set(false);
+			if (typeof document !== 'undefined') {
+				document.removeEventListener('visibilitychange', onVisibility);
+			}
 			if (retryTimer !== null) {
 				clearTimeout(retryTimer);
 				retryTimer = null;

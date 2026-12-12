@@ -37,6 +37,12 @@ Status: Accepted (2026-11-12)
 
 The project owner decided that "never the stat block" covers result cards. For a viewer who cannot see a creature's sheet, `ResolutionUpdated` (and public `DiceRolled`) is redacted: rolls made by that creature keep the total, critical and fumble flags and labels but lose dice, modifiers and notation (the total plus the die would give the modifier away); a target's `damage` list (applied against rolled, which reveals resistances) is dropped, while `damage_rolls` stay; and the warnings `too_many_targets`, `out_of_range`, `ability_recharging`, `not_enough_resource` and `condition_immune` are removed when they would describe a sheet the viewer cannot see. Also hidden from non-GM viewers: the source and encounter of condition timers when they are hidden, and `condition_immune` on token updates. The GM's copy is complete. Details: `crates/server/README.md`.
 
+## Hidden combatants in the turn order (2026-12-07)
+
+Replaces the all-or-nothing encounter rule of #133; decided by the project owner in #207 and recorded in [0019](0019-hidden-combatants.md). Each non-GM viewer gets their own copy of an encounter: only the combatants whose tokens they may see, in the same order, with `order` renumbered, and `turn_index` one past the end while a hidden combatant has the turn. They get no encounter when every combatant is hidden. An `EncounterUpdated` that leaves their copy unchanged is not sent to them. A hidden combatant's initiative roll is GM-only and every other one is public. `EncounterEnded` reaches a viewer who had a copy, and a condition timer's `encounter_id` is blanked only when every combatant is hidden.
+
+Accepted residue: while a hidden combatant takes its turn, players see no one marked, so they can tell an unseen turn is happening and roughly where it falls; a timer that ends between two hidden turns still updates the visible token it was on; and the withheld events leave gaps in `seq` ([0004](0004-state-model.md)), one per hidden combatant inside the batch of initiative rolls.
+
 ## Dice animation library (2026-12-01)
 
 The open point above is settled: **`@3d-dice/dice-box-threejs` 0.0.12 (MIT)**, not `@3d-dice/dice-box`.

@@ -27,10 +27,10 @@ mod tokens;
 mod undo;
 mod use_ability;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection};
@@ -45,8 +45,9 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tt_contracts::v1::{
     client_message, event, intent, server_message, AssetRef, ChatPosted, ClientMessage, Creature,
-    DiceRolled, Encounter, Event, Hello, Intent, IntentRejected, Role, RollResult, RollVisibility,
-    SceneUpserted, ServerMessage, Snapshot, Token, TokenMoved, TokenUpserted, Vec2, Warning,
+    DiceRolled, Encounter, EncounterUpdated, Event, Heartbeat, Hello, Intent, IntentRejected, Role,
+    RollResult, RollVisibility, SceneUpserted, ServerMessage, Snapshot, Token, TokenMoved,
+    TokenUpserted, Vec2, Warning,
 };
 
 use dice::{Rng, XorShift64Star};
@@ -65,12 +66,21 @@ pub const MAX_LABEL_CHARS: usize = 120;
 pub const MAX_PATH_POINTS: usize = 256;
 /// Largest absolute coordinate accepted for a token position or path point.
 pub const MAX_COORDINATE: f32 = 1_000_000.0;
+/// Most pings one user may send in [`PING_WINDOW_MS`], as in `tt-server`
+/// (#218); more are refused with `ping_throttled`.
+pub const PING_BURST: usize = 3;
+/// The window [`PING_BURST`] counts over, in milliseconds.
+pub const PING_WINDOW_MS: i64 = 1_000;
 /// Largest accepted asset upload; matches `tt_asset_pipeline::MAX_FILE_BYTES`.
 pub const MAX_ASSET_BYTES: usize = 20 * 1024 * 1024;
 /// Most distinct assets kept in memory; a new one beyond this is refused.
 pub const MAX_STORED_ASSETS: usize = 32;
 /// Events buffered per receiver before a slow client is dropped.
 const BROADCAST_CAPACITY: usize = 256;
+/// How often a joined connection gets a Heartbeat, the first right after the
+/// Snapshot; the same as the real server (#209), so development exercises
+/// the client's silence timeout.
+pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(2);
 
 /// Parse the embedded fixture. Panics only if the committed fixture is broken,
 /// which a unit test guards against.
@@ -106,8 +116,16 @@ struct Game {
     /// (as `removed_token_hidden` in `tt-server`). Undo deletes the entry when
     /// it puts a token back.
     removed_token_hidden: HashMap<String, bool>,
-    /// For each encounter ended by an intent: whether players could see it.
+    /// For each encounter ended by an intent: whether players had a copy of
+    /// it (at least one visible combatant).
     removed_encounter_visible: HashMap<String, bool>,
+    /// Seqs of the `EncounterUpdated` events that left the players' copy
+    /// unchanged; players are not sent them (as `withheld_from_players` in
+    /// `tt-server`, #207).
+    withheld_from_players: HashSet<u64>,
+    /// Clock time of each user's accepted pings within the last
+    /// [`PING_WINDOW_MS`], for `ping_throttled` (#218).
+    recent_pings: HashMap<String, Vec<i64>>,
     /// Every event so far, unfiltered, in seq order: an `EventUndone` is
     /// filtered like the event it undid.
     log: Vec<Event>,
@@ -141,6 +159,8 @@ impl Game {
             undo_stack: Vec::new(),
             removed_token_hidden: HashMap::new(),
             removed_encounter_visible: HashMap::new(),
+            withheld_from_players: HashSet::new(),
+            recent_pings: HashMap::new(),
             log: Vec::new(),
         }
     }
@@ -535,10 +555,20 @@ async fn connection(mut socket: WebSocket, shared: Arc<Shared>) {
         return;
     }
 
-    // Phase 2: intents up, broadcast events down.
+    // Phase 2: intents up, broadcast events down, a Heartbeat every
+    // HEARTBEAT_EVERY. Its first tick fires at once, after the Snapshot.
+    let mut heartbeat = tokio::time::interval(HEARTBEAT_EVERY);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
+            _ = heartbeat.tick() => {
+                let bytes = server_bytes(server_message::Kind::Heartbeat(Heartbeat {}));
+                if socket.send(Message::Binary(bytes)).await.is_err() {
+                    return;
+                }
+            }
             incoming = socket.recv() => {
+
                 let bytes = match incoming {
                     Some(Ok(Message::Binary(bytes))) => bytes,
                     Some(Ok(Message::Text(_) | Message::Ping(_) | Message::Pong(_))) => continue,
@@ -650,8 +680,9 @@ impl Game {
             Some(intent::Kind::RemoveToken(r)) => self.remove_token(user_id, r),
             Some(intent::Kind::SetConditions(c)) => self.set_conditions(user_id, c),
             Some(intent::Kind::EndEncounter(e)) => self.end_encounter(user_id, e),
+            Some(intent::Kind::Ping(p)) => self.ping(user_id, p, now_ms()).map(Group::one),
             None => Err(("malformed_intent", "the intent has no kind".to_string())),
-            Some(intent::Kind::SetControllers(_)) | Some(intent::Kind::Ping(_)) => Err((
+            Some(intent::Kind::SetControllers(_)) => Err((
                 "not_supported_by_mock",
                 "the mock server does not support this intent".to_string(),
             )),
@@ -661,6 +692,13 @@ impl Game {
     /// Apply one intent and number its events (unfiltered, as the log would
     /// hold them). A rejection changes nothing.
     fn apply_intent(&mut self, user_id: &str, intent: Intent) -> Result<Vec<Event>, Rejection> {
+        // The players' copy of each running encounter before the intent, to
+        // withhold an update that leaves it unchanged (#207).
+        let mut players_copies: HashMap<String, Option<Encounter>> = self
+            .encounters
+            .iter()
+            .map(|e| (e.encounter_id.clone(), self.encounter_for_players(e)))
+            .collect();
         let group = self.dispatch(user_id, intent.kind.as_ref())?;
         let id = intent.client_intent_id;
         let first = self.seq + 1;
@@ -673,6 +711,14 @@ impl Game {
                     .as_ref()
                     .map(|s| s.scene_id.clone())
                     .unwrap_or_default(),
+                // The scene of the pinged level, as in `tt-server`.
+                event::Kind::Pinged(p) => self
+                    .template
+                    .scenes
+                    .iter()
+                    .find(|s| s.levels.iter().any(|l| l.level_id == p.level_id))
+                    .map(|s| s.scene_id.clone())
+                    .unwrap_or_default(),
                 _ => self
                     .template
                     .scenes
@@ -680,6 +726,15 @@ impl Game {
                     .map(|s| s.scene_id.clone())
                     .unwrap_or_default(),
             };
+            if let event::Kind::EncounterUpdated(u) = &kind {
+                if let Some(enc) = u.encounter.as_ref() {
+                    let copy = self.encounter_for_players(enc);
+                    let before = players_copies.insert(enc.encounter_id.clone(), copy.clone());
+                    if before.flatten() == copy {
+                        self.withheld_from_players.insert(self.seq);
+                    }
+                }
+            }
             events.push(Event {
                 seq: self.seq,
                 at_ms: now_ms(),
@@ -835,17 +890,43 @@ impl Game {
             .any(|t| t.token_id == token_id && !t.hidden)
     }
 
-    /// Players see an encounter only if none of its combatants is hidden or
-    /// unknown, so the turn order cannot reveal one (as in `tt-server`).
+    /// Players see an encounter (their copy of it) if at least one of its
+    /// combatants is a known, non-hidden token (as in `tt-server`, #207).
     fn encounter_visible_to_players(&self, encounter: &Encounter) -> bool {
         encounter
             .combatants
             .iter()
-            .all(|c| self.token_visible(&c.token_id))
+            .any(|c| self.token_visible(&c.token_id))
     }
 
-    fn encounter_visible(&self, encounter: &Encounter, viewer: Viewer) -> bool {
-        viewer.role == Role::Gm || self.encounter_visible_to_players(encounter)
+    /// The players' copy of `encounter`, as `encounter_for_players` in
+    /// `tt-server` (#207, ADR 0019): visible combatants only, `order`
+    /// renumbered, `turn_index` remapped or one past the end while a left-out
+    /// combatant has the turn; `None` when every combatant is hidden.
+    fn encounter_for_players(&self, encounter: &Encounter) -> Option<Encounter> {
+        let cur = encounter.turn_index as usize;
+        let mut turn_index = None;
+        let mut kept = Vec::with_capacity(encounter.combatants.len());
+        for (i, c) in encounter.combatants.iter().enumerate() {
+            if !self.token_visible(&c.token_id) {
+                continue;
+            }
+            if i == cur {
+                turn_index = Some(kept.len());
+            }
+            let mut c = c.clone();
+            c.order = u32::try_from(kept.len()).unwrap_or(u32::MAX);
+            kept.push(c);
+        }
+        if kept.is_empty() {
+            return None;
+        }
+        let turn_index = turn_index.unwrap_or(kept.len());
+        Some(Encounter {
+            turn_index: u32::try_from(turn_index).unwrap_or(u32::MAX),
+            combatants: kept,
+            ..encounter.clone()
+        })
     }
 
     /// Fill the per-viewer parts of a Snapshot: tokens (hidden ones only for
@@ -858,12 +939,14 @@ impl Game {
             .filter(|t| gm || !t.hidden)
             .map(|t| redact_token(t, viewer))
             .collect();
-        snapshot.encounters = self
-            .encounters
-            .iter()
-            .filter(|e| self.encounter_visible(e, viewer))
-            .cloned()
-            .collect();
+        snapshot.encounters = if gm {
+            self.encounters.clone()
+        } else {
+            self.encounters
+                .iter()
+                .filter_map(|e| self.encounter_for_players(e))
+                .collect()
+        };
         snapshot.creatures = self
             .template
             .creatures
@@ -911,7 +994,7 @@ impl Game {
     /// The version of `event` this viewer may receive, or `None`. The shape
     /// of `tt-server`'s `event_for`, for the hidden-information rules the mock
     /// mimics (the README lists them): hidden tokens and their moves, removal
-    /// and resolutions; GM-only rolls; encounters with a hidden combatant.
+    /// and resolutions; GM-only rolls; hidden combatants in encounters.
     /// This is for the UI to see the real gaps in `seq`, not security.
     fn event_for(&self, event: &Event, viewer: Viewer) -> Option<Event> {
         let gm = viewer.role == Role::Gm;
@@ -955,14 +1038,16 @@ impl Game {
                     }
                 }
             }
-            Some(event::Kind::EncounterUpdated(u)) => {
-                if !(gm
-                    || u.encounter
-                        .as_ref()
-                        .is_some_and(|e| self.encounter_visible_to_players(e)))
-                {
+            // Players get their copy, or nothing when they have none or the
+            // update left it unchanged (#207).
+            Some(event::Kind::EncounterUpdated(u)) if !gm => {
+                if self.withheld_from_players.contains(&event.seq) {
                     return None;
                 }
+                let copy = self.encounter_for_players(u.encounter.as_ref()?)?;
+                out.kind = Some(event::Kind::EncounterUpdated(EncounterUpdated {
+                    encounter: Some(copy),
+                }));
             }
             Some(event::Kind::EncounterEnded(e)) => {
                 if !(gm || self.removed_encounter_visible.get(&e.encounter_id) == Some(&true)) {
@@ -1059,7 +1144,8 @@ impl Game {
 
     /// Checks in the real server's order: permission (a player moves only a
     /// visible token that lists them; a missing one is `not_permitted` too),
-    /// `unknown_token` (GM), `empty_path`, `path_too_long`, `bad_coordinate`,
+    /// `unknown_token` (GM), `not_your_turn` (a player's combatant off its
+    /// turn, #208), `empty_path`, `path_too_long`, `bad_coordinate`,
     /// `unknown_level`.
     fn move_token(
         &mut self,
@@ -1067,6 +1153,7 @@ impl Game {
         m: &tt_contracts::v1::MoveTokenIntent,
     ) -> Result<Group, Rejection> {
         let index = self.controlled_token(user_id, &m.token_id)?;
+        self.check_move_turn(user_id, &m.token_id)?;
         if m.path.is_empty() {
             return Err(("empty_path", "path has no waypoints".to_string()));
         }
@@ -1143,6 +1230,55 @@ impl Game {
         Ok(event::Kind::ChatPosted(ChatPosted {
             user_id: user_id.to_string(),
             text: trimmed.to_string(),
+        }))
+    }
+
+    /// `PingIntent` (#218), for the GM and the player alike (the mock has no
+    /// spectators). Refusals in the real server's order: `unknown_level` (no
+    /// scene has it), `bad_coordinate` (no position, or not finite and within
+    /// [`MAX_COORDINATE`]), `ping_throttled` (already [`PING_BURST`] pings in
+    /// the last [`PING_WINDOW_MS`] by `now_ms`). Not undoable.
+    fn ping(
+        &mut self,
+        user_id: &str,
+        p: &tt_contracts::v1::PingIntent,
+        now_ms: i64,
+    ) -> Result<event::Kind, Rejection> {
+        let known = self
+            .template
+            .scenes
+            .iter()
+            .any(|s| s.levels.iter().any(|l| l.level_id == p.level_id));
+        if !known {
+            return Err(("unknown_level", format!("no level {:?}", p.level_id)));
+        }
+        let in_range = |v: f32| v.is_finite() && v.abs() <= MAX_COORDINATE;
+        let position = match p.position {
+            Some(v) if in_range(v.x) && in_range(v.y) => v,
+            _ => {
+                return Err((
+                    "bad_coordinate",
+                    format!("the position must be finite and within {MAX_COORDINATE} units"),
+                ))
+            }
+        };
+        let recent = |t: &i64| now_ms.saturating_sub(*t) < PING_WINDOW_MS;
+        let count = self
+            .recent_pings
+            .get(user_id)
+            .map_or(0, |ts| ts.iter().filter(|t| recent(t)).count());
+        if count >= PING_BURST {
+            return Err((
+                "ping_throttled",
+                format!("at most {PING_BURST} pings per {PING_WINDOW_MS} ms"),
+            ));
+        }
+        let stamps = self.recent_pings.entry(user_id.to_string()).or_default();
+        stamps.retain(recent);
+        stamps.push(now_ms);
+        Ok(event::Kind::Pinged(tt_contracts::v1::Pinged {
+            level_id: p.level_id.clone(),
+            position: Some(position),
         }))
     }
 
@@ -1429,5 +1565,98 @@ mod tests {
         let p = |x, y| Vec2 { x, y };
         let feet = path_distance_feet(&p(0.0, 0.0), &[p(70.0, 0.0), p(70.0, 140.0)], 70.0, 5.0);
         assert_eq!(feet, 15.0);
+    }
+
+    fn ping_intent(level: &str, at: Option<Vec2>) -> Intent {
+        Intent {
+            client_intent_id: "p1".to_string(),
+            kind: Some(intent::Kind::Ping(tt_contracts::v1::PingIntent {
+                level_id: level.to_string(),
+                position: at,
+            })),
+        }
+    }
+
+    #[test]
+    fn a_ping_is_logged_for_every_viewer_and_is_not_an_undo_target() {
+        let mut game = game();
+        let at = Some(Vec2 { x: 10.0, y: -4.5 });
+        let events = game
+            .apply_intent("mock-player", ping_intent("level-ground", at))
+            .expect("the ping is accepted");
+        assert_eq!(events.len(), 1);
+        let e = &events[0];
+        assert_eq!((e.seq, e.scene_id.as_str()), (1, "scene-mock"));
+        assert_eq!(e.actor_user_id, "mock-player");
+        match e.kind.as_ref() {
+            Some(event::Kind::Pinged(p)) => {
+                assert_eq!((p.level_id.as_str(), p.position), ("level-ground", at));
+            }
+            other => panic!("not a ping: {other:?}"),
+        }
+        assert_eq!(game.log.last(), Some(e));
+        let gm = Viewer {
+            user_id: GM_USER,
+            role: Role::Gm,
+        };
+        let player = Viewer {
+            user_id: "mock-player",
+            role: Role::Player,
+        };
+        assert_eq!(game.event_for(e, gm).as_ref(), Some(e));
+        assert_eq!(game.event_for(e, player).as_ref(), Some(e));
+        assert!(game.history_for(gm).is_empty(), "not in the chat history");
+        let undo = Intent {
+            client_intent_id: "u1".to_string(),
+            kind: Some(intent::Kind::Undo(tt_contracts::v1::UndoIntent {
+                event_seq: 1,
+            })),
+        };
+        let refused = game.apply_intent(GM_USER, undo).unwrap_err();
+        assert_eq!(refused.0, "not_undoable");
+    }
+
+    #[test]
+    fn ping_refusals_follow_the_real_server_order() {
+        let mut game = game();
+        let code = |game: &mut Game, level: &str, at: Option<Vec2>| {
+            game.apply_intent(GM_USER, ping_intent(level, at))
+                .unwrap_err()
+                .0
+        };
+        assert_eq!(code(&mut game, "nope", None), "unknown_level");
+        assert_eq!(code(&mut game, "level-ground", None), "bad_coordinate");
+        let nan = Some(Vec2 {
+            x: f32::NAN,
+            y: 0.0,
+        });
+        assert_eq!(code(&mut game, "level-ground", nan), "bad_coordinate");
+        let far = Some(Vec2 {
+            x: 0.0,
+            y: MAX_COORDINATE * 2.0,
+        });
+        assert_eq!(code(&mut game, "level-ground", far), "bad_coordinate");
+        assert_eq!(game.seq, 0);
+        assert!(game.recent_pings.is_empty());
+    }
+
+    #[test]
+    fn rapid_pings_are_throttled_per_user() {
+        let mut game = game();
+        let p = tt_contracts::v1::PingIntent {
+            level_id: "level-ground".to_string(),
+            position: Some(Vec2 { x: 1.0, y: 1.0 }),
+        };
+        for _ in 0..PING_BURST {
+            game.ping("mock-player", &p, 5_000).unwrap();
+        }
+        assert_eq!(
+            game.ping("mock-player", &p, 5_999).unwrap_err().0,
+            "ping_throttled"
+        );
+        game.ping(GM_USER, &p, 5_999).unwrap();
+        game.ping("mock-player", &p, 5_000 + PING_WINDOW_MS)
+            .unwrap();
+        assert_eq!(game.recent_pings["mock-player"], [5_000 + PING_WINDOW_MS]);
     }
 }

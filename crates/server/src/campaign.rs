@@ -4,20 +4,20 @@
 //! passed to [`Campaign::apply`]. A rejected intent leaves state, `seq` and
 //! the log untouched: every handler validates first and mutates last.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use prost::Message as _;
 use tt_contracts::v1::{
     effect_step, event, intent, AssetRef, ChatPosted, Combatant, CreateTokenIntent, Creature,
     CreatureSize, CreatureUpserted, DiceRolled, Encounter, EncounterEnded, EncounterUpdated,
     EndEncounterIntent, EndTurnIntent, Event, EventUndone, HitOutcome, Intent, Member, Modifier,
-    MoveTokenIntent, RemoveTokenIntent, ResolutionState, ResolutionUpdated, Role, RollDiceIntent,
-    RollMode, RollPurpose, RollResult, RollVisibility, Scene, SceneUpserted, SetConditionsIntent,
-    SetControllersIntent, SetHitPointsIntent, SetInitiativeIntent, SetLevelBackgroundIntent,
-    Snapshot, StartEncounterIntent, Token, TokenMoved, TokenRemoved, TokenResource, TokenUpserted,
-    UndoIntent, UseAbilityIntent, Vec2, Warning,
+    MoveTokenIntent, PingIntent, Pinged, RemoveTokenIntent, ResolutionState, ResolutionUpdated,
+    Role, RollDiceIntent, RollMode, RollPurpose, RollResult, RollVisibility, Scene, SceneUpserted,
+    SetConditionsIntent, SetControllersIntent, SetHitPointsIntent, SetInitiativeIntent,
+    SetLevelBackgroundIntent, Snapshot, StartEncounterIntent, Token, TokenMoved, TokenRemoved,
+    TokenResource, TokenUpserted, UndoIntent, UseAbilityIntent, Vec2, Warning,
 };
-use tt_rules::ability::{attack_step_count, resolve_ability, ResolveError};
+use tt_rules::ability::{attack_step_count, plan_cast, resolve_ability_at, ResolveError};
 use tt_rules::conditions::expire_timers;
 use tt_rules::damage::health_state;
 use tt_rules::dice::{self, Expr};
@@ -80,6 +80,11 @@ pub const MAX_PASSIVE_PERCEPTION: i32 = 100;
 pub const RECHARGE_ROLL_RANGE: std::ops::RangeInclusive<u32> = 2..=6;
 /// Longest imported portrait URL, in bytes.
 pub const MAX_PORTRAIT_URL_BYTES: usize = 2048;
+/// Most pings one member may send in [`PING_WINDOW_MS`] (#218); more are
+/// refused with `ping_throttled`.
+pub const PING_BURST: usize = 3;
+/// The window [`PING_BURST`] counts over, in milliseconds.
+pub const PING_WINDOW_MS: i64 = 1_000;
 
 /// An intent refused outright. `code` is a stable snake_case string.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,9 +188,17 @@ pub struct Campaign {
     /// token back.
     pub removed_token_hidden: HashMap<String, bool>,
     /// For each encounter ended by `EndEncounterIntent`: whether players
-    /// could see it when it ended. Same purpose as `removed_token_hidden`,
-    /// for `EncounterEnded` (#133).
+    /// had a copy of it when it ended. Same purpose as
+    /// `removed_token_hidden`, for `EncounterEnded` (#133, #207).
     pub removed_encounter_visible: HashMap<String, bool>,
+    /// Seqs of the `EncounterUpdated` events that left the players' copy of
+    /// their encounter unchanged (#207): non-GM viewers are not sent them.
+    /// Decided when the event is applied, so it does not depend on the log
+    /// (trimmed, and empty after `from_snapshot`); pruned with the log.
+    pub withheld_from_players: HashSet<u64>,
+    /// `at_ms` of each member's accepted pings within the last
+    /// [`PING_WINDOW_MS`], by user id, for `ping_throttled` (#218).
+    pub recent_pings: HashMap<String, Vec<i64>>,
 }
 
 /// What [`Campaign::import_creature`] did.
@@ -249,6 +262,8 @@ impl Campaign {
             groups: Vec::new(),
             removed_token_hidden: HashMap::new(),
             removed_encounter_visible: HashMap::new(),
+            withheld_from_players: HashSet::new(),
+            recent_pings: HashMap::new(),
         }
     }
 
@@ -474,13 +489,23 @@ impl Campaign {
         // before-state copy (#136); anything not listed keeps it.
         let touches_stock = !matches!(
             kind,
-            intent::Kind::Chat(_) | intent::Kind::RollDice(_) | intent::Kind::SetLevelBackground(_)
+            intent::Kind::Chat(_)
+                | intent::Kind::RollDice(_)
+                | intent::Kind::SetLevelBackground(_)
+                | intent::Kind::Ping(_)
         );
         let (tokens_before, creatures_before) = if touches_stock {
             before_state(&self.tokens, &self.creatures)
         } else {
             (Vec::new(), Vec::new())
         };
+        // The players' copy of each running encounter before the intent, to
+        // withhold an `EncounterUpdated` that leaves it unchanged (#207).
+        let mut players_copies: HashMap<String, Option<Encounter>> = self
+            .encounters
+            .iter()
+            .map(|e| (e.encounter_id.clone(), self.encounter_for_players(e)))
+            .collect();
         let group_kind = match &kind {
             intent::Kind::MoveToken(_) => GroupKind::Move,
             intent::Kind::UseAbility(_)
@@ -515,13 +540,7 @@ impl Campaign {
             }
             intent::Kind::SetInitiative(s) => plain(self.set_initiative(is_gm, s))?,
             intent::Kind::EndEncounter(e) => plain(self.end_encounter(is_gm, e))?,
-            // Contract added for #218; handled in a later PR.
-            intent::Kind::Ping(_) => {
-                return Err(Rejection::new(
-                    "not_implemented",
-                    "pings are not handled yet",
-                ))
-            }
+            intent::Kind::Ping(p) => plain(self.ping(actor_user_id, p, now_ms))?,
         };
         let mut events = Vec::with_capacity(kinds.len());
         let mut warnings = Some(warnings);
@@ -537,6 +556,15 @@ impl Campaign {
                 warnings: warnings.take().unwrap_or_default(),
                 kind: Some(kind),
             };
+            if let Some(event::Kind::EncounterUpdated(u)) = event.kind.as_ref() {
+                if let Some(enc) = u.encounter.as_ref() {
+                    let copy = self.encounter_for_players(enc);
+                    let before = players_copies.insert(enc.encounter_id.clone(), copy.clone());
+                    if before.flatten() == copy {
+                        self.withheld_from_players.insert(event.seq);
+                    }
+                }
+            }
             self.log.push(event.clone());
             events.push(event);
         }
@@ -591,6 +619,10 @@ impl Campaign {
         }
         self.log.drain(..excess);
         let oldest = self.log.first().map_or(u64::MAX, |e| e.seq);
+        // A pruned seq can no longer be replayed, and a live socket that far
+        // behind (MAX_LOG_EVENTS > BROADCAST_CAPACITY) has already been closed
+        // for lagging. Revisit if either limit changes.
+        self.withheld_from_players.retain(|seq| *seq >= oldest);
         let dropped = self.groups.partition_point(|g| g.first_seq < oldest);
         self.groups.drain(..dropped);
     }
@@ -601,7 +633,9 @@ impl Campaign {
     /// leak), `unknown_token` (GM), `no_creature`, `unknown_ability`,
     /// `too_many_targets` (more than [`MAX_TARGETS`] ids), `duplicate_target`
     /// (an id more often than the ability has attack steps, at least once),
-    /// `unknown_target`, then the engine's `no_targets` / `not_implemented`,
+    /// then for a levelled spell `bad_slot_level` and `over_target_limit`
+    /// (ADR 0020, [`plan_cast`]; the GM too), `unknown_target`, then the
+    /// engine's `no_targets` / `not_implemented`,
     /// then `rng_unavailable`. A dice error in the ability's own data is
     /// reported as `not_implemented`: the client's request was fine.
     fn use_ability(
@@ -676,6 +710,13 @@ impl Campaign {
                 ));
             }
         }
+        // A levelled spell (ADR 0020): the slot level, a slot of that level
+        // with uses left, and the target limit at that level, before any
+        // target lookup or roll. The GM is not exempt. `source` carries the
+        // token's live pools. Other abilities keep 0005's warnings.
+        if let Err(e) = plan_cast(ability, &source, u.slot_level, u.target_token_ids.len()) {
+            return Err(Rejection::new(e.code(), e.to_string()));
+        }
         // Targets, in the order listed. A hidden token is unknown to a player.
         let mut targets: Vec<(Token, Creature)> = Vec::with_capacity(u.target_token_ids.len());
         for id in &u.target_token_ids {
@@ -712,7 +753,7 @@ impl Campaign {
             .find(|e| e.scene_id == source_token.scene_id);
         let turn = encounter.map(|e| (e.encounter_id.as_str(), e.round));
         let mode = RollMode::try_from(u.mode).unwrap_or(RollMode::Unspecified);
-        let resolved = resolve_ability(
+        let resolved = resolve_ability_at(
             &source_token,
             &source,
             &u.ability_id,
@@ -720,6 +761,7 @@ impl Campaign {
             &grid,
             mode,
             turn,
+            u.slot_level,
             rng,
         )
         .map_err(|e| match e {
@@ -727,6 +769,10 @@ impl Campaign {
             ResolveError::NoTargets => Rejection::new("no_targets", e.to_string()),
             ResolveError::NotImplemented | ResolveError::Dice(_) => {
                 Rejection::new("not_implemented", e.to_string())
+            }
+            // Already refused above by plan_cast; kept for completeness.
+            ResolveError::BadSlotLevel | ResolveError::OverTargetLimit => {
+                Rejection::new(e.code(), e.to_string())
             }
         })?;
         // Checked after rolling and before any state change: a failed
@@ -1154,6 +1200,19 @@ impl Campaign {
         ))
     }
 
+    /// `MoveTokenIntent`. Order of refusals: `not_permitted` (a player naming
+    /// an uncontrolled, hidden or missing token) or `unknown_token` (the GM
+    /// naming a missing one), `not_your_turn`, `empty_path`, `path_too_long`,
+    /// `bad_coordinate`, `unknown_level`.
+    ///
+    /// `not_your_turn` (#208, ADR 0018): a player's token that a running
+    /// encounter lists as a combatant moves only while it is the current
+    /// combatant in that player's copy of the encounter
+    /// ([`Campaign::turn_token_for`]). While a combatant hidden from players
+    /// has the turn, no player combatant moves. Tokens no encounter lists
+    /// move freely, and the GM is never checked. Assumes a seed encounter's
+    /// `turn_index` points at a combatant; if not, every player combatant in
+    /// it is refused.
     fn move_token(&mut self, actor: &str, is_gm: bool, m: MoveTokenIntent) -> Outcome {
         let idx = self.tokens.iter().position(|t| t.token_id == m.token_id);
         let idx = match idx {
@@ -1174,6 +1233,27 @@ impl Campaign {
             }
             None => return Err(Rejection::not_permitted()),
         };
+        if !is_gm {
+            let viewer = crate::view::Viewer {
+                user_id: actor.to_string(),
+                role: Role::Player,
+            };
+            // At most one encounter lists a token: combatants are on the
+            // encounter's scene, a scene has one encounter, and a move never
+            // changes scene_id. (Seed encounters are not validated.)
+            if let Some(enc) = self
+                .encounters
+                .iter()
+                .find(|e| e.combatants.iter().any(|c| c.token_id == m.token_id))
+            {
+                if self.turn_token_for(enc, &viewer) != Some(m.token_id.as_str()) {
+                    return Err(Rejection::new(
+                        "not_your_turn",
+                        "it is not this token's turn",
+                    ));
+                }
+            }
+        }
         if m.path.is_empty() {
             return Err(Rejection::new("empty_path", "path has no waypoints"));
         }
@@ -1433,7 +1513,9 @@ impl Campaign {
     /// bonus 0), then `EncounterUpdated`: round 1, turn 0, sorted by
     /// initiative (higher first), then `initiative_bonus` (higher first), then
     /// list order. Ids are minted only after the entropy check. No turn-start
-    /// effects run for the first combatant.
+    /// effects run for the first combatant. Each roll is `GmOnly` for a
+    /// hidden token and `Public` otherwise (#207, ADR 0019); players get
+    /// their copy of the encounter (see `view.rs`).
     fn start_encounter(
         &mut self,
         actor: &str,
@@ -1489,7 +1571,6 @@ impl Campaign {
 
         // Roll everything, then check entropy before any state change.
         let d20 = Expr::parse("1d20").expect("1d20 parses");
-        let any_hidden = tokens.iter().any(|t| t.hidden);
         let mut pending: Vec<(String, i32, RollResult)> = Vec::with_capacity(tokens.len());
         for t in &tokens {
             let creature = self
@@ -1498,9 +1579,8 @@ impl Campaign {
                 .find(|c| !t.creature_id.is_empty() && c.creature_id == t.creature_id);
             let bonus = creature.map_or(0, |c| c.initiative_bonus);
             let rolled = dice::roll(&d20, RollMode::Normal, rng);
-            // One hidden combatant makes the whole encounter invisible to
-            // players, so no initiative roll reaches them (#133).
-            let visibility = if any_hidden {
+            // A hidden combatant's roll is the GM's alone (#207).
+            let visibility = if t.hidden {
                 RollVisibility::GmOnly
             } else {
                 RollVisibility::Public
@@ -1574,8 +1654,10 @@ impl Campaign {
 
     /// `EndTurnIntent` (GM, or a player controlling the current combatant's
     /// visible token). Order of refusals: `unknown_encounter` (GM) or
-    /// `not_permitted` (a player naming a missing or invisible encounter, or
-    /// not controlling the current token), then `rng_unavailable`. Events:
+    /// `not_permitted` (a player naming a missing encounter or one whose
+    /// combatants are all hidden, or not controlling the current token, which
+    /// includes every hidden combatant's turn, with the same message), then
+    /// `rng_unavailable`. Events:
     /// `EncounterUpdated`, a `TokenUpserted` per token whose timers ended,
     /// then the recharge `DiceRolled`s and one `TokenUpserted` of the token
     /// whose turn starts, if one of its spent abilities recharged.
@@ -1658,10 +1740,7 @@ impl Campaign {
         let mut recharged = start_token.map(|t| t.recharge_spent_ability_ids.clone());
         if let (Some(spent), Some(sheet), Some(token)) = (recharged.as_mut(), sheet, start_token) {
             let d6 = Expr::parse("1d6").expect("1d6 parses");
-            let visibility = if hidden
-                || sheet.owner_user_id.is_empty()
-                || !self.encounter_visible_to_players(&enc)
-            {
+            let visibility = if hidden || sheet.owner_user_id.is_empty() {
                 RollVisibility::GmOnly
             } else {
                 RollVisibility::Public
@@ -1863,6 +1942,62 @@ impl Campaign {
             vec![event::Kind::ChatPosted(ChatPosted {
                 user_id: actor.to_string(),
                 text: trimmed.to_string(),
+            })],
+        ))
+    }
+
+    /// `PingIntent` (#218): any GM or player (`apply` already refused
+    /// spectators with `not_permitted`). Order of refusals: `unknown_level`
+    /// (no scene has that level), `bad_coordinate` (no position, or not
+    /// finite and within [`MAX_COORDINATE`]), `ping_throttled` (the sender
+    /// already has [`PING_BURST`] accepted pings in the last
+    /// [`PING_WINDOW_MS`]). The `Pinged` event belongs to the level's scene;
+    /// it changes no token, creature or encounter, so it is not undoable and
+    /// not part of `Snapshot.history`.
+    fn ping(&mut self, actor: &str, p: PingIntent, now_ms: i64) -> Outcome {
+        let Some(scene) = self
+            .scenes
+            .iter()
+            .find(|s| s.levels.iter().any(|l| l.level_id == p.level_id))
+        else {
+            return Err(Rejection::new(
+                "unknown_level",
+                format!("no level {:?}", p.level_id),
+            ));
+        };
+        let scene_id = scene.scene_id.clone();
+        let in_range = |v: f32| v.is_finite() && v.abs() <= MAX_COORDINATE;
+        let position = match p.position {
+            Some(v) if in_range(v.x) && in_range(v.y) => v,
+            _ => {
+                return Err(Rejection::new(
+                    "bad_coordinate",
+                    format!("the position must be finite and within {MAX_COORDINATE} units"),
+                ))
+            }
+        };
+        // A clock that steps back counts the later stamps as recent.
+        let recent = |t: &i64| now_ms.saturating_sub(*t) < PING_WINDOW_MS;
+        let count = self
+            .recent_pings
+            .get(actor)
+            .map_or(0, |ts| ts.iter().filter(|t| recent(t)).count());
+        if count >= PING_BURST {
+            return Err(Rejection::new(
+                "ping_throttled",
+                format!("at most {PING_BURST} pings per {PING_WINDOW_MS} ms"),
+            ));
+        }
+
+        // Validated: record it.
+        let stamps = self.recent_pings.entry(actor.to_string()).or_default();
+        stamps.retain(recent);
+        stamps.push(now_ms);
+        Ok((
+            scene_id,
+            vec![event::Kind::Pinged(Pinged {
+                level_id: p.level_id,
+                position: Some(position),
             })],
         ))
     }

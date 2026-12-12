@@ -188,6 +188,15 @@ describe('re-roll', () => {
 		);
 	});
 
+	it('sends the same cast level again, so a re-roll spends the same slot (#210)', () => {
+		rememberUse('i-3', { ...use, slotLevel: 2 });
+		const again = buildUseAgainKind(rememberedUse('i-3')!);
+		expect(again.case === 'useAbility' && again.value.slotLevel).toBe(2);
+		rememberUse('i-4', use);
+		const own = buildUseAgainKind(rememberedUse('i-4')!);
+		expect(own.case === 'useAbility' && own.value.slotLevel).toBe(0);
+	});
+
 	it('keeps its own copy, so later changes to the list do not change it', () => {
 		const targets = ['a'];
 		rememberUse('i-2', { ...use, targetTokenIds: targets });

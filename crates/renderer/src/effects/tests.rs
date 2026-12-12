@@ -495,7 +495,7 @@ fn every_effect_is_short() {
     o.dropped_to_zero = true;
     let res = resolution("r", "src", vec![o, outcome("near", HitOutcome::Hit, None)]);
     for i in plan_on(&board(), &res) {
-        assert!((250.0..=1200.0).contains(&i.duration_ms), "{i:?}");
+        assert!((250.0..=1420.0).contains(&i.duration_ms), "{i:?}");
     }
 }
 
@@ -556,6 +556,104 @@ fn concurrent_instances_are_capped() {
 }
 
 #[test]
+fn held_effects_do_not_draw_or_expire_and_start_late_on_release() {
+    let b = board();
+    let res = resolution("r", "src", vec![outcome("far", HitOutcome::Hit, None)]);
+    let mut fx = Effects::default();
+    fx.set_held(true, NOW);
+    feed(&mut fx, &b, &res, NOW);
+    let planned = fx.instances()[0].start_ms;
+    assert!(fx.is_active());
+    assert!(fx.quads_at(planned + 100.0).is_empty());
+    // A long hold: pruning leaves it alone.
+    fx.prune(NOW + 60_000.0);
+    assert_eq!(fx.instances().len(), 1);
+    fx.set_held(false, NOW + 3000.0);
+    assert_eq!(fx.instances()[0].start_ms, planned + 3000.0);
+    assert!(fx.instances()[0].held_from.is_none());
+    assert!(!fx.quads_at(NOW + 3000.0 + 100.0).is_empty());
+    // Ones well under way are not stopped by a hold.
+    let later = NOW + 3000.0 + HOLD_GRACE_MS + 50.0;
+    fx.set_held(true, later);
+    assert!(fx.instances()[0].held_from.is_none());
+    assert!(!fx.quads_at(later).is_empty());
+}
+
+#[test]
+fn a_hold_just_after_the_event_catches_its_effects() {
+    // The real order: the event plans its effects, then the host raises the
+    // hold a few ms later when its dice start.
+    let b = board();
+    let res = resolution(
+        "r",
+        "src",
+        vec![
+            outcome("near", HitOutcome::Hit, None),
+            outcome("other", HitOutcome::Hit, None),
+        ],
+    );
+    let mut fx = Effects::default();
+    feed(&mut fx, &b, &res, NOW);
+    let planned: Vec<f64> = fx.instances().iter().map(|i| i.start_ms).collect();
+    assert!(planned.iter().any(|&s| s > NOW), "staggered or follow-up");
+    fx.set_held(true, NOW + 5.0);
+    assert!(fx.instances().iter().all(|i| i.held_from.is_some()));
+    assert!(fx.quads_at(NOW + 5.0).is_empty());
+    assert!(fx.quads_at(NOW + 200.0).is_empty());
+    fx.prune(NOW + 60_000.0);
+    assert_eq!(fx.instances().len(), planned.len());
+    let release = NOW + 3000.0;
+    fx.set_held(false, release);
+    let started: Vec<f64> = fx.instances().iter().map(|i| i.start_ms).collect();
+    // The first starts at the release; the rest keep their spacing.
+    for (s, p) in started.iter().zip(&planned) {
+        assert_eq!(*s, p + (release - NOW));
+    }
+    assert_eq!(started.iter().cloned().fold(f64::MAX, f64::min), release);
+    assert!(!fx.quads_at(release + 50.0).is_empty());
+}
+
+#[test]
+fn a_hold_leaves_an_event_well_under_way_alone_follow_ups_included() {
+    let b = board();
+    let mut o = outcome("far", HitOutcome::Hit, None);
+    o.dropped_to_zero = true;
+    let res = resolution("r", "src", vec![o]);
+    let mut fx = Effects::default();
+    feed(&mut fx, &b, &res, NOW);
+    let planned: Vec<f64> = fx.instances().iter().map(|i| i.start_ms).collect();
+    let later = NOW + HOLD_GRACE_MS + 50.0;
+    assert!(
+        planned.iter().any(|&s| s > later),
+        "a follow-up not yet begun"
+    );
+    fx.set_held(true, later);
+    assert!(fx.instances().iter().all(|i| i.held_from.is_none()));
+    assert!(!fx.quads_at(later).is_empty());
+    fx.set_held(false, NOW + 5000.0);
+    let after: Vec<f64> = fx.instances().iter().map(|i| i.start_ms).collect();
+    assert_eq!(after, planned);
+}
+
+#[test]
+fn held_effects_count_against_the_cap_and_an_undo_drops_them() {
+    let b = board();
+    let mut fx = Effects::default();
+    fx.set_held(true, NOW);
+    for n in 0..50 {
+        let res = resolution(
+            &format!("r{n}"),
+            "src",
+            vec![outcome("far", HitOutcome::Hit, None)],
+        );
+        feed(&mut fx, &b, &res, NOW);
+    }
+    assert_eq!(fx.instances().len(), MAX_INSTANCES);
+    fx.on_undone(9, NOW + 10_000.0);
+    assert!(fx.instances().is_empty());
+}
+
+#[test]
 fn disabled_plays_nothing_and_stops_what_plays() {
     let b = board();
     let mut fx = Effects::default();
@@ -613,6 +711,80 @@ fn late_events_count_as_replays() {
     assert!(fx.observe(52_500, 55_000.0));
     // Events without a time are taken as live.
     assert!(fx.observe(0, 60_000.0));
+}
+
+#[test]
+fn the_replay_base_rises_slowly_and_resets() {
+    let mut fx = Effects::default();
+    // Base lag 1 s.
+    assert!(fx.observe(50_000, 51_000.0));
+    // The lag jumps by 10 s (a clock step): first a replay...
+    assert!(!fx.observe(60_000, 71_000.0));
+    // ...but after several minutes of idle host time the base has caught up.
+    assert!(fx.observe(600_000, 611_000.0));
+    // A replay burst right after still counts as old.
+    assert!(!fx.observe(550_000, 611_100.0));
+    // A reset (new snapshot) takes the next event as the base at once.
+    let mut fx = Effects::default();
+    assert!(fx.observe(50_000, 51_000.0));
+    fx.reset_lag();
+    assert!(fx.observe(60_000, 71_000.0));
+    assert!(!fx.observe(40_000, 71_100.0));
+}
+
+#[test]
+fn a_quiet_spell_does_not_raise_the_base_before_a_resume_burst() {
+    let mut fx = Effects::default();
+    // Base lag 1 s, then five quiet minutes, then a resume delivers a missed
+    // event that is 10 s old: it is history, not news.
+    assert!(fx.observe(50_000, 51_000.0));
+    assert!(!fx.observe(341_000, 351_000.0));
+    // After ten quiet minutes, still so.
+    let mut fx = Effects::default();
+    assert!(fx.observe(50_000, 51_000.0));
+    assert!(!fx.observe(641_000, 651_000.0));
+    // The burst right behind it stays old too.
+    assert!(!fx.observe(641_500, 651_100.0));
+}
+
+#[test]
+fn repeated_high_lags_still_catch_up_after_a_clock_step() {
+    let mut fx = Effects::default();
+    assert!(fx.observe(50_000, 51_000.0));
+    // The lag steps up by 10 s; an event every minute.
+    let mut live = false;
+    for i in 1..=12 {
+        let now = 51_000.0 + f64::from(i) * 60_000.0;
+        live = fx.observe(now as i64 - 11_000, now);
+        if live {
+            break;
+        }
+    }
+    assert!(live, "the base never caught up");
+}
+
+#[test]
+fn slash_and_impact_are_long_enough_to_read() {
+    assert_eq!(SLASH_MS, 400.0);
+    assert_eq!(IMPACT_MS, 650.0);
+    assert_eq!(CRIT_IMPACT_MS, 900.0);
+    let out = plan_on(
+        &board(),
+        &resolution(
+            "r",
+            "src",
+            vec![outcome("near", HitOutcome::Hit, Some(DamageType::Slashing))],
+        ),
+    );
+    assert_eq!(out[0].duration_ms, SLASH_MS + IMPACT_MS);
+}
+
+#[test]
+fn physical_damage_is_a_strong_colour_not_near_white() {
+    let c = damage_color(DamageType::Slashing as i32);
+    assert_eq!(c, PHYSICAL_COLOR);
+    assert!(c[2] < 0.5, "warm, with little blue");
+    assert!(c[2] < c[0] - 0.4);
 }
 
 #[test]
@@ -678,4 +850,105 @@ fn hostile_numbers_do_not_panic_or_leak_nan() {
             }
         }
     }
+}
+
+#[test]
+fn the_impact_burst_is_bigger_than_the_old_one() {
+    let res = resolution(
+        "r",
+        "src",
+        vec![outcome("far", HitOutcome::Hit, Some(DamageType::Fire))],
+    );
+    let out = plan_on(&board(), &res);
+    let (radius, _) = peak_glow(&out[0]);
+    // The old burst peaked at 1.3 x the larger of token radius and 0.3 cell.
+    assert!(radius > CELL * 0.3 * 1.3 * 1.2, "{radius}");
+}
+
+#[test]
+fn the_slash_has_a_hot_core() {
+    let out = plan_on(
+        &board(),
+        &resolution(
+            "r",
+            "src",
+            vec![outcome("near", HitOutcome::Hit, Some(DamageType::Slashing))],
+        ),
+    );
+    let quads = out[0].quads_at(out[0].start_ms + 50.0);
+    assert!(quads.iter().any(|q| q.shape == GlowShape::Glow));
+    assert!(quads.iter().any(|q| q.shape == GlowShape::Arc));
+}
+
+// -------------------------------------------------------------------- pings
+
+const PINK: Color = [0.9, 0.3, 0.6, 1.0];
+
+#[test]
+fn a_ping_grows_two_rings_in_its_colour_then_ends() {
+    let mut fx = Effects::default();
+    fx.on_ping(Pt::new(300.0, 200.0), PINK, CELL, NOW, 7, true);
+    assert!(fx.is_active());
+    let inst = &fx.instances()[0];
+    assert_eq!(
+        inst.kind,
+        Kind::Ping {
+            at: Pt::new(300.0, 200.0)
+        }
+    );
+    assert_eq!(inst.duration_ms, PING_MS);
+    let rings = |t: f64| -> Vec<Quad> {
+        fx.quads_at(t)
+            .into_iter()
+            .filter(|q| q.shape == GlowShape::Ring)
+            .collect()
+    };
+    // One ring at first, two once the second has started; all in the colour,
+    // centred on the spot and drawn over the map, not added to it.
+    assert_eq!(rings(NOW + 10.0).len(), 1);
+    let both = rings(NOW + PING_MS * 0.5);
+    assert_eq!(both.len(), 2);
+    for q in &both {
+        assert_eq!(q.center, Pt::new(300.0, 200.0));
+        assert_eq!(&q.color[..3], &PINK[..3]);
+        assert!(!q.additive);
+        assert!((q.half_len - CELL * PING_RADIUS_CELLS).abs() < 1e-9);
+    }
+    // The first ring grows and fades.
+    let early = rings(NOW + 50.0)[0];
+    let later = rings(NOW + PING_MS * 0.6)[0];
+    assert!(later.param > early.param);
+    assert!(later.color[3] < early.color[3]);
+    fx.prune(NOW + PING_MS);
+    assert!(!fx.is_active());
+}
+
+#[test]
+fn a_replayed_or_disabled_ping_plays_nothing() {
+    let mut fx = Effects::default();
+    fx.on_ping(Pt::new(1.0, 1.0), PINK, CELL, NOW, 7, false);
+    assert!(!fx.is_active());
+    fx.set_enabled(false);
+    fx.on_ping(Pt::new(1.0, 1.0), PINK, CELL, NOW, 8, true);
+    assert!(!fx.is_active());
+    fx.set_enabled(true);
+    fx.on_ping(Pt::new(f64::NAN, 1.0), PINK, CELL, NOW, 9, true);
+    fx.on_ping(Pt::new(1.0, 1.0), PINK, CELL, f64::INFINITY, 9, true);
+    assert!(!fx.is_active());
+}
+
+#[test]
+fn pings_count_against_the_cap_and_wait_while_held() {
+    let mut fx = Effects::default();
+    for n in 0..50 {
+        fx.on_ping(Pt::new(1.0, 1.0), PINK, CELL, NOW, n, true);
+    }
+    assert_eq!(fx.instances().len(), MAX_INSTANCES);
+
+    let mut fx = Effects::default();
+    fx.set_held(true, NOW);
+    fx.on_ping(Pt::new(1.0, 1.0), PINK, CELL, NOW, 1, true);
+    assert!(fx.quads_at(NOW + 100.0).is_empty());
+    fx.set_held(false, NOW + 2000.0);
+    assert!(!fx.quads_at(NOW + 2100.0).is_empty());
 }

@@ -7,7 +7,14 @@ import {
 	RollMode,
 	ServerMessageSchema
 } from '@tomeandtile/contracts';
-import { decodeServerMessage, encodeHello, encodeIntent, encodeMediaTokenRequest } from './codec';
+import {
+	decodeClientMessage,
+	decodeServerMessage,
+	encodeHello,
+	encodeIntent,
+	encodeMediaTokenRequest,
+	encodeNotSent
+} from './codec';
 import { snapshotMessage } from './testing';
 
 describe('encoding', () => {
@@ -74,5 +81,27 @@ describe('decodeServerMessage', () => {
 	it('returns null for a truncated message', () => {
 		const bytes = toBinary(ServerMessageSchema, snapshotMessage(9n));
 		expect(decodeServerMessage(bytes.slice(0, 3))).toBeNull();
+	});
+});
+
+describe('frames the map keeps to itself (#208)', () => {
+	it('decodes an intent frame going up, and returns null for bad bytes', () => {
+		const kind = {
+			case: 'chat' as const,
+			value: create(ChatIntentSchema, { text: 'hi' })
+		};
+		const msg = decodeClientMessage(encodeIntent('id-9', kind));
+		expect(msg?.kind.case).toBe('intent');
+		if (msg?.kind.case !== 'intent') return;
+		expect(msg.kind.value.clientIntentId).toBe('id-9');
+		expect(decodeClientMessage(new Uint8Array([0xff, 0xff, 0xff]))).toBeNull();
+	});
+
+	it('encodes a refusal for an intent that was not sent', () => {
+		const msg = decodeServerMessage(encodeNotSent('ci-1', 'not_your_turn'));
+		expect(msg?.kind.case).toBe('intentRejected');
+		if (msg?.kind.case !== 'intentRejected') return;
+		expect(msg.kind.value.clientIntentId).toBe('ci-1');
+		expect(msg.kind.value.code).toBe('not_your_turn');
 	});
 });
