@@ -94,7 +94,8 @@ Each part says who talks, what they do, what they say, and what to do if it goes
 - **Do:** he picks Cinderkite 1 as the target: clicks it on the map, or chooses it in the list. He presses **Confirm**.
 - **Show:** a result card in Chat: the attack roll, hit or miss, then damage. The Cinderkite's health ring changes.
 - **Say:** "The card says what happened in plain words, and every number is the server's."
-- **Do (the save):** Adrian casts **Sacred Flame** with **Bronna** on a Cinderkite (a DEX save, 60 feet). Bronna is Adrian's token. The Cinderkite makes the saving throw.
+- **Do (the save):** Adrian casts **Sacred Flame** with **Bronna** on **Cinderkite 1** (a DEX save, 60 feet). Bronna is Adrian's token, at (1,3) in the west room. Cinderkite 1 is about 45 feet away; Cinderkite 2 is about 75 feet away, out of range. The Cinderkite makes the saving throw. It is not Bronna's turn, and that is fine: only moves wait for your turn.
+- **If Cinderkite 1 is already down** (the Longsword can drop it): no other monster is in range from where Bronna stands (the Hexer is about 95 feet away). Henry drags **Cinderkite 2** into the nave next to Aldric, for example to (10,3), about 45 feet from Bronna. The GM can move any token at any time. Then Adrian targets Cinderkite 2.
 - **Do not** use the Hexer's *Hex Bolt* or the Seer's *Mind Lash* for the save: they are attack rolls, not saves. And do not use the Seer's *Dread Pulse*: it is a real save, but a DC 16, 8d6 cone that would likely drop the party.
 - **Show:** the save result on the card, and the health ring on the Cinderkite.
 - **If a roll goes strangely:** that is fine to show. Henry uses **Undo** (next part).
