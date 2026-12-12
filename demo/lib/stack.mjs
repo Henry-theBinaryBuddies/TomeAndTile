@@ -31,22 +31,52 @@ function portOpen(port) {
 	});
 }
 
-async function waitForPort(port, child, what, timeoutMs) {
+const IS_WINDOWS = process.platform === 'win32';
+
+/**
+ * Keep the last lines a child writes to stderr, to show if it fails to start. Only the server
+ * (RUST_LOG=warn, no secrets in its environment) and vite write here.
+ */
+function keepTail(child, lines = 40) {
+	const tail = [];
+	let partial = '';
+	child.stderr.setEncoding('utf8');
+	child.stderr.on('data', (chunk) => {
+		const parts = (partial + chunk).split(/\r?\n/);
+		partial = parts.pop() ?? '';
+		tail.push(...parts.filter((l) => l.trim() !== ''));
+		if (tail.length > lines) tail.splice(0, tail.length - lines);
+	});
+	return () => [...tail, partial].filter((l) => l.trim() !== '').join('\n');
+}
+
+async function waitForPort(port, child, what, timeoutMs, tail) {
+	const why = () => {
+		const text = tail();
+		return text ? `; its last output:\n${text}` : '';
+	};
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
-		if (child.exitCode !== null) throw new Error(`${what} exited early (code ${child.exitCode})`);
+		if (child.exitCode !== null) throw new Error(`${what} exited early (code ${child.exitCode})${why()}`);
 		if (await portOpen(port)) return;
 		await new Promise((r) => setTimeout(r, 300));
 	}
-	throw new Error(`${what} did not start listening on ${HOST}:${port} in time`);
+	throw new Error(`${what} did not start listening on ${HOST}:${port} in time${why()}`);
 }
 
-/** Kill one process and its children, by exact process id. */
+/**
+ * Kill one process and its children, by exact process id. On macOS and Linux the children are
+ * started in their own process group (`detached`), so the whole group gets the signal.
+ */
 export function killTree(pid) {
 	if (!pid) return;
-	if (process.platform === 'win32') {
+	if (IS_WINDOWS) {
 		spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
-	} else {
+		return;
+	}
+	try {
+		process.kill(-pid, 'SIGTERM');
+	} catch {
 		try {
 			process.kill(pid, 'SIGTERM');
 		} catch {
@@ -134,22 +164,23 @@ export async function startStack(root) {
 	};
 
 	try {
-		const server = spawn(exe, [], { cwd: work, env: serverEnv, stdio: ['ignore', 'ignore', 'pipe'] });
+		const detached = !IS_WINDOWS; // its own process group, killed as a whole
+		const server = spawn(exe, [], { cwd: work, env: serverEnv, stdio: ['ignore', 'ignore', 'pipe'], detached });
 		children.push(server);
-		server.stderr.on('data', () => {}); // keep the pipe drained; the server logs nothing secret here
+		const serverTail = keepTail(server); // also keeps the pipe drained
 		log(`tt-server pid ${server.pid}, ws://${HOST}:${SERVER_PORT}/ws`);
-		await waitForPort(SERVER_PORT, server, 'tt-server', 60_000);
+		await waitForPort(SERVER_PORT, server, 'tt-server', 60_000, serverTail);
 
 		const webEnv = { ...process.env, VITE_TT_SOCKET_URL: `ws://${HOST}:${SERVER_PORT}/ws` };
 		const app = spawn(
 			process.execPath,
 			[vite, 'dev', '--port', String(WEB_PORT), '--strictPort', '--host', HOST],
-			{ cwd: web, env: webEnv, stdio: ['ignore', 'ignore', 'pipe'] }
+			{ cwd: web, env: webEnv, stdio: ['ignore', 'ignore', 'pipe'], detached }
 		);
 		children.push(app);
-		app.stderr.on('data', () => {});
+		const appTail = keepTail(app);
 		log(`vite pid ${app.pid}, http://${HOST}:${WEB_PORT}/`);
-		await waitForPort(WEB_PORT, app, 'vite', 60_000);
+		await waitForPort(WEB_PORT, app, 'vite', 60_000, appTail);
 	} catch (e) {
 		stop();
 		throw e;

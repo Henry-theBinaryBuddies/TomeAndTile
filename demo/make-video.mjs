@@ -28,10 +28,17 @@ async function main() {
 	if (!args.has('--record-only')) findFfmpeg(); // fail early, before recording
 	if (!args.has('--assemble-only')) {
 		const stack = await startStack(root);
-		const stopStack = () => stack.stop();
+		const stopStack = () => stack.stop(); // safe to call more than once
+		// Stop both programs however this process ends: Ctrl+C, a kill, or a crash (killTree is
+		// synchronous, so it also works in the 'exit' handler).
+		process.once('exit', stopStack);
 		process.once('SIGINT', () => {
 			stopStack();
 			process.exit(130);
+		});
+		process.once('SIGTERM', () => {
+			stopStack();
+			process.exit(143);
 		});
 		try {
 			await record({
