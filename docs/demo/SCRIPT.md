@@ -106,7 +106,7 @@ Each part says who talks, what they do, what they say, and what to do if it goes
 - **Show:** the condition on the sheet and on the token.
 - **Do:** Henry turns it off again from **Edit conditions**.
 - **Say:** "The GM sets conditions, and everyone sees them at once."
-- **Do not** promise a timer. Edit conditions only turns a condition on or off. A timed condition comes only from an ability's apply-effect step during an encounter, and no ability in the demo seed has one. (If we want to show a timer, someone first adds a timed effect to one seed ability. That is a contracts or seed change and needs its own issue.)
+- **Do not** show a timer here. Edit conditions only turns a condition on or off. A timed condition comes from an ability's apply-effect step during an encounter. The seed has one since #212: Mordecai's **Hold Person** paralyzes for 10 rounds, with concentration, on a failed DC 13 WIS save. Running out takes 10 rounds, so we do not show it; if asked, say the timer exists. Do not cast Hold Person on a Cinderkite: they are beasts, and Hold Person affects only humanoids (the engine does not check this). The only humanoid monster in the seed, the Hexer, is about 95 feet from Mordecai, beyond its 60 feet.
 - **If it goes wrong:** Henry removes the condition by hand and says so.
 
 ### 10:00 GM tools (Henry)
