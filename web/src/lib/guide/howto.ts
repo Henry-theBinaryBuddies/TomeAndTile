@@ -30,7 +30,7 @@ export interface HowTo {
 
 const MAP: HowToStep = {
 	lead: 'The map',
-	text: 'It is the big area in the middle. Scroll to zoom. Drag the background to look around.'
+	text: 'It is the big area in the middle. Scroll, or pinch on a touchpad, to zoom. Drag the background to look around. Hold a spot for half a second to ping it for everyone.'
 };
 
 const PHONE: HowToStep = {
@@ -45,7 +45,10 @@ export function howToPlay(role: Role): HowTo | null {
 			title: 'How to play',
 			steps: [
 				MAP,
-				{ lead: 'Move', text: 'Drag your token on the map to where you want it. The server checks the move.' },
+				{
+					lead: 'Move',
+					text: 'Drag your token on the map, or click it and use the arrow keys or W A S D. In a fight it moves only on its own turn.'
+				},
 				{
 					lead: 'Act',
 					text: 'Open Sheet, press an ability, then click a token on the map or pick one in the list. Press Confirm.'
@@ -69,12 +72,16 @@ export function howToPlay(role: Role): HowTo | null {
 					text: 'Open Tools to set the map picture, import a creature file and put a creature on the map.'
 				},
 				{
+					lead: 'Move tokens',
+					text: 'Drag any token, or click it and use the arrow keys or W A S D. You can move any token at any time.'
+				},
+				{
 					lead: 'Start a fight',
 					text: 'In Initiative, open Start an encounter and choose who is in it.'
 				},
 				{
 					lead: 'Run turns',
-					text: 'A strip at the top of the map says whose turn it is. Press End turn in Initiative when it is done.'
+					text: 'A strip at the top of the map says whose turn it is. In a fight, players move only on their own turn. Press End turn in Initiative when it is done.'
 				},
 				{
 					lead: 'Fix a mistake',

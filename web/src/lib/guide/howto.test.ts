@@ -29,6 +29,12 @@ describe('howToPlay', () => {
 		}
 	});
 
+	it('tells a player about the keys and that a fight moves only on their turn', () => {
+		const text = howToPlay(Role.PLAYER)!.steps.map((s) => `${s.lead} ${s.text}`).join(' ');
+		expect(text).toContain('arrow keys or W A S D');
+		expect(text).toContain('only on its own turn');
+	});
+
 	it('gives the GM the tools, the encounter and the undo steps', () => {
 		const text = howToPlay(Role.GM)!.steps.map((s) => `${s.lead} ${s.text}`).join(' ');
 		for (const word of ['Tools', 'Start an encounter', 'End turn', 'Undo']) {
@@ -36,9 +42,25 @@ describe('howToPlay', () => {
 		}
 	});
 
+	it('tells the GM they move any token, and players only on their turn', () => {
+		const text = howToPlay(Role.GM)!.steps.map((s) => `${s.lead} ${s.text}`).join(' ');
+		expect(text).toContain('arrow keys or W A S D');
+		expect(text).toContain('move any token at any time');
+		expect(text).toContain('players move only on their own turn');
+	});
+
+	it('explains zoom, pinch and the ping on the map for every role', () => {
+		for (const role of [Role.PLAYER, Role.GM, Role.SPECTATOR]) {
+			const map = howToPlay(role)!.steps.find((s) => s.lead === 'The map')!.text;
+			expect(map).toMatch(/Scroll/);
+			expect(map).toMatch(/pinch on a touchpad/);
+			expect(map).toMatch(/Hold a spot for half a second to ping it/);
+		}
+	});
+
 	it('does not tell a spectator to do what a spectator cannot', () => {
 		const text = howToPlay(Role.SPECTATOR)!.steps.map((s) => `${s.lead} ${s.text}`).join(' ');
-		expect(text).not.toMatch(/Drag your token|Confirm|End turn|Tools/);
+		expect(text).not.toMatch(/Drag your token|Drag any token|arrow keys|Confirm|End turn|Tools/);
 	});
 
 	it('uses the panel names that are on screen', () => {
