@@ -351,10 +351,42 @@ export interface AbilityView {
 	shape: TargetShape;
 	/** Number of attack steps, which decides how many targets are picked in order. */
 	attackSteps: number;
-	/** The most targets the ability normally has; 0 if the server did not say. */
+	/**
+	 * `Targeting.max_targets`: the most targets, at `spellLevel` for a levelled spell; 0 if the
+	 * server did not say. See `targetLimit` for the limit at the level it is cast at.
+	 */
 	maxTargets: number;
+	/** The spell's level, 1 to 9; 0 for anything that is not a levelled spell (ADR 0020). */
+	spellLevel: number;
+	/** How many more creatures for each slot level above `spellLevel` it is cast at. */
+	extraTargetsPerSlotLevel: number;
+	/**
+	 * The level it is cast at unless the person chooses another, as the server reads it: the N of
+	 * its own `spell_slot_N` or `pact_slot_N`, else `spellLevel`. 0 for anything that is not a
+	 * levelled spell.
+	 */
+	ownLevel: number;
+	/**
+	 * The slot levels this token can cast it at now, lowest first: a `spell_slot_N` or `pact_slot_N`
+	 * with uses left and N at least `spellLevel`. Empty for anything that is not a levelled spell,
+	 * and when this viewer cannot see the token's pools (see `liveState`).
+	 */
+	castLevels: number[];
+	/**
+	 * What "Cast at level" offers, lowest first, each with what it spends; empty when the choice is
+	 * not shown. It is shown only when more than one level can be cast and a higher level adds
+	 * targets: up-cast dice are not modelled, so a level that adds nothing would only cost a dearer
+	 * slot. The ability's own level is always one of the choices.
+	 */
+	levelChoices: LevelChoice[];
 	/** True while this token's recharge ability is spent. False when the viewer cannot see it. */
 	recharging: boolean;
+}
+
+export interface LevelChoice {
+	level: number;
+	/** "Spends a 2nd-level slot (1 of 2 left)." for this level. */
+	spendText: string;
 }
 
 const AREA_SHAPES = [
@@ -419,12 +451,68 @@ function rangeText(a: Ability): string {
 	}
 }
 
-/** How many targets the ability takes, in words. Empty when the server did not say. */
-function targetText(shape: TargetShape, attackSteps: number, maxTargets: number): string {
+/**
+ * How many targets the ability takes, in words, at its own level. Empty when the server did not
+ * say.
+ */
+function targetText(shape: TargetShape, attackSteps: number, limit: number): string {
 	if (shape !== TargetShape.CREATURES) return '';
 	if (attackSteps > 1) return `${attackSteps} attacks, one target each`;
-	if (maxTargets > 0) return `Up to ${maxTargets} ${maxTargets === 1 ? 'target' : 'targets'}`;
+	if (limit > 0) return `Up to ${limit} ${limit === 1 ? 'target' : 'targets'}`;
 	return '';
+}
+
+/**
+ * The most targets when cast at `castLevel`, worked out the same way as the server (ADR 0020), for
+ * display and for capping picks only; the server checks it again. `max_targets +
+ * extra_targets_per_slot_level x (cast level - spell_level)` for a levelled spell, `max_targets`
+ * for anything else. 0 (no limit known) for a multiattack (its picks follow its attack steps), for
+ * an area or self shape, and when `max_targets` is 0.
+ */
+export function targetLimit(
+	a: Pick<AbilityView, 'shape' | 'attackSteps' | 'maxTargets' | 'spellLevel' | 'extraTargetsPerSlotLevel'>,
+	castLevel: number
+): number {
+	if (a.shape !== TargetShape.CREATURES && a.shape !== TargetShape.UNSPECIFIED) return 0;
+	if (a.attackSteps > 1 || a.maxTargets <= 0) return 0;
+	if (a.spellLevel === 0 || castLevel <= a.spellLevel) return a.maxTargets;
+	return a.maxTargets + a.extraTargetsPerSlotLevel * (castLevel - a.spellLevel);
+}
+
+/** The level a levelled spell is cast at when no level is chosen: the server's rule. */
+function ownLevel(a: Ability): number {
+	if (a.spellLevel === 0) return 0;
+	return parseSlotKey(a.resourceKey)?.level ?? a.spellLevel;
+}
+
+/** Slots one cast takes: an amount that was not stated is one slot, as on the server. */
+function slotsPerCast(a: Ability): number {
+	return Math.max(a.resourceAmount, 1);
+}
+
+/** The token's slot levels this levelled spell can be cast at now (see `AbilityView.castLevels`). */
+function castLevels(a: Ability, live: LiveState | undefined): number[] {
+	if (a.spellLevel === 0 || !live?.resources) return [];
+	const levels = new Set<number>();
+	for (const pool of live.resources) {
+		const slot = parseSlotKey(pool.key);
+		if (slot && slot.level >= a.spellLevel && pool.current >= slotsPerCast(a)) levels.add(slot.level);
+	}
+	return [...levels].sort((x, y) => x - y);
+}
+
+/**
+ * The pool the server spends for a cast at `level`: the ability's own family first (pact if its
+ * key is a pact slot, else spell), then the other, the first with enough uses left.
+ */
+function slotPoolAt(a: Ability, level: number, live: LiveState | undefined) {
+	const pact = parseSlotKey(a.resourceKey)?.pact ?? false;
+	const keys = pact ? [`pact_slot_${level}`, `spell_slot_${level}`] : [`spell_slot_${level}`, `pact_slot_${level}`];
+	for (const key of keys) {
+		const pool = live?.resources?.find((r) => r.key === key && r.current >= slotsPerCast(a));
+		if (pool) return pool;
+	}
+	return undefined;
 }
 
 function resourceText(a: Ability, creature: Creature, live: LiveState | undefined): string {
@@ -489,6 +577,32 @@ export function abilityView(a: Ability, creature: Creature, live?: LiveState): A
 		kind = 'unsupported';
 		note = 'This ability has no target type yet.';
 	}
+	const limits = {
+		shape,
+		attackSteps,
+		maxTargets: a.targeting?.maxTargets ?? 0,
+		spellLevel: a.spellLevel,
+		extraTargetsPerSlotLevel: a.targeting?.extraTargetsPerSlotLevel ?? 0
+	};
+	const own = ownLevel(a);
+	const levels = castLevels(a, live);
+	const spendText = parseSlotKey(a.resourceKey)
+		? slotUseText(a, parseSlotKey(a.resourceKey)!, 'Spends', creature, live, false)
+		: '';
+	const offered =
+		levels.length > 1 && limits.extraTargetsPerSlotLevel > 0 && targetLimit(limits, own) > 0
+			? [...new Set([own, ...levels])].sort((x, y) => x - y)
+			: [];
+	const levelChoices = offered.map((level): LevelChoice => {
+		if (level === own) return { level, spendText };
+		const pool = slotPoolAt(a, level, live);
+		const slot = pool ? parseSlotKey(pool.key) : null;
+		return {
+			level,
+			spendText:
+				pool && slot ? `Spends ${slotPhrase(slot, a.resourceAmount)} (${pool.current} of ${pool.max} left).` : ''
+		};
+	});
 	return {
 		abilityId: a.abilityId,
 		name: a.name.trim() || UNKNOWN,
@@ -497,15 +611,14 @@ export function abilityView(a: Ability, creature: Creature, live?: LiveState): A
 		kind,
 		note,
 		rangeText: rangeText(a),
-		targetText: targetText(shape, attackSteps, a.targeting?.maxTargets ?? 0),
+		targetText: targetText(shape, attackSteps, targetLimit(limits, own)),
 		resourceText: resourceText(a, creature, live),
-		spendText: parseSlotKey(a.resourceKey)
-			? slotUseText(a, parseSlotKey(a.resourceKey)!, 'Spends', creature, live, false)
-			: '',
+		spendText,
 		stepLines: a.steps.map(stepLine),
-		shape,
-		attackSteps,
-		maxTargets: a.targeting?.maxTargets ?? 0,
+		...limits,
+		ownLevel: own,
+		castLevels: levels,
+		levelChoices,
 		recharging: live?.rechargeSpentIds.includes(a.abilityId) ?? false
 	};
 }

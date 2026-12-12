@@ -17,13 +17,18 @@
 		keepTargeting,
 		limitWarning,
 		liveState,
+		ordinal,
 		pickCount,
+		pickHint,
 		pickToken,
+		picksFull,
 		picksTargets,
 		removePick,
 		selectActingToken,
 		selectCreature,
 		selectedChoice,
+		sentSlotLevel,
+		setCastLevel,
 		setMode,
 		sheetChoices,
 		sheetSelection,
@@ -96,12 +101,15 @@
 	// Kept in a shared store, not here: the map adds picks too, and on a phone this panel is
 	// closed (unmounted) while the person taps the map.
 	const targeting = $derived($targetingSession?.state ?? null);
-	// What the ability being aimed will spend, read from the current list so it follows an update.
-	const spendText = $derived(
-		targeting
-			? (groups.flatMap((g) => g.abilities).find((a) => a.abilityId === targeting.abilityId)?.spendText ?? '')
-			: ''
-	);
+	// What the ability being aimed will spend at the chosen level, read from the current list so it
+	// follows an update.
+	const spendText = $derived.by(() => {
+		if (!targeting) return '';
+		const aimed = groups.flatMap((g) => g.abilities).find((a) => a.abilityId === targeting.abilityId);
+		if (!aimed) return '';
+		if (targeting.castLevel === aimed.ownLevel) return aimed.spendText;
+		return aimed.levelChoices.find((c) => c.level === targeting.castLevel)?.spendText ?? '';
+	});
 	let startedFrom = '';
 	let wasTargeting = false;
 	let sentId = $state<string | null>(null);
@@ -164,7 +172,8 @@
 			sourceTokenId: actingId,
 			abilityId: targeting.abilityId,
 			targetTokenIds: picksTargets(targeting) ? [...targeting.picks] : [],
-			mode: targeting.mode
+			mode: targeting.mode,
+			slotLevel: sentSlotLevel(targeting)
 		});
 		stop();
 	}
@@ -241,20 +250,34 @@
 			>
 				<h3 id="targeting-title">{targeting.abilityName}</h3>
 
+				{#if targeting.levelChoices.length > 1}
+					<label class="picker">
+						<span>Cast at level</span>
+						<select
+							value={String(targeting.castLevel)}
+							onchange={(e) => {
+								const level = Number(e.currentTarget.value);
+								updateTargeting((t) => setCastLevel(t, level));
+							}}
+						>
+							{#each targeting.levelChoices as level (level)}
+								<option value={String(level)}>{ordinal(level)}</option>
+							{/each}
+						</select>
+					</label>
+				{/if}
+
 				{#if picksTargets(targeting)}
-					<p class="hint">
-						{targeting.ordered
-							? `Pick a target for each attack, in order. The same target can be picked again.`
-							: 'Pick one or more targets.'}
-						{targeting.targetText ? `${targeting.targetText}.` : ''}
-					</p>
+					<p class="hint">{pickHint(targeting)}</p>
 					<ul class="tokens" aria-label="Tokens on this map">
 						{#each sceneTokens as token (token.tokenId)}
 							{@const count = pickCount(targeting, token.tokenId)}
 							<li>
+								<!-- At the limit, an unpicked token adds nothing: aria-disabled keeps it focusable. -->
 								<button
 									type="button"
 									aria-pressed={targeting.ordered ? undefined : count > 0}
+									aria-disabled={count === 0 && picksFull(targeting) ? 'true' : undefined}
 									class:picked={count > 0}
 									onclick={() => updateTargeting((t) => pickToken(t, token.tokenId))}
 								>

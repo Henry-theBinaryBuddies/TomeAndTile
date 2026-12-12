@@ -11,7 +11,7 @@ import {
 	type Token
 } from '@tomeandtile/contracts';
 import { applySnapshot } from '../net/state';
-import { CHARACTER_FILES, loadCharacter, loadPregenTable } from './fixtures';
+import { CHARACTER_FILES, loadAnvilCharacter, loadCharacter, loadPregenTable } from './fixtures';
 import {
 	abilityGroups,
 	abilityView,
@@ -23,6 +23,7 @@ import {
 	signed,
 	spellSlotsView,
 	statBlockView,
+	targetLimit,
 	type LiveState
 } from './view';
 
@@ -632,5 +633,117 @@ describe('spell slots (#211)', () => {
 		expect(chips.every((x) => !x.live && x.pips.length === 0)).toBe(true);
 		const owner = liveState(token, c, { userId: 'someone-else', isGm: false });
 		expect(spellSlotsView(c, owner)[0]).toMatchObject({ live: true, current: 1, max: 4 });
+	});
+});
+
+describe('target limits and cast levels (#210, ADR 0020)', () => {
+	// Mordecai's Anvil export, with the spell levels the data PR of #210 adds.
+	const mordecai = () => {
+		const c = loadAnvilCharacter('mordecai-ash-warlock-3');
+		const set = (id: string, spellLevel: number, extra: number) => {
+			const a = c.abilities.find((x) => x.abilityId === id)!;
+			a.spellLevel = spellLevel;
+			a.targeting!.extraTargetsPerSlotLevel = extra;
+		};
+		set('spell-hold-person', 2, 1);
+		set('spell-charm-person', 1, 1);
+		return c;
+	};
+	const pact = live([['pact_slot_2', 'Pact Magic (2nd level)', 2, 2]]);
+	const view = (c: ReturnType<typeof mordecai>, id: string, lv?: LiveState) =>
+		abilityView(c.abilities.find((a) => a.abilityId === id)!, c, lv);
+
+	it('reads the spell level, the extra targets per level and the own level', () => {
+		const v = view(mordecai(), 'spell-hold-person', pact);
+		expect(v).toMatchObject({ spellLevel: 2, extraTargetsPerSlotLevel: 1, ownLevel: 2, maxTargets: 1 });
+		expect(v.castLevels).toEqual([2]);
+		expect(targetLimit(v, v.ownLevel)).toBe(1);
+		expect(v.targetText).toBe('Up to 1 target');
+	});
+
+	it('Charm Person cast from pact_slot_2 allows 2 targets', () => {
+		const v = view(mordecai(), 'spell-charm-person', pact);
+		expect(v.ownLevel).toBe(2);
+		expect(targetLimit(v, v.ownLevel)).toBe(2);
+		expect(v.targetText).toBe('Up to 2 targets');
+		// Only 2nd-level slots: one usable level, so no choice.
+		expect(v.castLevels).toEqual([2]);
+		expect(v.levelChoices).toEqual([]);
+	});
+
+	it('works the limit out as the server does', () => {
+		const base = { shape: TargetShape.CREATURES, attackSteps: 1, maxTargets: 1, spellLevel: 1, extraTargetsPerSlotLevel: 1 };
+		expect(targetLimit(base, 1)).toBe(1);
+		expect(targetLimit(base, 3)).toBe(3);
+		expect(targetLimit({ ...base, extraTargetsPerSlotLevel: 0 }, 3)).toBe(1);
+		expect(targetLimit({ ...base, shape: TargetShape.UNSPECIFIED }, 2)).toBe(2);
+		// Not a levelled spell: max_targets, whatever the level.
+		expect(targetLimit({ ...base, spellLevel: 0 }, 0)).toBe(1);
+		// A multiattack, an area, a self ability or no max_targets: no limit known.
+		expect(targetLimit({ ...base, attackSteps: 3 }, 2)).toBe(0);
+		expect(targetLimit({ ...base, shape: TargetShape.SPHERE }, 2)).toBe(0);
+		expect(targetLimit({ ...base, shape: TargetShape.SELF }, 2)).toBe(0);
+		expect(targetLimit({ ...base, maxTargets: 0 }, 2)).toBe(0);
+	});
+
+	describe('a 1st-level spell with +1 target per level, on a token with 1st- and 2nd-level slots', () => {
+		const wizard = () => {
+			const c = ilvaren();
+			const a = c.abilities.find((x) => x.abilityId === 'magic-missile')!;
+			a.spellLevel = 1;
+			a.targeting!.maxTargets = 1;
+			a.targeting!.extraTargetsPerSlotLevel = 1;
+			return { c, a };
+		};
+		const slots = live([['spell_slot_1', '1st', 3, 4], ['spell_slot_2', '2nd', 1, 2], ['spell_slot_3', '3rd', 0, 2]]);
+
+		it('can be cast at 1st or 2nd level (a spent level is left out), starting at 1st', () => {
+			const { c, a } = wizard();
+			const v = abilityView(a, c, slots);
+			expect(v.ownLevel).toBe(1);
+			expect(v.castLevels).toEqual([1, 2]);
+			expect(v.levelChoices).toEqual([
+				{ level: 1, spendText: 'Spends a 1st-level slot (3 of 4 left).' },
+				{ level: 2, spendText: 'Spends a 2nd-level slot (1 of 2 left).' }
+			]);
+			expect(targetLimit(v, 2)).toBe(2);
+		});
+
+		it('offers no choice when a higher level adds no targets', () => {
+			const { c, a } = wizard();
+			a.targeting!.extraTargetsPerSlotLevel = 0;
+			const v = abilityView(a, c, slots);
+			expect(v.castLevels).toEqual([1, 2]);
+			expect(v.levelChoices).toEqual([]);
+		});
+
+		it('offers no choice for a spell below the usable levels, or without live pools', () => {
+			const { c, a } = wizard();
+			a.spellLevel = 2;
+			a.resourceKey = 'spell_slot_2';
+			expect(abilityView(a, c, slots).castLevels).toEqual([2]);
+			expect(abilityView(a, c, slots).levelChoices).toEqual([]);
+			const w = wizard();
+			expect(abilityView(w.a, w.c).castLevels).toEqual([]);
+			expect(abilityView(w.a, w.c).levelChoices).toEqual([]);
+		});
+
+		it('spends the pact slot of a level when there is no spell slot of it', () => {
+			const { c, a } = wizard();
+			const v = abilityView(a, c, live([['spell_slot_1', '1st', 1, 4], ['pact_slot_2', 'Pact', 2, 2]]));
+			expect(v.levelChoices.map((x) => x.spendText)).toEqual([
+				'Spends a 1st-level slot (1 of 4 left).',
+				'Spends a 2nd-level pact slot (2 of 2 left).'
+			]);
+		});
+
+		it('leaves a spell with no spell level alone (Magic Missile as shipped)', () => {
+			const c = ilvaren();
+			const v = abilityView(c.abilities.find((x) => x.abilityId === 'magic-missile')!, c, slots);
+			expect(v.spellLevel).toBe(0);
+			expect(v.ownLevel).toBe(0);
+			expect(v.castLevels).toEqual([]);
+			expect(v.levelChoices).toEqual([]);
+		});
 	});
 });
