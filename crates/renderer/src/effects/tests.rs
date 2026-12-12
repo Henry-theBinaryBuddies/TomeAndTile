@@ -879,3 +879,76 @@ fn the_slash_has_a_hot_core() {
     assert!(quads.iter().any(|q| q.shape == GlowShape::Glow));
     assert!(quads.iter().any(|q| q.shape == GlowShape::Arc));
 }
+
+// -------------------------------------------------------------------- pings
+
+const PINK: Color = [0.9, 0.3, 0.6, 1.0];
+
+#[test]
+fn a_ping_grows_two_rings_in_its_colour_then_ends() {
+    let mut fx = Effects::default();
+    fx.on_ping(Pt::new(300.0, 200.0), PINK, CELL, NOW, 7, true);
+    assert!(fx.is_active());
+    let inst = &fx.instances()[0];
+    assert_eq!(
+        inst.kind,
+        Kind::Ping {
+            at: Pt::new(300.0, 200.0)
+        }
+    );
+    assert_eq!(inst.duration_ms, PING_MS);
+    let rings = |t: f64| -> Vec<Quad> {
+        fx.quads_at(t)
+            .into_iter()
+            .filter(|q| q.shape == GlowShape::Ring)
+            .collect()
+    };
+    // One ring at first, two once the second has started; all in the colour,
+    // centred on the spot and drawn over the map, not added to it.
+    assert_eq!(rings(NOW + 10.0).len(), 1);
+    let both = rings(NOW + PING_MS * 0.5);
+    assert_eq!(both.len(), 2);
+    for q in &both {
+        assert_eq!(q.center, Pt::new(300.0, 200.0));
+        assert_eq!(&q.color[..3], &PINK[..3]);
+        assert!(!q.additive);
+        assert!((q.half_len - CELL * PING_RADIUS_CELLS).abs() < 1e-9);
+    }
+    // The first ring grows and fades.
+    let early = rings(NOW + 50.0)[0];
+    let later = rings(NOW + PING_MS * 0.6)[0];
+    assert!(later.param > early.param);
+    assert!(later.color[3] < early.color[3]);
+    fx.prune(NOW + PING_MS);
+    assert!(!fx.is_active());
+}
+
+#[test]
+fn a_replayed_or_disabled_ping_plays_nothing() {
+    let mut fx = Effects::default();
+    fx.on_ping(Pt::new(1.0, 1.0), PINK, CELL, NOW, 7, false);
+    assert!(!fx.is_active());
+    fx.set_enabled(false);
+    fx.on_ping(Pt::new(1.0, 1.0), PINK, CELL, NOW, 8, true);
+    assert!(!fx.is_active());
+    fx.set_enabled(true);
+    fx.on_ping(Pt::new(f64::NAN, 1.0), PINK, CELL, NOW, 9, true);
+    fx.on_ping(Pt::new(1.0, 1.0), PINK, CELL, f64::INFINITY, 9, true);
+    assert!(!fx.is_active());
+}
+
+#[test]
+fn pings_count_against_the_cap_and_wait_while_held() {
+    let mut fx = Effects::default();
+    for n in 0..50 {
+        fx.on_ping(Pt::new(1.0, 1.0), PINK, CELL, NOW, n, true);
+    }
+    assert_eq!(fx.instances().len(), MAX_INSTANCES);
+
+    let mut fx = Effects::default();
+    fx.set_held(true, NOW);
+    fx.on_ping(Pt::new(1.0, 1.0), PINK, CELL, NOW, 1, true);
+    assert!(fx.quads_at(NOW + 100.0).is_empty());
+    fx.set_held(false, NOW + 2000.0);
+    assert!(!fx.quads_at(NOW + 2100.0).is_empty());
+}
