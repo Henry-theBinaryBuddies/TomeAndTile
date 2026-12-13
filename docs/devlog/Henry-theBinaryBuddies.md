@@ -2,6 +2,13 @@
 
 Newest entry first. Format in [README.md](README.md).
 
+## 2026-12-12 — Demo video: second review
+
+**Did:** Fixed what a second review of `demo/` found and recorded a new take, so the entry below is out of date on two points: the committed video is now about 105 seconds, and in it the Longsword hits for 7 and drops Cinderkite 1, and Cinderkite 2 makes its save against Sacred Flame. The script now stops the server and the web app on Ctrl+C or a closed terminal even while they are still starting, waits for the "Not your turn" notice to clear before the next move, and waits for the GM's copy of the attack card instead of a fixed pause.
+**Directed Claude to:** Leave the earlier entry as it is and add this one, as the dev log rules ask. Claude's first move check only noticed a refusal whose words differed from the one already showing, so a second "Not your turn" in a row would have passed.
+**Learned:** Two views of the app in one browser share the saved panel layout, so the view that reloads picks up whichever layout was saved last.
+**Blocked on / next:** Still local on `demo/moonshot-video`. Each take adds about 5 MB to the branch, so a squash merge keeps only the final video on `main`.
+
 ## 2026-12-12 — Demo video of the moonshot
 
 **Did:** Added `demo/`: one command, `npm run video`, starts the real server and web app on this machine with development sign-in and the demo campaign, drives a GM view and a player view side by side in a headless browser with real mouse and keyboard input, and writes `demo/tome-and-tile-demo.mp4` (about 94 seconds, captions burned in). It shows the map with portraits, the How to play card, a token move, a ping, an encounter with the hidden Seer, the "Not your turn" rule, a Longsword attack with 3D dice, Hold Person's one-target limit, chat and a free roll, a second player's Sacred Flame with its saving throw, and the phone layout. Playwright is pinned in `demo/` only, not in `web/`.
