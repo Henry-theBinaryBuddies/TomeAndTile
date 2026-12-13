@@ -1,6 +1,6 @@
 # Demo video
 
-`tome-and-tile-demo.mp4` (about 95 seconds, between 90 and 105 depending on the take, 1920 x 1080, captions burned in) shows the moonshot working: the GM's view and a player's view of the same table side by side, then a second player, then the phone layout. It is recorded by the scripts in this folder from the real server and web app running on this machine, so it can be made again after any change with one command.
+`tome-and-tile-demo.mp4` (90 to 110 seconds depending on the take; the committed one is about 105. 1920 x 1080, captions burned in) shows the moonshot working: the GM's view and a player's view of the same table side by side, then a second player, then the phone layout. It is recorded by the scripts in this folder from the real server and web app running on this machine, so it can be made again after any change with one command.
 
 ## What it shows
 
