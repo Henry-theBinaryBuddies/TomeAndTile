@@ -47,8 +47,8 @@ export async function play({ t, gm, pl, switchPlayer, phone }) {
 
 	// 3. Moving a token.
 	t.scene('The player drags Aldric. The server checks the move,\nand both screens update live.');
-	await pl.moveToken(ALDRIC, ALDRIC_ROOM, 1100);
-	await sleep(1500);
+	await pl.moveToken(ALDRIC, ALDRIC_ROOM, 1100); // includes 1.5 s watching for a refusal
+	await sleep(700);
 
 	// 4. Pinging a spot.
 	t.scene('Hold still for half a second to ping a spot: everyone sees the rings.');
@@ -83,7 +83,9 @@ export async function play({ t, gm, pl, switchPlayer, phone }) {
 	t.scene(`In a fight a player moves only the combatant whose turn it is.\nDragging ${blocked.split(' ')[0]} now is refused: "Not your turn".`);
 	await pl.dragToken(PARTY[blocked], cell(5, 5), 900);
 	await pl.ui.getByText('Not your turn', { exact: false }).first().waitFor({ timeout: 5000 });
-	await sleep(2600);
+	// Keep this caption until the notice has gone, so it is never on screen during Aldric's move.
+	await pl.waitForNoRefusal();
+	await sleep(300);
 
 	// 7. The GM ends turns until it is Aldric's.
 	if ((await gm.currentTurn()) !== 'Aldric Thorne') {
@@ -103,10 +105,10 @@ export async function play({ t, gm, pl, switchPlayer, phone }) {
 	// 8. Aldric moves up to the Cinderkite and attacks.
 	t.scene("It is Aldric's turn, so his move goes through:\nthe player brings him next to Cinderkite 1.");
 	await pl.moveToken(ALDRIC_ROOM, NEXT_TO_KITE, 1300);
-	await sleep(800);
+	await sleep(300);
 
 	t.scene('Attack: Longsword on the Sheet, click the Cinderkite, Confirm.\nThe server rolls, and 3D dice on both screens show its roll.');
-	const resultsBefore = await pl.ui.locator(RESULT).count();
+	const [gmResultsBefore, resultsBefore] = await Promise.all([gm, pl].map((v) => v.ui.locator(RESULT).count()));
 	await pl.press(pl.ui.getByRole('button', { name: 'Longsword', exact: true }));
 	await pl.waitForTargeting();
 	await sleep(300);
@@ -114,7 +116,7 @@ export async function play({ t, gm, pl, switchPlayer, phone }) {
 	await pl.waitForOnlyPick('Cinderkite 1');
 	await sleep(500);
 	await pl.press(pl.ui.getByRole('button', { name: 'Confirm' }));
-	const attack = await pl.newEntry(RESULT, resultsBefore);
+	const [gmAttack, attack] = await Promise.all([gm.newEntry(RESULT, gmResultsBefore), pl.newEntry(RESULT, resultsBefore)]);
 	await sleep(4000); // the dice land
 
 	// The card's first lines (the target, and Hit or Miss) are above the chat's bottom edge: scroll
@@ -122,9 +124,10 @@ export async function play({ t, gm, pl, switchPlayer, phone }) {
 	// The server leaves the damage figure off a player's card for a monster whose sheet they cannot
 	// see (crates/server/src/view.rs), so the damage is read from the GM's copy, which shows it.
 	const outcome = (await attack.locator('.target .outcome').first().innerText()).trim();
-	const gmAttack = gm.ui.locator(RESULT).last();
-	if ((await gmAttack.locator('.title').first().innerText()).trim() !== 'Longsword') {
-		throw new Error("the GM's newest card is not the Longsword attack");
+	for (const card of [gmAttack, attack]) {
+		if ((await card.locator('.title').first().innerText()).trim() !== 'Longsword') {
+			throw new Error('the new result card is not the Longsword attack');
+		}
 	}
 	const damageLine = gmAttack.locator('.applied span', { hasText: 'Damage:' }).first();
 	const damage = (await damageLine.count()) ? (await damageLine.innerText()).replace(/^Damage:\s*/, '').trim() : '';
@@ -168,7 +171,7 @@ export async function play({ t, gm, pl, switchPlayer, phone }) {
 	await pl.type(pl.ui.locator('.roll-form .dice input'), 'd20+5');
 	await pl.press(pl.ui.getByRole('button', { name: 'Roll', exact: true }));
 	await Promise.all([gm, pl].map((v, i) => v.newEntry(ROLL, rollsBefore[i])));
-	await sleep(4800);
+	await sleep(5400); // the dice land on the player's new card, then clear it
 
 	// 11. A second player casts a spell with a saving throw.
 	await t.cut(async () => {

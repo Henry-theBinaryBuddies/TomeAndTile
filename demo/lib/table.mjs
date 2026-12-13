@@ -129,17 +129,25 @@ export class View {
 		return (await notice.first().innerText()).trim();
 	}
 
+	/** Wait until no refusal notice shows on the map (each one stays up for six seconds). */
+	async waitForNoRefusal(timeout = 8000) {
+		await this.ui.locator('.map-refusal:not(.map-picking)').first().waitFor({ state: 'detached', timeout });
+	}
+
 	/**
-	 * Drag a token and fail the run if the server refuses the move. A refusal shows as a notice on
-	 * the map for six seconds; a notice already showing before the drag (with the same words) is
-	 * an earlier one and does not count.
+	 * Drag a token and fail the run if the move is refused. A refusal shows as a notice on the map
+	 * for six seconds, so first wait for any earlier notice to go; then any notice that shows in the
+	 * next 1.5 s is this move's, and fails the run.
 	 */
 	async moveToken(from, to, ms = 900) {
-		const earlier = await this.refusalText();
+		await this.waitForNoRefusal();
 		await this.dragToken(from, to, ms);
-		await sleep(700);
-		const now = await this.refusalText();
-		if (now && now !== earlier) throw new Error(`the ${this.id} view's move was refused: ${now}`);
+		const deadline = Date.now() + 1500;
+		while (Date.now() < deadline) {
+			const now = await this.refusalText();
+			if (now) throw new Error(`the ${this.id} view's move was refused: ${now}`);
+			await sleep(100);
+		}
 	}
 
 	/**

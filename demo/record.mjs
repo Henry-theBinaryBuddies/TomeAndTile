@@ -127,9 +127,19 @@ export async function record({ webUrl, work, headed = false, softwareGl = false 
 		const setLabel = (index, text) =>
 			page.evaluate(([i, s]) => (document.querySelectorAll('.label')[i].textContent = s), [index, text]);
 
-		// Scene 11: the right view signs in again as the second player (cut from the video). It
-		// starts with the same layout (the page remembers it in the browser) and camera.
+		/** The page y of a view's Initiative bar splitter (its bottom edge). */
+		const splitterBox = async (view) => {
+			const sb = await view.ui.locator('.dock-splitter.top [role="separator"]').boundingBox();
+			if (!sb) throw new Error('the Initiative bar has no splitter');
+			return sb;
+		};
+
+		// Scene 11: the right view signs in again as the second player (cut from the video). Both
+		// frames are same-origin, so they share localStorage and its saved layout (tt:layout:v2):
+		// the reloaded view starts with whichever view saved its layout last, which could be the
+		// GM's taller bar. So the player's bar height is noted first and set again afterwards.
 		const switchPlayer = async () => {
+			const before = await splitterBox(pl);
 			rightLabel = 'Player 2 view (Mock Player 2: Borin, Bronna)';
 			await setLabel(1, rightLabel);
 			// Wait for the new document itself (it lists Bronna, the old one does not) before
@@ -143,6 +153,13 @@ export async function record({ webUrl, work, headed = false, softwareGl = false 
 			await pl.ui.locator('.who select option', { hasText: 'Bronna Ironhearth' }).waitFor({ state: 'attached', timeout: 30_000 });
 			await pl.waitForMap();
 			await sleep(1500);
+			const after = await splitterBox(pl);
+			if (Math.abs(after.y - before.y) > 2) {
+				const from = { x: after.x + 100, y: after.y + after.height / 2 };
+				await pl.dragPage(from, { x: from.x, y: from.y + (before.y - after.y) }, 300);
+				const fixed = await splitterBox(pl);
+				if (Math.abs(fixed.y - before.y) > 2) throw new Error("could not restore the player's Initiative bar height");
+			}
 			await pl.pan(PAN.dx, PAN.dy);
 			await pl.ui.locator('.who select').selectOption({ label: 'Bronna Ironhearth' });
 			await pointer.glide({ x: 1500, y: 700 }, 200);
