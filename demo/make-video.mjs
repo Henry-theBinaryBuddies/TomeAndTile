@@ -12,7 +12,7 @@
 import { rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startStack } from './lib/stack.mjs';
+import { startStack, stopStack } from './lib/stack.mjs';
 import { findFfmpeg } from './lib/ffmpeg.mjs';
 import { record } from './record.mjs';
 import { assemble } from './assemble.mjs';
@@ -23,23 +23,25 @@ const work = path.join(demo, '.work');
 const out = path.join(demo, 'tome-and-tile-demo.mp4');
 const args = new Set(process.argv.slice(2));
 
+// Stop the server and vite however this process ends: normally, on an error, or on Ctrl+C, a
+// closed terminal or a kill signal. The handlers are installed before anything is started, so they
+// also cover the start-up wait. stopStack is synchronous, so it also works in the 'exit' handler.
+// A hard kill (SIGKILL, taskkill /F) cannot be caught; then stop tt-server and vite by hand.
+process.once('exit', stopStack);
+const SIGNALS = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
+if (process.platform === 'win32') SIGNALS.SIGBREAK = 149; // Ctrl+Break
+for (const [signal, code] of Object.entries(SIGNALS)) {
+	process.once(signal, () => {
+		stopStack();
+		process.exit(code);
+	});
+}
+
 async function main() {
 	const started = Date.now();
 	if (!args.has('--record-only')) findFfmpeg(); // fail early, before recording
 	if (!args.has('--assemble-only')) {
 		const stack = await startStack(root);
-		const stopStack = () => stack.stop(); // safe to call more than once
-		// Stop both programs however this process ends: Ctrl+C, a kill, or a crash (killTree is
-		// synchronous, so it also works in the 'exit' handler).
-		process.once('exit', stopStack);
-		process.once('SIGINT', () => {
-			stopStack();
-			process.exit(130);
-		});
-		process.once('SIGTERM', () => {
-			stopStack();
-			process.exit(143);
-		});
 		try {
 			await record({
 				webUrl: stack.webUrl,

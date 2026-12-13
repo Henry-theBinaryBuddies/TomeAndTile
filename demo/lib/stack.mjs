@@ -109,6 +109,33 @@ function buildServer(root) {
 	return exe;
 }
 
+// Everything startStack starts, kept at module level so stopStack() can stop it from a signal
+// handler that make-video.mjs installs before anything is started (a Ctrl+C while the server or
+// vite is still starting up must stop them too).
+const children = [];
+const tempDirs = [];
+
+/**
+ * Stop every program startStack started, by exact process id, and remove its temporary asset
+ * folder. Synchronous (so it also works in an 'exit' handler) and safe to call more than once.
+ */
+export function stopStack() {
+	while (children.length) {
+		const child = children.pop();
+		if (child.exitCode === null && child.signalCode === null) {
+			log(`stopping pid ${child.pid}`);
+			killTree(child.pid);
+		}
+	}
+	while (tempDirs.length) {
+		try {
+			rmSync(tempDirs.pop(), { recursive: true, force: true });
+		} catch {
+			// A file still locked by the stopping server; the temp folder is cleaned by the OS.
+		}
+	}
+}
+
 /**
  * Start the server and the web app. Returns { webUrl, stop }. Fails if either port is taken, so a
  * server that is already running (with other settings) is never recorded by mistake.
@@ -125,6 +152,7 @@ export async function startStack(root) {
 
 	const exe = buildServer(root);
 	const work = mkdtempSync(path.join(os.tmpdir(), 'tt-demo-'));
+	tempDirs.push(work);
 	const assets = path.join(work, 'assets');
 	mkdirSync(assets);
 	const demoAssets = path.join(root, 'contracts', 'fixtures', 'seeds', 'demo-assets');
@@ -147,22 +175,6 @@ export async function startStack(root) {
 		TT_ASSET_DIR: assets,
 		RUST_LOG: 'warn'
 	});
-	const children = [];
-	const stop = () => {
-		for (const child of children.reverse()) {
-			if (child.exitCode === null) {
-				log(`stopping pid ${child.pid}`);
-				killTree(child.pid);
-			}
-		}
-		children.length = 0;
-		try {
-			rmSync(work, { recursive: true, force: true });
-		} catch {
-			// A file still locked by the stopping server; the temp folder is cleaned by the OS.
-		}
-	};
-
 	try {
 		const detached = !IS_WINDOWS; // its own process group, killed as a whole
 		const server = spawn(exe, [], { cwd: work, env: serverEnv, stdio: ['ignore', 'ignore', 'pipe'], detached });
@@ -182,8 +194,8 @@ export async function startStack(root) {
 		log(`vite pid ${app.pid}, http://${HOST}:${WEB_PORT}/`);
 		await waitForPort(WEB_PORT, app, 'vite', 60_000, appTail);
 	} catch (e) {
-		stop();
+		stopStack();
 		throw e;
 	}
-	return { webUrl: `http://${HOST}:${WEB_PORT}`, stop, pids: () => children.map((c) => c.pid) };
+	return { webUrl: `http://${HOST}:${WEB_PORT}`, stop: stopStack, pids: () => children.map((c) => c.pid) };
 }
