@@ -2,6 +2,20 @@
 
 Newest entry first. Format in [README.md](README.md).
 
+## 2026-12-12 — Demo video: second review
+
+**Did:** Fixed what a second review of `demo/` found and recorded a new take, so the entry below is out of date on two points: the committed video is now about 105 seconds, and in it the Longsword hits for 7 and drops Cinderkite 1, and Cinderkite 2 makes its save against Sacred Flame. The script now stops the server and the web app on Ctrl+C or a closed terminal even while they are still starting, waits for the "Not your turn" notice to clear before the next move, and waits for the GM's copy of the attack card instead of a fixed pause.
+**Directed Claude to:** Leave the earlier entry as it is and add this one, as the dev log rules ask. Claude's first move check only noticed a refusal whose words differed from the one already showing, so a second "Not your turn" in a row would have passed.
+**Learned:** Two views of the app in one browser share the saved panel layout, so the view that reloads picks up whichever layout was saved last.
+**Blocked on / next:** Still local on `demo/moonshot-video`. Each take adds about 5 MB to the branch, so a squash merge keeps only the final video on `main`.
+
+## 2026-12-12 — Demo video of the moonshot
+
+**Did:** Added `demo/`: one command, `npm run video`, starts the real server and web app on this machine with development sign-in and the demo campaign, drives a GM view and a player view side by side in a headless browser with real mouse and keyboard input, and writes `demo/tome-and-tile-demo.mp4` (about 94 seconds, captions burned in). It shows the map with portraits, the How to play card, a token move, a ping, an encounter with the hidden Seer, the "Not your turn" rule, a Longsword attack with 3D dice, Hold Person's one-target limit, chat and a free roll, a second player's Sacred Flame with its saving throw, and the phone layout. Playwright is pinned in `demo/` only, not in `web/`.
+**Directed Claude to:** Keep every scene real (no mocked screens), write each caption next to the action it describes so the words match the picture, use only the `dev:mock-*` sign-ins on a local server, and stop every process it started. Claude's first Sacred Flame scene had the GM drag a Cinderkite that sat under the Chat panel, so the drag selected chat text and the spell had no target; the fix moves that Cinderkite into view before recording starts, and the README says so. A review of the first cut found a caption claiming a hit that was scrolled out of view, a full-range colour encode, and a GM turn order cut off at the top. Now the script waits for and checks each step, writes the attack and save captions from the result cards after the server rolls, and checks the encode with ffprobe before it replaces the video. In the committed take the Longsword misses and Sacred Flame drops the Cinderkite, and the captions say so.
+**Learned:** The renderer frames the map once using the whole window, so the party starts under the Sheet panel until someone pans. A player's result card leaves out the damage figure for a monster whose sheet they cannot see; only the GM's card shows it. Headless Chromium on Windows has no DXC shader compiler: WebGPU finds an adapter but cannot make a device, and the map then says it has no graphics support instead of falling back to WebGL2. The recorder tells WebGPU to use the older compiler; with the GPU it captures about 60 frames a second, against 15 with software rendering.
+**Blocked on / next:** The commits are local on `demo/moonshot-video`; Henry pushes and opens the pull request. Worth an issue: the renderer could retry with WebGL2 when a WebGPU device cannot be made.
+
 ## 2026-11-21 — Asset upload, the M2 rules engine, target picking, reviews
 
 **Did:** Merged 15 pull requests this week:

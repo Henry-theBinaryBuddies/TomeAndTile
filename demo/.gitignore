@@ -1,0 +1,3 @@
+# Packages and the working files of a recording (frames, captions, cards).
+node_modules/
+.work/

@@ -3,3 +3,4 @@
 *.proto text eol=lf
 contracts/ts/src/gen/** text eol=lf linguist-generated=true
 deploy/** text eol=lf
+*.mp4 binary
