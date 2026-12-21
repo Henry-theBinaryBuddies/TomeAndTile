@@ -101,6 +101,23 @@ describe('map image rejection codes', () => {
 	});
 });
 
+describe('wall and door rejection codes (ADR 0021)', () => {
+	it('has plain text for every code a move, SetWallsIntent or SetDoorIntent can be refused with', () => {
+		for (const code of ['blocked_by_wall', 'too_many_walls', 'unknown_wall', 'bad_wall', 'not_a_door']) {
+			const text = rejectionText(code);
+			expect(text, code).not.toContain(code);
+			expect(text, code).not.toContain('_');
+			expect(text, code).not.toContain('could not do that');
+		}
+	});
+
+	it('tells a player who walked into a wall what to do instead', () => {
+		expect(rejectionText('blocked_by_wall')).toBe(
+			'A wall or closed door is in the way. Go around it or ask the GM.'
+		);
+	});
+});
+
 describe('ability rejection codes', () => {
 	it('has plain text for the codes UseAbilityIntent can be refused with', () => {
 		for (const code of ['unknown_token', 'no_creature', 'unknown_ability', 'no_targets', 'unknown_target', 'rng_unavailable']) {
