@@ -171,3 +171,79 @@ fn files_written_before_the_monster_fields_still_parse() {
     assert!(creature.skills.is_empty());
     assert!(creature.condition_immunities.is_empty());
 }
+
+fn sample_set_walls() -> tt_contracts::v1::Intent {
+    use tt_contracts::v1::{intent, Intent, SetWallsIntent, Wall, WallKind};
+    Intent {
+        client_intent_id: "i1".into(),
+        kind: Some(intent::Kind::SetWalls(SetWallsIntent {
+            scene_id: "s1".into(),
+            walls: vec![
+                Wall {
+                    wall_id: "wall-door".into(),
+                    level_id: "level-ground".into(),
+                    a: Some(Vec2 { x: 910.0, y: 840.0 }),
+                    b: Some(Vec2 {
+                        x: 1050.0,
+                        y: 840.0,
+                    }),
+                    kind: WallKind::Door as i32,
+                    open: true,
+                },
+                Wall {
+                    // Empty id: a new wall, minted by the server.
+                    a: Some(Vec2 { x: 0.5, y: -2.25 }),
+                    b: Some(Vec2 { x: 70.0, y: 0.0 }),
+                    kind: WallKind::Window as i32,
+                    ..Default::default()
+                },
+            ],
+        })),
+    }
+}
+
+#[test]
+fn set_walls_intent_roundtrips_in_both_forms() {
+    use tt_contracts::v1::Intent;
+    let intent = sample_set_walls();
+    let decoded = Intent::decode(intent.encode_to_vec().as_slice()).expect("decode");
+    assert_eq!(intent, decoded);
+
+    let json = serde_json::to_value(&intent).expect("serialize");
+    let walls = &json["setWalls"]["walls"];
+    assert_eq!(json["setWalls"]["sceneId"], "s1");
+    assert_eq!(walls[0]["wallId"], "wall-door");
+    assert_eq!(walls[0]["levelId"], "level-ground");
+    assert_eq!(walls[0]["kind"], "WALL_KIND_DOOR");
+    assert_eq!(walls[0]["open"], true);
+    assert_eq!(walls[1]["kind"], "WALL_KIND_WINDOW");
+    // Default values are left out of Protobuf JSON: no id, closed.
+    assert!(walls[1].get("wallId").is_none());
+    assert!(walls[1].get("open").is_none());
+    let back: Intent = serde_json::from_value(json).expect("deserialize");
+    assert_eq!(intent, back);
+}
+
+#[test]
+fn set_door_intent_roundtrips_in_both_forms() {
+    use tt_contracts::v1::{intent, Intent, SetDoorIntent};
+    for open in [true, false] {
+        let intent = Intent {
+            client_intent_id: "i2".into(),
+            kind: Some(intent::Kind::SetDoor(SetDoorIntent {
+                scene_id: "s1".into(),
+                wall_id: "wall-door".into(),
+                open,
+            })),
+        };
+        let decoded = Intent::decode(intent.encode_to_vec().as_slice()).expect("decode");
+        assert_eq!(intent, decoded);
+
+        let json = serde_json::to_value(&intent).expect("serialize");
+        assert_eq!(json["setDoor"]["sceneId"], "s1");
+        assert_eq!(json["setDoor"]["wallId"], "wall-door");
+        assert_eq!(json["setDoor"].get("open").is_some(), open);
+        let back: Intent = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(intent, back);
+    }
+}
