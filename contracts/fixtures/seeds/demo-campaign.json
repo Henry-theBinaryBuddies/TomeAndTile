@@ -41,6 +41,50 @@
             "height": 1260
           }
         }
+      ],
+      "walls": [
+        {
+          "wallId": "wall-crypt-nw",
+          "levelId": "level-ground",
+          "a": { "x": 770, "y": 840 },
+          "b": { "x": 910, "y": 840 },
+          "kind": "WALL_KIND_WALL"
+        },
+        {
+          "wallId": "wall-crypt-door",
+          "levelId": "level-ground",
+          "a": { "x": 910, "y": 840 },
+          "b": { "x": 1050, "y": 840 },
+          "kind": "WALL_KIND_DOOR"
+        },
+        {
+          "wallId": "wall-crypt-ne",
+          "levelId": "level-ground",
+          "a": { "x": 1050, "y": 840 },
+          "b": { "x": 1190, "y": 840 },
+          "kind": "WALL_KIND_WALL"
+        },
+        {
+          "wallId": "wall-crypt-w",
+          "levelId": "level-ground",
+          "a": { "x": 770, "y": 840 },
+          "b": { "x": 770, "y": 1190 },
+          "kind": "WALL_KIND_WALL"
+        },
+        {
+          "wallId": "wall-crypt-e",
+          "levelId": "level-ground",
+          "a": { "x": 1190, "y": 840 },
+          "b": { "x": 1190, "y": 1190 },
+          "kind": "WALL_KIND_WALL"
+        },
+        {
+          "wallId": "wall-crypt-s",
+          "levelId": "level-ground",
+          "a": { "x": 770, "y": 1190 },
+          "b": { "x": 1190, "y": 1190 },
+          "kind": "WALL_KIND_WALL"
+        }
       ]
     }
   ],
