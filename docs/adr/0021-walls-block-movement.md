@@ -1,6 +1,6 @@
 # 0021: Walls block token movement (Part A of #220)
 
-Status: Proposed (2026-12-21). Amends [0005](0005-rules-engine.md) for token movement only, as [0018](0018-moves-only-on-your-turn.md) did, and amends 0018 §3: the mock gains a second named exception (§9). This is Part A of #220 (movement). Sight (Part B), hidden encounters under sight (#133) and the GM layer (#175) are left to a later ADR.
+Status: Accepted (2026-12-21). Built in #255 to #259. Amends [0005](0005-rules-engine.md) for token movement only, as [0018](0018-moves-only-on-your-turn.md) did, and amends 0018 §3: the mock gains a second named exception (§9). This is Part A of #220 (movement). Sight (Part B), hidden encounters under sight (#133) and the GM layer (#175) are left to a later ADR.
 
 ## Context
 
@@ -48,7 +48,7 @@ In the live check on 2026-12-06 the team asked for walls that stop tokens. On th
   - If P0 is on W, a leg that leaves W's line is clear.
   - A leg along W's line is blocked, unless P0 is an end of W and the leg points away from W (the dot product of the leg's direction and the vector from P0 toward the other end is <= 0).
 - If P0 has no integer form and any blocking wall applies, the move is blocked (fail closed).
-- A path point with no integer form blocks (fail closed). On the server `bad_coordinate` refuses such a path first (`campaign.rs:1266-1272`), so this matters only to the mock and renderer copies; the shared vectors use NaN and inf only in wall endpoints and P0.
+- A path point with no integer form blocks (fail closed) when any blocking wall applies, the same condition as for P0, so a scene with no walls never refuses a move. On the server `bad_coordinate` refuses such a path first (`campaign.rs:1266-1272`), so this matters only to the mock and renderer copies; the shared vectors use NaN and inf only in wall endpoints and P0.
 
 **Which walls apply.**
 - Only walls on the token's scene.
@@ -73,7 +73,7 @@ In the live check on 2026-12-06 the team asked for walls that stop tokens. On th
 - Only players are checked. The GM is never checked (0018 §1; `session.proto:28-29`). The check is skipped for the GM by its own `if !is_gm`, as `not_your_turn` is (`campaign.rs:1236`), and sits after `unknown_level` (`campaign.rs:1275-1284`). Spectators are already refused (`campaign.rs:478-482`).
 - The new code is `blocked_by_wall`. It is a refusal, not a warning: nothing is applied, and state, `seq` and the log are untouched (`campaign.rs:4-5`). It goes to the sender only (`net.rs:515-536`).
 - Order of refusals: `not_permitted` / `unknown_token`, `not_your_turn`, `empty_path`, `path_too_long`, `bad_coordinate`, `unknown_level`, then `blocked_by_wall`. The wall check needs bounded points and a known level. `not_your_turn` keeps its priority, so the wall check reveals nothing a hidden turn would hide (0018 §1).
-- The message names the first blocking wall's id and the leg index. Walls are public, so this leaks nothing. The text is informative only: clients choose their text by code (`web/src/lib/chat/rejections.ts:1-2`), and Part B may drop the id for hidden walls.
+- The message names the first blocking wall's id and the leg, numbered by the index in `path` of the point where that leg ends. Walls are public, so this leaks nothing. The text is informative only: clients choose their text by code (`web/src/lib/chat/rejections.ts:1-2`), and Part B may drop the id for hidden walls.
 
 ### 5. The client supplies the path; the server never searches
 
@@ -81,7 +81,7 @@ In the live check on 2026-12-06 the team asked for walls that stop tokens. On th
 - When the straight line from the token to the drop point is blocked, the renderer finds a route on the square-grid lattice and sends it as waypoints, at most 256 (`campaign.rs:37`). It does this only for a player.
 - The route is a helper, not a rule. When no route exists the renderer still sends `[destination]` and lets the server refuse; the token snaps back (`model.rs:505-511`). The renderer never refuses a drag itself (0018:37).
 - The renderer runs the same check on the exact `Vec2` values it will send, after `pt_to_vec2` (`model.rs:1590-1595`), so both sides judge the same bytes.
-- The GM always sends `[destination]`. On hex or gridless scenes there is no route, so the renderer sends `[destination]` and a fair corner move needs two drops or the GM.
+- A GM drag is never routed and sends `[destination]`. A GM's chained keyboard step sends `[from, destination]` like a player's; the server never checks the GM, so this changes nothing. On hex or gridless scenes there is no route, so the renderer sends `[destination]` and a fair corner move needs two drops or the GM.
 - **Keyboard steps.** A chained keyboard step, one taken while an earlier step is unanswered (`model.rs:1082`), sends `[from, destination]`. The server then checks the step the player saw:
   - after a refused step, the following steps are refused too, instead of being judged from a different origin;
   - after an accepted step the first leg has zero length, so the distance does not change.
@@ -177,6 +177,7 @@ The mock mirrors the wall check, the order and the two intents. This is the seco
 - Diagonal steps past wall ends are refused, and routes turn corners in two straight steps.
 - The live server enforces nothing until a scene has walls. The walled demo seed goes live last, after the renderer routes and web text are deployed.
 - On hex and gridless maps, a fair move around a corner needs two drops or the GM.
+- The renderer's route search covers the map plus 2 cells, up to 65,536 lattice points. On a map larger than about 252 cells in either direction a blocked player drag gets no route (red ring, `[destination]` sent) until the search area is clipped.
 - A seed is not capped or validated at load. The demo seed test enforces the cap and the shape.
 
 ## Rejected
