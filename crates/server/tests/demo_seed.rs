@@ -8,10 +8,11 @@ use std::fs;
 use std::path::PathBuf;
 
 use tt_contracts::v1::{
-    event, intent, Creature, Event, Intent, Role, Snapshot, Token, UseAbilityIntent,
+    event, intent, Creature, Event, Intent, MoveTokenIntent, Role, SetDoorIntent, Snapshot, Token,
+    UseAbilityIntent, Vec2,
 };
 use tt_rules::dice::Rng;
-use tt_server::campaign::{validate_import, Campaign};
+use tt_server::campaign::{validate_import, Campaign, Rejection};
 use tt_server::ids::SequentialIds;
 use tt_server::rng::RollSource;
 
@@ -227,6 +228,133 @@ fn the_server_loads_it() {
     let campaign = Campaign::from_snapshot(seed());
     assert_eq!(campaign.tokens.len(), PARTY.len() + 4);
     assert_eq!(campaign.creatures.len(), PARTY.len() + MONSTERS.len());
+}
+
+/// Moves against the seed's crypt walls (#220, ADR 0021). The crypt runs
+/// from (770,840) to (1190,1190); its only way in is the closed door
+/// `wall-crypt-door`, from (910,840) to (1050,840) on its north side.
+fn move_aldric(path: &[(f32, f32)]) -> Intent {
+    Intent {
+        client_intent_id: "move-aldric".into(),
+        kind: Some(intent::Kind::MoveToken(MoveTokenIntent {
+            token_id: "token-aldric".into(),
+            path: path.iter().map(|&(x, y)| Vec2 { x, y }).collect(),
+            ..Default::default()
+        })),
+    }
+}
+
+/// `user` sends `intent`; no dice are rolled.
+fn send(campaign: &mut Campaign, user: &str, intent: Intent) -> Result<Vec<Event>, Rejection> {
+    campaign.apply(
+        user,
+        intent,
+        0,
+        &mut FixedRolls(vec![0], 0),
+        &mut SequentialIds::new(),
+    )
+}
+
+/// The GM puts Aldric at `at`; the GM is never checked against walls.
+fn gm_places_aldric(campaign: &mut Campaign, at: (f32, f32)) {
+    send(campaign, "mock-gm", move_aldric(&[at]))
+        .unwrap_or_else(|e| panic!("the GM's move was refused: {e:?}"));
+}
+
+fn aldric_at(campaign: &Campaign) -> (f32, f32) {
+    let p = token(&campaign_snapshot(campaign), "token-aldric")
+        .position
+        .expect("Aldric has a position");
+    (p.x, p.y)
+}
+
+/// The player who controls Aldric moves him along `path`; returns the
+/// result, and on a refusal checks that nothing changed.
+fn player_moves_aldric(campaign: &mut Campaign, path: &[(f32, f32)]) -> Result<(), &'static str> {
+    let player = player_for("creature-aldric");
+    let (scenes, tokens, seq, logged) = (
+        campaign.scenes.clone(),
+        campaign.tokens.clone(),
+        campaign.seq,
+        campaign.log.len(),
+    );
+    match send(campaign, player, move_aldric(path)) {
+        Ok(_) => Ok(()),
+        Err(r) => {
+            assert_eq!(campaign.scenes, scenes, "{}: scenes changed", r.code);
+            assert_eq!(campaign.tokens, tokens, "{}: tokens changed", r.code);
+            assert_eq!(campaign.seq, seq, "{}: seq changed", r.code);
+            assert_eq!(campaign.log.len(), logged, "{}: the log grew", r.code);
+            Err(r.code)
+        }
+    }
+}
+
+#[test]
+fn a_players_drag_of_aldric_straight_into_the_crypt_is_blocked_by_its_wall() {
+    let mut campaign = Campaign::from_snapshot(seed());
+    assert_eq!(aldric_at(&campaign), (105.0, 175.0));
+    assert_eq!(
+        player_moves_aldric(&mut campaign, &[(945.0, 945.0)]),
+        Err("blocked_by_wall")
+    );
+    assert_eq!(aldric_at(&campaign), (105.0, 175.0));
+}
+
+#[test]
+fn the_gms_same_drag_into_the_crypt_is_accepted() {
+    let mut campaign = Campaign::from_snapshot(seed());
+    gm_places_aldric(&mut campaign, (945.0, 945.0));
+    assert_eq!(aldric_at(&campaign), (945.0, 945.0));
+}
+
+#[test]
+fn a_player_may_walk_round_the_crypt_in_two_straight_legs() {
+    let mut campaign = Campaign::from_snapshot(seed());
+    gm_places_aldric(&mut campaign, (945.0, 805.0));
+    assert_eq!(
+        player_moves_aldric(&mut campaign, &[(735.0, 805.0), (735.0, 1015.0)]),
+        Ok(())
+    );
+    assert_eq!(aldric_at(&campaign), (735.0, 1015.0));
+}
+
+#[test]
+fn a_player_may_not_cut_the_crypts_corner_diagonally() {
+    let mut campaign = Campaign::from_snapshot(seed());
+    gm_places_aldric(&mut campaign, (805.0, 805.0));
+    // The diagonal passes exactly through the corner (770,840).
+    assert_eq!(
+        player_moves_aldric(&mut campaign, &[(735.0, 875.0)]),
+        Err("blocked_by_wall")
+    );
+    assert_eq!(aldric_at(&campaign), (805.0, 805.0));
+}
+
+#[test]
+fn once_the_gm_opens_the_crypt_door_a_player_walks_through_it() {
+    let mut campaign = Campaign::from_snapshot(seed());
+    gm_places_aldric(&mut campaign, (945.0, 805.0));
+    assert_eq!(
+        player_moves_aldric(&mut campaign, &[(945.0, 945.0)]),
+        Err("blocked_by_wall"),
+        "the door starts closed"
+    );
+    let open = Intent {
+        client_intent_id: "open-crypt".into(),
+        kind: Some(intent::Kind::SetDoor(SetDoorIntent {
+            scene_id: "scene-demo".into(),
+            wall_id: "wall-crypt-door".into(),
+            open: true,
+        })),
+    };
+    send(&mut campaign, "mock-gm", open)
+        .unwrap_or_else(|e| panic!("opening the door was refused: {e:?}"));
+    assert_eq!(
+        player_moves_aldric(&mut campaign, &[(945.0, 945.0)]),
+        Ok(())
+    );
+    assert_eq!(aldric_at(&campaign), (945.0, 945.0));
 }
 
 /// Fixed dice: a d-N die shows `value % N + 1`.
