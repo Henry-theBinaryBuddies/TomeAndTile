@@ -71,7 +71,7 @@ describe('the doors control', () => {
 	});
 
 	it('shows nothing to a player or a spectator, as the server would refuse them', () => {
-		for (const role of [Role.PLAYER, Role.UNSPECIFIED]) {
+		for (const role of [Role.PLAYER, Role.SPECTATOR, Role.UNSPECIFIED]) {
 			state.set(joined(role));
 			expect(html(), String(role)).not.toContain('Door at');
 			expect(html(), String(role)).not.toContain('Doors on this map');

@@ -43,7 +43,9 @@
 			<p class="note">{NO_DOORS}</p>
 		{:else}
 			<ul aria-label="Doors on this map">
-				{#each doors as door (door.wallId)}
+				<!-- Not keyed by wallId: an unvalidated seed can repeat an id, and a duplicate key
+				     would throw and take the GM tools down with it. -->
+				{#each doors as door}
 					<li>
 						<span class="name">{door.label}</span>
 						<span class="state" class:open={door.open}>{door.open ? 'Open' : 'Closed'}</span>
