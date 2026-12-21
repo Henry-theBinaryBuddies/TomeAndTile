@@ -1,11 +1,15 @@
 //! Checks `fixtures/seeds/pregen-table.json`: the dev seed with the five
 //! pregenerated characters on the map and a monster to attack (issue #58).
+//! Also checks the walls of `fixtures/seeds/demo-campaign.json` (ADR 0021,
+//! #220); the rest of that seed is checked by the server's `demo_seed.rs`.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 
 use tt_contracts::v1::{
-    effect_step, Creature, CreatureKind, HealthState, Snapshot, TargetShape, Token,
+    effect_step, Creature, CreatureKind, HealthState, Snapshot, TargetShape, Token, Vec2, Wall,
+    WallKind,
 };
 
 fn fixtures() -> PathBuf {
@@ -114,6 +118,10 @@ fn seed_parses_and_extends_the_mock_snapshot() {
     assert_eq!(seed.tokens.len(), mock.tokens.len() + PREGENS.len() + 1);
     assert_eq!(seed.creatures.len(), PREGENS.len() + 2);
     assert!(seed.tokens.iter().all(|t| !t.hidden), "no token is hidden");
+    assert!(
+        seed.scenes.iter().all(|s| s.walls.is_empty()),
+        "the dev seed stays wall-free (ADR 0021 section 11)"
+    );
 }
 
 #[test]
@@ -205,4 +213,154 @@ fn tokens_are_placed_for_in_reach_and_out_of_reach_attacks() {
     let before = cells.len();
     cells.dedup();
     assert_eq!(cells.len(), before, "two tokens share a grid cell");
+}
+
+// --- The demo seed's walls (ADR 0021 section 11) ---
+
+fn demo_seed() -> Snapshot {
+    load("seeds/demo-campaign.json")
+}
+
+/// Most walls a scene may hold (`SetWallsIntent`, ADR 0021 section 1).
+const MAX_WALLS: usize = 500;
+/// The demo map, in scene units (`demo-campaign.README.md`).
+const DEMO_MAP: (f32, f32) = (1680.0, 1260.0);
+
+fn ends(w: &Wall) -> (Vec2, Vec2) {
+    (
+        w.a.unwrap_or_else(|| panic!("{}: no end a", w.wall_id)),
+        w.b.unwrap_or_else(|| panic!("{}: no end b", w.wall_id)),
+    )
+}
+
+/// A point as whole 1/256 units, as the movement rule sees it (ADR 0021
+/// section 3). Only called on finite, in-range values.
+fn q(p: Vec2) -> (i64, i64) {
+    let unit = |v: f32| (f64::from(v) * 256.0).round() as i64;
+    (unit(p.x), unit(p.y))
+}
+
+/// True when `p` lies on the closed segment `ab`: orientation 0 and inside its
+/// bounding box, in the rule's exact integer form.
+fn on_segment(p: Vec2, a: Vec2, b: Vec2) -> bool {
+    let (p, a, b) = (q(p), q(a), q(b));
+    let orient = (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
+    orient == 0
+        && a.0.min(b.0) <= p.0
+        && p.0 <= a.0.max(b.0)
+        && a.1.min(b.1) <= p.1
+        && p.1 <= a.1.max(b.1)
+}
+
+fn demo_walls(s: &Snapshot) -> &[Wall] {
+    let walls = &s.scenes[0].walls;
+    assert!(!walls.is_empty(), "the demo seed has walls");
+    walls
+}
+
+#[test]
+fn demo_walls_are_finite_and_inside_the_map() {
+    let seed = demo_seed();
+    for w in demo_walls(&seed) {
+        let (a, b) = ends(w);
+        for p in [a, b] {
+            assert!(
+                p.x.is_finite()
+                    && p.y.is_finite()
+                    && (0.0..=DEMO_MAP.0).contains(&p.x)
+                    && (0.0..=DEMO_MAP.1).contains(&p.y),
+                "{}: ({}, {}) is off the {}x{} map",
+                w.wall_id,
+                p.x,
+                p.y,
+                DEMO_MAP.0,
+                DEMO_MAP.1
+            );
+        }
+    }
+}
+
+#[test]
+fn demo_walls_fit_the_cap_and_have_unique_ids() {
+    let seed = demo_seed();
+    let walls = demo_walls(&seed);
+    assert!(walls.len() <= MAX_WALLS, "{} walls", walls.len());
+    let mut ids = HashSet::new();
+    for w in walls {
+        assert!(!w.wall_id.is_empty(), "a seed names its own wall ids");
+        assert!(
+            ids.insert(&w.wall_id),
+            "wall id {} is used twice",
+            w.wall_id
+        );
+    }
+}
+
+/// What `SetWallsIntent` would accept (`bad_wall`, `unknown_level`): a known
+/// kind, two different ends, `open` only on a door, and a level the scene has.
+#[test]
+fn demo_walls_have_the_shape_set_walls_accepts() {
+    let seed = demo_seed();
+    let scene = &seed.scenes[0];
+    for w in demo_walls(&seed) {
+        let kind = WallKind::try_from(w.kind)
+            .unwrap_or_else(|_| panic!("{}: unknown kind {}", w.wall_id, w.kind));
+        assert_ne!(kind, WallKind::Unspecified, "{}", w.wall_id);
+        let (a, b) = ends(w);
+        assert_ne!(q(a), q(b), "{}: both ends are the same point", w.wall_id);
+        assert!(
+            !w.open || kind == WallKind::Door,
+            "{}: only a door can be open",
+            w.wall_id
+        );
+        assert!(
+            scene.levels.iter().any(|l| l.level_id == w.level_id),
+            "{}: level {:?} is not in the scene",
+            w.wall_id,
+            w.level_id
+        );
+    }
+}
+
+#[test]
+fn no_demo_token_stands_on_a_wall_line() {
+    let seed = demo_seed();
+    let walls = demo_walls(&seed);
+    // Empty means the scene's first level, for walls and tokens alike.
+    let first = seed.scenes[0].levels[0].level_id.as_str();
+    let level = |id: &str| if id.is_empty() { first } else { id }.to_owned();
+    for t in &seed.tokens {
+        let p = t.position.expect("position");
+        for w in walls
+            .iter()
+            .filter(|w| level(&w.level_id) == level(&t.level_id))
+        {
+            let (a, b) = ends(w);
+            assert!(
+                !on_segment(p, a, b),
+                "{} at ({}, {}) stands on {}",
+                t.token_id,
+                p.x,
+                p.y,
+                w.wall_id
+            );
+        }
+    }
+}
+
+#[test]
+fn the_crypt_door_is_a_closed_door() {
+    let seed = demo_seed();
+    let door = demo_walls(&seed)
+        .iter()
+        .find(|w| w.wall_id == "wall-crypt-door")
+        .expect("the crypt door");
+    assert_eq!(door.kind, WallKind::Door as i32);
+    assert!(!door.open, "the crypt door starts closed");
+    let (a, b) = ends(door);
+    assert_eq!(
+        (a.x, a.y, b.x, b.y),
+        (910.0, 840.0, 1050.0, 840.0),
+        "the door spans cells x 13-14 on the line y = 12"
+    );
 }
