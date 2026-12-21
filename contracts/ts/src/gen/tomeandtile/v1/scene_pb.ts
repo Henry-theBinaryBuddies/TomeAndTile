@@ -136,18 +136,29 @@ export const LevelSchema: GenMessage<Level> = /*@__PURE__*/
   messageDesc(file_tomeandtile_v1_scene, 2);
 
 /**
- * A line segment that blocks movement, sight or both. Built after the class;
- * defined now so map importers have somewhere to put wall data.
+ * A straight wall segment on one level of a scene, from `a` to `b` in scene
+ * units (the units of Token.position). A player's token move whose path
+ * touches a wall that blocks movement (see WallKind) is refused with
+ * blocked_by_wall; the rule is on MoveTokenIntent (ADR 0021). Walls come
+ * from seeds and from SetWallsIntent; SetDoorIntent opens and closes doors.
+ * Walls are public: every viewer receives all of them, unfiltered. A wall
+ * with a missing endpoint, or a coordinate that is not finite or is beyond
+ * 1,000,000 units, blocks nothing; the intents refuse such walls. Sight is
+ * left to #220 Part B.
  *
  * @generated from message tomeandtile.v1.Wall
  */
 export type Wall = Message<"tomeandtile.v1.Wall"> & {
   /**
+   * Minted by the server (SetWallsIntent). A seed names its own ids.
+   *
    * @generated from field: string wall_id = 1;
    */
   wallId: string;
 
   /**
+   * Empty: the scene's first level.
+   *
    * @generated from field: string level_id = 2;
    */
   levelId: string;
@@ -168,7 +179,9 @@ export type Wall = Message<"tomeandtile.v1.Wall"> & {
   kind: WallKind;
 
   /**
-   * Doors only.
+   * WALL_KIND_DOOR only: true when the door is open. The default, false, is
+   * closed. Ignored on every other kind (and refused there by
+   * SetWallsIntent).
    *
    * @generated from field: bool open = 6;
    */
@@ -212,6 +225,9 @@ export type Scene = Message<"tomeandtile.v1.Scene"> & {
   levels: Level[];
 
   /**
+   * SetWallsIntent keeps a scene to at most 500 (ADR 0021); a seed is not
+   * checked at load. Every viewer receives all of them.
+   *
    * @generated from field: repeated tomeandtile.v1.Wall walls = 6;
    */
   walls: Wall[];
@@ -603,10 +619,18 @@ export const DiagonalRuleSchema: GenEnum<DiagonalRule> = /*@__PURE__*/
   enumDesc(file_tomeandtile_v1_scene, 1);
 
 /**
+ * What a wall is. For token movement (ADR 0021): WALL, WINDOW and TERRAIN
+ * always block, DOOR blocks while it is closed (Wall.open false), and
+ * UNSPECIFIED, or any number this build does not know, blocks like WALL.
+ * Which kinds block sight is decided with sight (#220 Part B).
+ *
  * @generated from enum tomeandtile.v1.WallKind
  */
 export enum WallKind {
   /**
+   * Refused by SetWallsIntent (bad_wall). Blocks movement like WALL_KIND_WALL
+   * if a seed holds one.
+   *
    * @generated from enum value: WALL_KIND_UNSPECIFIED = 0;
    */
   UNSPECIFIED = 0,
@@ -617,11 +641,15 @@ export enum WallKind {
   WALL = 1,
 
   /**
+   * Blocks movement while closed. An open door blocks nothing.
+   *
    * @generated from enum value: WALL_KIND_DOOR = 2;
    */
   DOOR = 2,
 
   /**
+   * Blocks movement: nobody walks through a window. Sight is left to Part B.
+   *
    * @generated from enum value: WALL_KIND_WINDOW = 3;
    */
   WINDOW = 3,

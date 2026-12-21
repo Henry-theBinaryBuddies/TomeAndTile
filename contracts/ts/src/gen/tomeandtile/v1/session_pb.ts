@@ -14,7 +14,7 @@ import type { RollMode, RollResult, RollVisibility } from "./dice_pb";
 import { file_tomeandtile_v1_dice } from "./dice_pb";
 import type { MediaToken, MediaTokenRequest } from "./media_pb";
 import { file_tomeandtile_v1_media } from "./media_pb";
-import type { CreatureSize, Scene, Token } from "./scene_pb";
+import type { CreatureSize, Scene, Token, Wall } from "./scene_pb";
 import { file_tomeandtile_v1_scene } from "./scene_pb";
 import type { Message } from "@bufbuild/protobuf";
 
@@ -22,7 +22,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file tomeandtile/v1/session.proto.
  */
 export const file_tomeandtile_v1_session: GenFile = /*@__PURE__*/
-  fileDesc("Chx0b21lYW5kdGlsZS92MS9zZXNzaW9uLnByb3RvEg50b21lYW5kdGlsZS52MSJZCg9Nb3ZlVG9rZW5JbnRlbnQSEAoIdG9rZW5faWQYASABKAkSIgoEcGF0aBgCIAMoCzIULnRvbWVhbmR0aWxlLnYxLlZlYzISEAoIbGV2ZWxfaWQYAyABKAkijQEKDlJvbGxEaWNlSW50ZW50EhAKCG5vdGF0aW9uGAEgASgJEiYKBG1vZGUYAiABKA4yGC50b21lYW5kdGlsZS52MS5Sb2xsTW9kZRIyCgp2aXNpYmlsaXR5GAMgASgOMh4udG9tZWFuZHRpbGUudjEuUm9sbFZpc2liaWxpdHkSDQoFbGFiZWwYBCABKAkiGgoKQ2hhdEludGVudBIMCgR0ZXh0GAEgASgJIugBChBVc2VBYmlsaXR5SW50ZW50EhcKD3NvdXJjZV90b2tlbl9pZBgBIAEoCRISCgphYmlsaXR5X2lkGAIgASgJEhgKEHRhcmdldF90b2tlbl9pZHMYAyADKAkSLQoPdGVtcGxhdGVfb3JpZ2luGAQgASgLMhQudG9tZWFuZHRpbGUudjEuVmVjMhIiChp0ZW1wbGF0ZV9kaXJlY3Rpb25fZGVncmVlcxgFIAEoAhImCgRtb2RlGAYgASgOMhgudG9tZWFuZHRpbGUudjEuUm9sbE1vZGUSEgoKc2xvdF9sZXZlbBgHIAEoDSI7ChRTdGFydEVuY291bnRlckludGVudBIQCghzY2VuZV9pZBgBIAEoCRIRCgl0b2tlbl9pZHMYAiADKAkiJQoNRW5kVHVybkludGVudBIUCgxlbmNvdW50ZXJfaWQYASABKAkiYAoTU2V0SW5pdGlhdGl2ZUludGVudBIUCgxlbmNvdW50ZXJfaWQYASABKAkSEAoIdG9rZW5faWQYAiABKAkSEgoKaW5pdGlhdGl2ZRgDIAEoBRINCgVvcmRlchgEIAEoDSIfCgpVbmRvSW50ZW50EhEKCWV2ZW50X3NlcRgBIAEoBCJLChJTZXRIaXRQb2ludHNJbnRlbnQSEAoIdG9rZW5faWQYASABKAkSEgoKaHBfY3VycmVudBgCIAEoBRIPCgdocF90ZW1wGAMgASgFIkUKFFNldENvbnRyb2xsZXJzSW50ZW50EhAKCHRva2VuX2lkGAEgASgJEhsKE2NvbnRyb2xsZXJfdXNlcl9pZHMYAiADKAkiUAoYU2V0TGV2ZWxCYWNrZ3JvdW5kSW50ZW50EhAKCHNjZW5lX2lkGAEgASgJEhAKCGxldmVsX2lkGAIgASgJEhAKCGFzc2V0X2lkGAMgASgJItsBChFDcmVhdGVUb2tlbkludGVudBIQCghzY2VuZV9pZBgBIAEoCRIQCghsZXZlbF9pZBgCIAEoCRITCgtjcmVhdHVyZV9pZBgDIAEoCRIMCgRuYW1lGAQgASgJEiYKCHBvc2l0aW9uGAUgASgLMhQudG9tZWFuZHRpbGUudjEuVmVjMhIqCgRzaXplGAYgASgOMhwudG9tZWFuZHRpbGUudjEuQ3JlYXR1cmVTaXplEg4KBmhpZGRlbhgHIAEoCBIbChNjb250cm9sbGVyX3VzZXJfaWRzGAggAygJIiUKEVJlbW92ZVRva2VuSW50ZW50EhAKCHRva2VuX2lkGAEgASgJIkQKE1NldENvbmRpdGlvbnNJbnRlbnQSEAoIdG9rZW5faWQYASABKAkSCwoDYWRkGAIgAygJEg4KBnJlbW92ZRgDIAMoCSIqChJFbmRFbmNvdW50ZXJJbnRlbnQSFAoMZW5jb3VudGVyX2lkGAEgASgJIkYKClBpbmdJbnRlbnQSEAoIbGV2ZWxfaWQYASABKAkSJgoIcG9zaXRpb24YAiABKAsyFC50b21lYW5kdGlsZS52MS5WZWMyIsEHCgZJbnRlbnQSGAoQY2xpZW50X2ludGVudF9pZBgBIAEoCRI1Cgptb3ZlX3Rva2VuGAogASgLMh8udG9tZWFuZHRpbGUudjEuTW92ZVRva2VuSW50ZW50SAASMwoJcm9sbF9kaWNlGAsgASgLMh4udG9tZWFuZHRpbGUudjEuUm9sbERpY2VJbnRlbnRIABIqCgRjaGF0GAwgASgLMhoudG9tZWFuZHRpbGUudjEuQ2hhdEludGVudEgAEjcKC3VzZV9hYmlsaXR5GA0gASgLMiAudG9tZWFuZHRpbGUudjEuVXNlQWJpbGl0eUludGVudEgAEj8KD3N0YXJ0X2VuY291bnRlchgOIAEoCzIkLnRvbWVhbmR0aWxlLnYxLlN0YXJ0RW5jb3VudGVySW50ZW50SAASMQoIZW5kX3R1cm4YDyABKAsyHS50b21lYW5kdGlsZS52MS5FbmRUdXJuSW50ZW50SAASPQoOc2V0X2luaXRpYXRpdmUYECABKAsyIy50b21lYW5kdGlsZS52MS5TZXRJbml0aWF0aXZlSW50ZW50SAASKgoEdW5kbxgRIAEoCzIaLnRvbWVhbmR0aWxlLnYxLlVuZG9JbnRlbnRIABI8Cg5zZXRfaGl0X3BvaW50cxgSIAEoCzIiLnRvbWVhbmR0aWxlLnYxLlNldEhpdFBvaW50c0ludGVudEgAEj8KD3NldF9jb250cm9sbGVycxgTIAEoCzIkLnRvbWVhbmR0aWxlLnYxLlNldENvbnRyb2xsZXJzSW50ZW50SAASSAoUc2V0X2xldmVsX2JhY2tncm91bmQYFCABKAsyKC50b21lYW5kdGlsZS52MS5TZXRMZXZlbEJhY2tncm91bmRJbnRlbnRIABI5CgxjcmVhdGVfdG9rZW4YFSABKAsyIS50b21lYW5kdGlsZS52MS5DcmVhdGVUb2tlbkludGVudEgAEjkKDHJlbW92ZV90b2tlbhgWIAEoCzIhLnRvbWVhbmR0aWxlLnYxLlJlbW92ZVRva2VuSW50ZW50SAASPQoOc2V0X2NvbmRpdGlvbnMYFyABKAsyIy50b21lYW5kdGlsZS52MS5TZXRDb25kaXRpb25zSW50ZW50SAASOwoNZW5kX2VuY291bnRlchgYIAEoCzIiLnRvbWVhbmR0aWxlLnYxLkVuZEVuY291bnRlckludGVudEgAEioKBHBpbmcYGSABKAsyGi50b21lYW5kdGlsZS52MS5QaW5nSW50ZW50SABCBgoEa2luZCI1Cg1Ub2tlblVwc2VydGVkEiQKBXRva2VuGAEgASgLMhUudG9tZWFuZHRpbGUudjEuVG9rZW4iIAoMVG9rZW5SZW1vdmVkEhAKCHRva2VuX2lkGAEgASgJImsKClRva2VuTW92ZWQSEAoIdG9rZW5faWQYASABKAkSIgoEcGF0aBgCIAMoCzIULnRvbWVhbmR0aWxlLnYxLlZlYzISEAoIbGV2ZWxfaWQYAyABKAkSFQoNZGlzdGFuY2VfZmVldBgEIAEoAiIrCgpDaGF0UG9zdGVkEg8KB3VzZXJfaWQYASABKAkSDAoEdGV4dBgCIAEoCSI2CgpEaWNlUm9sbGVkEigKBHJvbGwYASABKAsyGi50b21lYW5kdGlsZS52MS5Sb2xsUmVzdWx0IkAKEEVuY291bnRlclVwZGF0ZWQSLAoJZW5jb3VudGVyGAEgASgLMhkudG9tZWFuZHRpbGUudjEuRW5jb3VudGVyIiYKDkVuY291bnRlckVuZGVkEhQKDGVuY291bnRlcl9pZBgBIAEoCSJDChFSZXNvbHV0aW9uVXBkYXRlZBIuCgpyZXNvbHV0aW9uGAEgASgLMhoudG9tZWFuZHRpbGUudjEuUmVzb2x1dGlvbiI+ChBDcmVhdHVyZVVwc2VydGVkEioKCGNyZWF0dXJlGAEgASgLMhgudG9tZWFuZHRpbGUudjEuQ3JlYXR1cmUiNQoNU2NlbmVVcHNlcnRlZBIkCgVzY2VuZRgBIAEoCzIVLnRvbWVhbmR0aWxlLnYxLlNjZW5lIiEKC0V2ZW50VW5kb25lEhIKCnVuZG9uZV9zZXEYASABKAQiQgoGUGluZ2VkEhAKCGxldmVsX2lkGAEgASgJEiYKCHBvc2l0aW9uGAIgASgLMhQudG9tZWFuZHRpbGUudjEuVmVjMiK0BgoFRXZlbnQSCwoDc2VxGAEgASgEEg0KBWF0X21zGAIgASgDEhAKCHNjZW5lX2lkGAMgASgJEhUKDWFjdG9yX3VzZXJfaWQYBCABKAkSGAoQY2xpZW50X2ludGVudF9pZBgFIAEoCRIpCgh3YXJuaW5ncxgGIAMoCzIXLnRvbWVhbmR0aWxlLnYxLldhcm5pbmcSNwoOdG9rZW5fdXBzZXJ0ZWQYCiABKAsyHS50b21lYW5kdGlsZS52MS5Ub2tlblVwc2VydGVkSAASNQoNdG9rZW5fcmVtb3ZlZBgLIAEoCzIcLnRvbWVhbmR0aWxlLnYxLlRva2VuUmVtb3ZlZEgAEjEKC3Rva2VuX21vdmVkGAwgASgLMhoudG9tZWFuZHRpbGUudjEuVG9rZW5Nb3ZlZEgAEjEKC2NoYXRfcG9zdGVkGA0gASgLMhoudG9tZWFuZHRpbGUudjEuQ2hhdFBvc3RlZEgAEjEKC2RpY2Vfcm9sbGVkGA4gASgLMhoudG9tZWFuZHRpbGUudjEuRGljZVJvbGxlZEgAEj0KEWVuY291bnRlcl91cGRhdGVkGA8gASgLMiAudG9tZWFuZHRpbGUudjEuRW5jb3VudGVyVXBkYXRlZEgAEjkKD2VuY291bnRlcl9lbmRlZBgQIAEoCzIeLnRvbWVhbmR0aWxlLnYxLkVuY291bnRlckVuZGVkSAASPwoScmVzb2x1dGlvbl91cGRhdGVkGBEgASgLMiEudG9tZWFuZHRpbGUudjEuUmVzb2x1dGlvblVwZGF0ZWRIABI9ChFjcmVhdHVyZV91cHNlcnRlZBgSIAEoCzIgLnRvbWVhbmR0aWxlLnYxLkNyZWF0dXJlVXBzZXJ0ZWRIABI3Cg5zY2VuZV91cHNlcnRlZBgTIAEoCzIdLnRvbWVhbmR0aWxlLnYxLlNjZW5lVXBzZXJ0ZWRIABIzCgxldmVudF91bmRvbmUYFCABKAsyGy50b21lYW5kdGlsZS52MS5FdmVudFVuZG9uZUgAEigKBnBpbmdlZBgVIAEoCzIWLnRvbWVhbmR0aWxlLnYxLlBpbmdlZEgAQgYKBGtpbmQiXgoFSGVsbG8SEwoLY2FtcGFpZ25faWQYASABKAkSFQoNc2Vzc2lvbl90b2tlbhgCIAEoCRIQCghsYXN0X3NlcRgDIAEoBBIXCg9zZXJ2ZXJfaW5zdGFuY2UYBCABKAkiYwoGTWVtYmVyEg8KB3VzZXJfaWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJEiIKBHJvbGUYAyABKA4yFC50b21lYW5kdGlsZS52MS5Sb2xlEg4KBm9ubGluZRgEIAEoCCL5AgoIU25hcHNob3QSCwoDc2VxGAEgASgEEg8KB3VzZXJfaWQYAiABKAkSIgoEcm9sZRgDIAEoDjIULnRvbWVhbmR0aWxlLnYxLlJvbGUSJwoHbWVtYmVycxgEIAMoCzIWLnRvbWVhbmR0aWxlLnYxLk1lbWJlchIlCgZzY2VuZXMYBSADKAsyFS50b21lYW5kdGlsZS52MS5TY2VuZRIlCgZ0b2tlbnMYBiADKAsyFS50b21lYW5kdGlsZS52MS5Ub2tlbhIrCgljcmVhdHVyZXMYByADKAsyGC50b21lYW5kdGlsZS52MS5DcmVhdHVyZRItCgplbmNvdW50ZXJzGAggAygLMhkudG9tZWFuZHRpbGUudjEuRW5jb3VudGVyEhcKD2FjdGl2ZV9zY2VuZV9pZBgJIAEoCRIXCg9zZXJ2ZXJfaW5zdGFuY2UYCiABKAkSJgoHaGlzdG9yeRgLIAMoCzIVLnRvbWVhbmR0aWxlLnYxLkV2ZW50IkkKDkludGVudFJlamVjdGVkEhgKEGNsaWVudF9pbnRlbnRfaWQYASABKAkSDAoEY29kZRgCIAEoCRIPCgdtZXNzYWdlGAMgASgJIqsBCg1DbGllbnRNZXNzYWdlEiYKBWhlbGxvGAEgASgLMhUudG9tZWFuZHRpbGUudjEuSGVsbG9IABIoCgZpbnRlbnQYAiABKAsyFi50b21lYW5kdGlsZS52MS5JbnRlbnRIABJAChNtZWRpYV90b2tlbl9yZXF1ZXN0GAogASgLMiEudG9tZWFuZHRpbGUudjEuTWVkaWFUb2tlblJlcXVlc3RIAEIGCgRraW5kIgsKCUhlYXJ0YmVhdCKLAgoNU2VydmVyTWVzc2FnZRIsCghzbmFwc2hvdBgBIAEoCzIYLnRvbWVhbmR0aWxlLnYxLlNuYXBzaG90SAASJgoFZXZlbnQYAiABKAsyFS50b21lYW5kdGlsZS52MS5FdmVudEgAEjkKD2ludGVudF9yZWplY3RlZBgDIAEoCzIeLnRvbWVhbmR0aWxlLnYxLkludGVudFJlamVjdGVkSAASMQoLbWVkaWFfdG9rZW4YCiABKAsyGi50b21lYW5kdGlsZS52MS5NZWRpYVRva2VuSAASLgoJaGVhcnRiZWF0GAsgASgLMhkudG9tZWFuZHRpbGUudjEuSGVhcnRiZWF0SABCBgoEa2luZGIGcHJvdG8z", [file_tomeandtile_v1_combat, file_tomeandtile_v1_common, file_tomeandtile_v1_creature, file_tomeandtile_v1_dice, file_tomeandtile_v1_media, file_tomeandtile_v1_scene]);
+  fileDesc("Chx0b21lYW5kdGlsZS92MS9zZXNzaW9uLnByb3RvEg50b21lYW5kdGlsZS52MSJZCg9Nb3ZlVG9rZW5JbnRlbnQSEAoIdG9rZW5faWQYASABKAkSIgoEcGF0aBgCIAMoCzIULnRvbWVhbmR0aWxlLnYxLlZlYzISEAoIbGV2ZWxfaWQYAyABKAkijQEKDlJvbGxEaWNlSW50ZW50EhAKCG5vdGF0aW9uGAEgASgJEiYKBG1vZGUYAiABKA4yGC50b21lYW5kdGlsZS52MS5Sb2xsTW9kZRIyCgp2aXNpYmlsaXR5GAMgASgOMh4udG9tZWFuZHRpbGUudjEuUm9sbFZpc2liaWxpdHkSDQoFbGFiZWwYBCABKAkiGgoKQ2hhdEludGVudBIMCgR0ZXh0GAEgASgJIugBChBVc2VBYmlsaXR5SW50ZW50EhcKD3NvdXJjZV90b2tlbl9pZBgBIAEoCRISCgphYmlsaXR5X2lkGAIgASgJEhgKEHRhcmdldF90b2tlbl9pZHMYAyADKAkSLQoPdGVtcGxhdGVfb3JpZ2luGAQgASgLMhQudG9tZWFuZHRpbGUudjEuVmVjMhIiChp0ZW1wbGF0ZV9kaXJlY3Rpb25fZGVncmVlcxgFIAEoAhImCgRtb2RlGAYgASgOMhgudG9tZWFuZHRpbGUudjEuUm9sbE1vZGUSEgoKc2xvdF9sZXZlbBgHIAEoDSI7ChRTdGFydEVuY291bnRlckludGVudBIQCghzY2VuZV9pZBgBIAEoCRIRCgl0b2tlbl9pZHMYAiADKAkiJQoNRW5kVHVybkludGVudBIUCgxlbmNvdW50ZXJfaWQYASABKAkiYAoTU2V0SW5pdGlhdGl2ZUludGVudBIUCgxlbmNvdW50ZXJfaWQYASABKAkSEAoIdG9rZW5faWQYAiABKAkSEgoKaW5pdGlhdGl2ZRgDIAEoBRINCgVvcmRlchgEIAEoDSIfCgpVbmRvSW50ZW50EhEKCWV2ZW50X3NlcRgBIAEoBCJLChJTZXRIaXRQb2ludHNJbnRlbnQSEAoIdG9rZW5faWQYASABKAkSEgoKaHBfY3VycmVudBgCIAEoBRIPCgdocF90ZW1wGAMgASgFIkUKFFNldENvbnRyb2xsZXJzSW50ZW50EhAKCHRva2VuX2lkGAEgASgJEhsKE2NvbnRyb2xsZXJfdXNlcl9pZHMYAiADKAkiUAoYU2V0TGV2ZWxCYWNrZ3JvdW5kSW50ZW50EhAKCHNjZW5lX2lkGAEgASgJEhAKCGxldmVsX2lkGAIgASgJEhAKCGFzc2V0X2lkGAMgASgJItsBChFDcmVhdGVUb2tlbkludGVudBIQCghzY2VuZV9pZBgBIAEoCRIQCghsZXZlbF9pZBgCIAEoCRITCgtjcmVhdHVyZV9pZBgDIAEoCRIMCgRuYW1lGAQgASgJEiYKCHBvc2l0aW9uGAUgASgLMhQudG9tZWFuZHRpbGUudjEuVmVjMhIqCgRzaXplGAYgASgOMhwudG9tZWFuZHRpbGUudjEuQ3JlYXR1cmVTaXplEg4KBmhpZGRlbhgHIAEoCBIbChNjb250cm9sbGVyX3VzZXJfaWRzGAggAygJIiUKEVJlbW92ZVRva2VuSW50ZW50EhAKCHRva2VuX2lkGAEgASgJIkQKE1NldENvbmRpdGlvbnNJbnRlbnQSEAoIdG9rZW5faWQYASABKAkSCwoDYWRkGAIgAygJEg4KBnJlbW92ZRgDIAMoCSIqChJFbmRFbmNvdW50ZXJJbnRlbnQSFAoMZW5jb3VudGVyX2lkGAEgASgJIkYKClBpbmdJbnRlbnQSEAoIbGV2ZWxfaWQYASABKAkSJgoIcG9zaXRpb24YAiABKAsyFC50b21lYW5kdGlsZS52MS5WZWMyIkcKDlNldFdhbGxzSW50ZW50EhAKCHNjZW5lX2lkGAEgASgJEiMKBXdhbGxzGAIgAygLMhQudG9tZWFuZHRpbGUudjEuV2FsbCJACg1TZXREb29ySW50ZW50EhAKCHNjZW5lX2lkGAEgASgJEg8KB3dhbGxfaWQYAiABKAkSDAoEb3BlbhgDIAEoCCKpCAoGSW50ZW50EhgKEGNsaWVudF9pbnRlbnRfaWQYASABKAkSNQoKbW92ZV90b2tlbhgKIAEoCzIfLnRvbWVhbmR0aWxlLnYxLk1vdmVUb2tlbkludGVudEgAEjMKCXJvbGxfZGljZRgLIAEoCzIeLnRvbWVhbmR0aWxlLnYxLlJvbGxEaWNlSW50ZW50SAASKgoEY2hhdBgMIAEoCzIaLnRvbWVhbmR0aWxlLnYxLkNoYXRJbnRlbnRIABI3Cgt1c2VfYWJpbGl0eRgNIAEoCzIgLnRvbWVhbmR0aWxlLnYxLlVzZUFiaWxpdHlJbnRlbnRIABI/Cg9zdGFydF9lbmNvdW50ZXIYDiABKAsyJC50b21lYW5kdGlsZS52MS5TdGFydEVuY291bnRlckludGVudEgAEjEKCGVuZF90dXJuGA8gASgLMh0udG9tZWFuZHRpbGUudjEuRW5kVHVybkludGVudEgAEj0KDnNldF9pbml0aWF0aXZlGBAgASgLMiMudG9tZWFuZHRpbGUudjEuU2V0SW5pdGlhdGl2ZUludGVudEgAEioKBHVuZG8YESABKAsyGi50b21lYW5kdGlsZS52MS5VbmRvSW50ZW50SAASPAoOc2V0X2hpdF9wb2ludHMYEiABKAsyIi50b21lYW5kdGlsZS52MS5TZXRIaXRQb2ludHNJbnRlbnRIABI/Cg9zZXRfY29udHJvbGxlcnMYEyABKAsyJC50b21lYW5kdGlsZS52MS5TZXRDb250cm9sbGVyc0ludGVudEgAEkgKFHNldF9sZXZlbF9iYWNrZ3JvdW5kGBQgASgLMigudG9tZWFuZHRpbGUudjEuU2V0TGV2ZWxCYWNrZ3JvdW5kSW50ZW50SAASOQoMY3JlYXRlX3Rva2VuGBUgASgLMiEudG9tZWFuZHRpbGUudjEuQ3JlYXRlVG9rZW5JbnRlbnRIABI5CgxyZW1vdmVfdG9rZW4YFiABKAsyIS50b21lYW5kdGlsZS52MS5SZW1vdmVUb2tlbkludGVudEgAEj0KDnNldF9jb25kaXRpb25zGBcgASgLMiMudG9tZWFuZHRpbGUudjEuU2V0Q29uZGl0aW9uc0ludGVudEgAEjsKDWVuZF9lbmNvdW50ZXIYGCABKAsyIi50b21lYW5kdGlsZS52MS5FbmRFbmNvdW50ZXJJbnRlbnRIABIqCgRwaW5nGBkgASgLMhoudG9tZWFuZHRpbGUudjEuUGluZ0ludGVudEgAEjMKCXNldF93YWxscxgaIAEoCzIeLnRvbWVhbmR0aWxlLnYxLlNldFdhbGxzSW50ZW50SAASMQoIc2V0X2Rvb3IYGyABKAsyHS50b21lYW5kdGlsZS52MS5TZXREb29ySW50ZW50SABCBgoEa2luZCI1Cg1Ub2tlblVwc2VydGVkEiQKBXRva2VuGAEgASgLMhUudG9tZWFuZHRpbGUudjEuVG9rZW4iIAoMVG9rZW5SZW1vdmVkEhAKCHRva2VuX2lkGAEgASgJImsKClRva2VuTW92ZWQSEAoIdG9rZW5faWQYASABKAkSIgoEcGF0aBgCIAMoCzIULnRvbWVhbmR0aWxlLnYxLlZlYzISEAoIbGV2ZWxfaWQYAyABKAkSFQoNZGlzdGFuY2VfZmVldBgEIAEoAiIrCgpDaGF0UG9zdGVkEg8KB3VzZXJfaWQYASABKAkSDAoEdGV4dBgCIAEoCSI2CgpEaWNlUm9sbGVkEigKBHJvbGwYASABKAsyGi50b21lYW5kdGlsZS52MS5Sb2xsUmVzdWx0IkAKEEVuY291bnRlclVwZGF0ZWQSLAoJZW5jb3VudGVyGAEgASgLMhkudG9tZWFuZHRpbGUudjEuRW5jb3VudGVyIiYKDkVuY291bnRlckVuZGVkEhQKDGVuY291bnRlcl9pZBgBIAEoCSJDChFSZXNvbHV0aW9uVXBkYXRlZBIuCgpyZXNvbHV0aW9uGAEgASgLMhoudG9tZWFuZHRpbGUudjEuUmVzb2x1dGlvbiI+ChBDcmVhdHVyZVVwc2VydGVkEioKCGNyZWF0dXJlGAEgASgLMhgudG9tZWFuZHRpbGUudjEuQ3JlYXR1cmUiNQoNU2NlbmVVcHNlcnRlZBIkCgVzY2VuZRgBIAEoCzIVLnRvbWVhbmR0aWxlLnYxLlNjZW5lIiEKC0V2ZW50VW5kb25lEhIKCnVuZG9uZV9zZXEYASABKAQiQgoGUGluZ2VkEhAKCGxldmVsX2lkGAEgASgJEiYKCHBvc2l0aW9uGAIgASgLMhQudG9tZWFuZHRpbGUudjEuVmVjMiK0BgoFRXZlbnQSCwoDc2VxGAEgASgEEg0KBWF0X21zGAIgASgDEhAKCHNjZW5lX2lkGAMgASgJEhUKDWFjdG9yX3VzZXJfaWQYBCABKAkSGAoQY2xpZW50X2ludGVudF9pZBgFIAEoCRIpCgh3YXJuaW5ncxgGIAMoCzIXLnRvbWVhbmR0aWxlLnYxLldhcm5pbmcSNwoOdG9rZW5fdXBzZXJ0ZWQYCiABKAsyHS50b21lYW5kdGlsZS52MS5Ub2tlblVwc2VydGVkSAASNQoNdG9rZW5fcmVtb3ZlZBgLIAEoCzIcLnRvbWVhbmR0aWxlLnYxLlRva2VuUmVtb3ZlZEgAEjEKC3Rva2VuX21vdmVkGAwgASgLMhoudG9tZWFuZHRpbGUudjEuVG9rZW5Nb3ZlZEgAEjEKC2NoYXRfcG9zdGVkGA0gASgLMhoudG9tZWFuZHRpbGUudjEuQ2hhdFBvc3RlZEgAEjEKC2RpY2Vfcm9sbGVkGA4gASgLMhoudG9tZWFuZHRpbGUudjEuRGljZVJvbGxlZEgAEj0KEWVuY291bnRlcl91cGRhdGVkGA8gASgLMiAudG9tZWFuZHRpbGUudjEuRW5jb3VudGVyVXBkYXRlZEgAEjkKD2VuY291bnRlcl9lbmRlZBgQIAEoCzIeLnRvbWVhbmR0aWxlLnYxLkVuY291bnRlckVuZGVkSAASPwoScmVzb2x1dGlvbl91cGRhdGVkGBEgASgLMiEudG9tZWFuZHRpbGUudjEuUmVzb2x1dGlvblVwZGF0ZWRIABI9ChFjcmVhdHVyZV91cHNlcnRlZBgSIAEoCzIgLnRvbWVhbmR0aWxlLnYxLkNyZWF0dXJlVXBzZXJ0ZWRIABI3Cg5zY2VuZV91cHNlcnRlZBgTIAEoCzIdLnRvbWVhbmR0aWxlLnYxLlNjZW5lVXBzZXJ0ZWRIABIzCgxldmVudF91bmRvbmUYFCABKAsyGy50b21lYW5kdGlsZS52MS5FdmVudFVuZG9uZUgAEigKBnBpbmdlZBgVIAEoCzIWLnRvbWVhbmR0aWxlLnYxLlBpbmdlZEgAQgYKBGtpbmQiXgoFSGVsbG8SEwoLY2FtcGFpZ25faWQYASABKAkSFQoNc2Vzc2lvbl90b2tlbhgCIAEoCRIQCghsYXN0X3NlcRgDIAEoBBIXCg9zZXJ2ZXJfaW5zdGFuY2UYBCABKAkiYwoGTWVtYmVyEg8KB3VzZXJfaWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJEiIKBHJvbGUYAyABKA4yFC50b21lYW5kdGlsZS52MS5Sb2xlEg4KBm9ubGluZRgEIAEoCCL5AgoIU25hcHNob3QSCwoDc2VxGAEgASgEEg8KB3VzZXJfaWQYAiABKAkSIgoEcm9sZRgDIAEoDjIULnRvbWVhbmR0aWxlLnYxLlJvbGUSJwoHbWVtYmVycxgEIAMoCzIWLnRvbWVhbmR0aWxlLnYxLk1lbWJlchIlCgZzY2VuZXMYBSADKAsyFS50b21lYW5kdGlsZS52MS5TY2VuZRIlCgZ0b2tlbnMYBiADKAsyFS50b21lYW5kdGlsZS52MS5Ub2tlbhIrCgljcmVhdHVyZXMYByADKAsyGC50b21lYW5kdGlsZS52MS5DcmVhdHVyZRItCgplbmNvdW50ZXJzGAggAygLMhkudG9tZWFuZHRpbGUudjEuRW5jb3VudGVyEhcKD2FjdGl2ZV9zY2VuZV9pZBgJIAEoCRIXCg9zZXJ2ZXJfaW5zdGFuY2UYCiABKAkSJgoHaGlzdG9yeRgLIAMoCzIVLnRvbWVhbmR0aWxlLnYxLkV2ZW50IkkKDkludGVudFJlamVjdGVkEhgKEGNsaWVudF9pbnRlbnRfaWQYASABKAkSDAoEY29kZRgCIAEoCRIPCgdtZXNzYWdlGAMgASgJIqsBCg1DbGllbnRNZXNzYWdlEiYKBWhlbGxvGAEgASgLMhUudG9tZWFuZHRpbGUudjEuSGVsbG9IABIoCgZpbnRlbnQYAiABKAsyFi50b21lYW5kdGlsZS52MS5JbnRlbnRIABJAChNtZWRpYV90b2tlbl9yZXF1ZXN0GAogASgLMiEudG9tZWFuZHRpbGUudjEuTWVkaWFUb2tlblJlcXVlc3RIAEIGCgRraW5kIgsKCUhlYXJ0YmVhdCKLAgoNU2VydmVyTWVzc2FnZRIsCghzbmFwc2hvdBgBIAEoCzIYLnRvbWVhbmR0aWxlLnYxLlNuYXBzaG90SAASJgoFZXZlbnQYAiABKAsyFS50b21lYW5kdGlsZS52MS5FdmVudEgAEjkKD2ludGVudF9yZWplY3RlZBgDIAEoCzIeLnRvbWVhbmR0aWxlLnYxLkludGVudFJlamVjdGVkSAASMQoLbWVkaWFfdG9rZW4YCiABKAsyGi50b21lYW5kdGlsZS52MS5NZWRpYVRva2VuSAASLgoJaGVhcnRiZWF0GAsgASgLMhkudG9tZWFuZHRpbGUudjEuSGVhcnRiZWF0SABCBgoEa2luZGIGcHJvdG8z", [file_tomeandtile_v1_combat, file_tomeandtile_v1_common, file_tomeandtile_v1_creature, file_tomeandtile_v1_dice, file_tomeandtile_v1_media, file_tomeandtile_v1_scene]);
 
 /**
  * Move a token the sender controls.
@@ -37,6 +37,27 @@ export const file_tomeandtile_v1_session: GenFile = /*@__PURE__*/
  * freely, and the GM may always move any token. not_your_turn is a refusal,
  * not a warning: the move is not applied.
  *
+ * Walls (ADR 0021): a player's move is refused with blocked_by_wall when its
+ * path touches a wall that blocks movement (see WallKind in scene.proto). The
+ * path is the polyline from the token's position (path[0] if it has none)
+ * through every point of `path`, and every leg is checked. Touching counts
+ * as crossing: a leg that crosses a wall, ends on it, grazes one of its ends
+ * or runs along it is refused. The only exception is the opening leg (the
+ * first leg of non-zero length; leading points equal to the start are
+ * skipped): a token standing on a wall may step off it to either side, but
+ * not along it, unless it stands on one of the wall's ends and moves away
+ * from the wall. Later legs get no exception. Coordinates are compared as whole 1/256
+ * units in integer arithmetic, with no tolerance. The walls checked are those
+ * on the token's level and, when level_id names another level, those on that
+ * level too. The server never searches for a route: a client that wants to
+ * go around a corner sends the waypoints. The GM's moves are never checked
+ * against walls.
+ *
+ * Refusals are checked in this order: not_permitted or unknown_token,
+ * not_your_turn, empty_path, path_too_long, bad_coordinate, unknown_level,
+ * blocked_by_wall. blocked_by_wall is a refusal like not_your_turn; its
+ * message names the first blocking wall and leg, for information only.
+ *
  * @generated from message tomeandtile.v1.MoveTokenIntent
  */
 export type MoveTokenIntent = Message<"tomeandtile.v1.MoveTokenIntent"> & {
@@ -46,13 +67,16 @@ export type MoveTokenIntent = Message<"tomeandtile.v1.MoveTokenIntent"> & {
   tokenId: string;
 
   /**
-   * Waypoints in order; the last is the destination.
+   * Waypoints in order; the last is the destination. Echoed unchanged in
+   * TokenMoved.path.
    *
    * @generated from field: repeated tomeandtile.v1.Vec2 path = 2;
    */
   path: Vec2[];
 
   /**
+   * Empty: the token stays on its level. Otherwise the level it ends on.
+   *
    * @generated from field: string level_id = 3;
    */
   levelId: string;
@@ -382,7 +406,11 @@ export const SetInitiativeIntentSchema: GenMessage<SetInitiativeIntent> = /*@__P
  * CreateTokenIntent, RemoveTokenIntent.
  *
  * Not undoable (not_undoable): chat, dice rolls, set controllers, set level
- * background, the encounter intents, and undo itself (no redo in M3).
+ * background, set walls, set door, the encounter intents, and undo itself
+ * (no redo in M3). The GM reverses a wall or door edit by sending another.
+ *
+ * Undoing a move puts the token back where it was with no wall check, as the
+ * GM's own moves are never checked (ADR 0021).
  *
  * Undoing a create removes the token. If that token is now a combatant in a
  * running encounter the undo is refused with in_encounter (the rule of
@@ -710,6 +738,93 @@ export const PingIntentSchema: GenMessage<PingIntent> = /*@__PURE__*/
   messageDesc(file_tomeandtile_v1_session, 15);
 
 /**
+ * GM only: replace every wall of a scene (ADR 0021). Answered with one
+ * SceneUpserted carrying the whole scene. Not undoable (not_undoable): the GM
+ * reverses an edit by sending another one.
+ *
+ * A wall with an empty wall_id is new, and the server mints its id. A
+ * non-empty wall_id must name a wall the scene has now; that wall keeps its
+ * id. Walls left out are removed. Door state (Wall.open) is taken from the
+ * list. To open or close one door, send SetDoorIntent instead: it never
+ * resends the list, so it cannot revert a concurrent wall edit.
+ *
+ * Rejection codes, in this order, each checked over the whole list before
+ * the next; messages name the index (walls[i]):
+ *   not_permitted   the sender is not the GM
+ *   unknown_scene   no scene with that id
+ *   too_many_walls  more than 500 walls
+ *   unknown_wall    a non-empty wall_id that is not in the scene, or the same
+ *                   wall_id twice
+ *   bad_coordinate  a coordinate that is not finite or is beyond 1,000,000
+ *                   units
+ *   bad_wall        a missing endpoint; both ends on the same 1/256 unit
+ *                   point; kind WALL_KIND_UNSPECIFIED or a number the server
+ *                   does not know; open true on a kind that is not
+ *                   WALL_KIND_DOOR
+ *   unknown_level   a non-empty level_id that is not a level of the scene
+ *
+ * @generated from message tomeandtile.v1.SetWallsIntent
+ */
+export type SetWallsIntent = Message<"tomeandtile.v1.SetWallsIntent"> & {
+  /**
+   * @generated from field: string scene_id = 1;
+   */
+  sceneId: string;
+
+  /**
+   * The scene's complete new wall list, at most 500.
+   *
+   * @generated from field: repeated tomeandtile.v1.Wall walls = 2;
+   */
+  walls: Wall[];
+};
+
+/**
+ * Describes the message tomeandtile.v1.SetWallsIntent.
+ * Use `create(SetWallsIntentSchema)` to create a new message.
+ */
+export const SetWallsIntentSchema: GenMessage<SetWallsIntent> = /*@__PURE__*/
+  messageDesc(file_tomeandtile_v1_session, 16);
+
+/**
+ * GM only: open or close one door (ADR 0021). Answered with one SceneUpserted
+ * carrying the whole scene. Setting the state the door already has is
+ * accepted. Not undoable (not_undoable). Players cannot open doors yet; a
+ * later ADR can allow it without a contract change.
+ *
+ * Rejection codes: not_permitted (not the GM), unknown_scene, unknown_wall
+ * (no wall with that id in the scene), not_a_door (the wall's kind is not
+ * WALL_KIND_DOOR).
+ *
+ * @generated from message tomeandtile.v1.SetDoorIntent
+ */
+export type SetDoorIntent = Message<"tomeandtile.v1.SetDoorIntent"> & {
+  /**
+   * @generated from field: string scene_id = 1;
+   */
+  sceneId: string;
+
+  /**
+   * @generated from field: string wall_id = 2;
+   */
+  wallId: string;
+
+  /**
+   * True opens the door, false closes it.
+   *
+   * @generated from field: bool open = 3;
+   */
+  open: boolean;
+};
+
+/**
+ * Describes the message tomeandtile.v1.SetDoorIntent.
+ * Use `create(SetDoorIntentSchema)` to create a new message.
+ */
+export const SetDoorIntentSchema: GenMessage<SetDoorIntent> = /*@__PURE__*/
+  messageDesc(file_tomeandtile_v1_session, 17);
+
+/**
  * @generated from message tomeandtile.v1.Intent
  */
 export type Intent = Message<"tomeandtile.v1.Intent"> & {
@@ -819,6 +934,18 @@ export type Intent = Message<"tomeandtile.v1.Intent"> & {
      */
     value: PingIntent;
     case: "ping";
+  } | {
+    /**
+     * @generated from field: tomeandtile.v1.SetWallsIntent set_walls = 26;
+     */
+    value: SetWallsIntent;
+    case: "setWalls";
+  } | {
+    /**
+     * @generated from field: tomeandtile.v1.SetDoorIntent set_door = 27;
+     */
+    value: SetDoorIntent;
+    case: "setDoor";
   } | { case: undefined; value?: undefined };
 };
 
@@ -827,7 +954,7 @@ export type Intent = Message<"tomeandtile.v1.Intent"> & {
  * Use `create(IntentSchema)` to create a new message.
  */
 export const IntentSchema: GenMessage<Intent> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 16);
+  messageDesc(file_tomeandtile_v1_session, 18);
 
 /**
  * What non-GM viewers receive (#133): the Token is redacted as described on
@@ -849,7 +976,7 @@ export type TokenUpserted = Message<"tomeandtile.v1.TokenUpserted"> & {
  * Use `create(TokenUpsertedSchema)` to create a new message.
  */
 export const TokenUpsertedSchema: GenMessage<TokenUpserted> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 17);
+  messageDesc(file_tomeandtile_v1_session, 19);
 
 /**
  * @generated from message tomeandtile.v1.TokenRemoved
@@ -866,9 +993,16 @@ export type TokenRemoved = Message<"tomeandtile.v1.TokenRemoved"> & {
  * Use `create(TokenRemovedSchema)` to create a new message.
  */
 export const TokenRemovedSchema: GenMessage<TokenRemoved> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 18);
+  messageDesc(file_tomeandtile_v1_session, 20);
 
 /**
+ * A token moved. For a MoveTokenIntent, path is the intent's path echoed
+ * unchanged: the route the client chose, never one the server searched for
+ * (ADR 0021). distance_feet is the total length of the legs, from the
+ * token's position before the move (path[0] if it had none) through each
+ * point of path. Undoing a move sends a TokenMoved whose path is only the
+ * earlier position, and only when the token had one.
+ *
  * @generated from message tomeandtile.v1.TokenMoved
  */
 export type TokenMoved = Message<"tomeandtile.v1.TokenMoved"> & {
@@ -898,7 +1032,7 @@ export type TokenMoved = Message<"tomeandtile.v1.TokenMoved"> & {
  * Use `create(TokenMovedSchema)` to create a new message.
  */
 export const TokenMovedSchema: GenMessage<TokenMoved> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 19);
+  messageDesc(file_tomeandtile_v1_session, 21);
 
 /**
  * @generated from message tomeandtile.v1.ChatPosted
@@ -920,7 +1054,7 @@ export type ChatPosted = Message<"tomeandtile.v1.ChatPosted"> & {
  * Use `create(ChatPostedSchema)` to create a new message.
  */
 export const ChatPostedSchema: GenMessage<ChatPosted> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 20);
+  messageDesc(file_tomeandtile_v1_session, 22);
 
 /**
  * Only PUBLIC rolls reach non-GM viewers. A public roll by a creature the
@@ -941,7 +1075,7 @@ export type DiceRolled = Message<"tomeandtile.v1.DiceRolled"> & {
  * Use `create(DiceRolledSchema)` to create a new message.
  */
 export const DiceRolledSchema: GenMessage<DiceRolled> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 21);
+  messageDesc(file_tomeandtile_v1_session, 23);
 
 /**
  * Each non-GM viewer receives their own copy of the encounter, without the
@@ -964,7 +1098,7 @@ export type EncounterUpdated = Message<"tomeandtile.v1.EncounterUpdated"> & {
  * Use `create(EncounterUpdatedSchema)` to create a new message.
  */
 export const EncounterUpdatedSchema: GenMessage<EncounterUpdated> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 22);
+  messageDesc(file_tomeandtile_v1_session, 24);
 
 /**
  * Sent to a non-GM viewer only if at least one of its combatants was visible
@@ -985,7 +1119,7 @@ export type EncounterEnded = Message<"tomeandtile.v1.EncounterEnded"> & {
  * Use `create(EncounterEndedSchema)` to create a new message.
  */
 export const EncounterEndedSchema: GenMessage<EncounterEnded> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 23);
+  messageDesc(file_tomeandtile_v1_session, 25);
 
 /**
  * Sent each time a resolution changes state, so clients can animate it.
@@ -1008,7 +1142,7 @@ export type ResolutionUpdated = Message<"tomeandtile.v1.ResolutionUpdated"> & {
  * Use `create(ResolutionUpdatedSchema)` to create a new message.
  */
 export const ResolutionUpdatedSchema: GenMessage<ResolutionUpdated> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 24);
+  messageDesc(file_tomeandtile_v1_session, 26);
 
 /**
  * Full sheet, sent only to viewers allowed to see it.
@@ -1027,7 +1161,7 @@ export type CreatureUpserted = Message<"tomeandtile.v1.CreatureUpserted"> & {
  * Use `create(CreatureUpsertedSchema)` to create a new message.
  */
 export const CreatureUpsertedSchema: GenMessage<CreatureUpserted> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 25);
+  messageDesc(file_tomeandtile_v1_session, 27);
 
 /**
  * @generated from message tomeandtile.v1.SceneUpserted
@@ -1044,7 +1178,7 @@ export type SceneUpserted = Message<"tomeandtile.v1.SceneUpserted"> & {
  * Use `create(SceneUpsertedSchema)` to create a new message.
  */
 export const SceneUpsertedSchema: GenMessage<SceneUpserted> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 26);
+  messageDesc(file_tomeandtile_v1_session, 28);
 
 /**
  * Marks an earlier event as undone. One is appended per event of an undone
@@ -1064,7 +1198,7 @@ export type EventUndone = Message<"tomeandtile.v1.EventUndone"> & {
  * Use `create(EventUndoneSchema)` to create a new message.
  */
 export const EventUndoneSchema: GenMessage<EventUndone> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 27);
+  messageDesc(file_tomeandtile_v1_session, 29);
 
 /**
  * Someone pinged a spot (#218). Event.actor_user_id says who, and
@@ -1092,7 +1226,7 @@ export type Pinged = Message<"tomeandtile.v1.Pinged"> & {
  * Use `create(PingedSchema)` to create a new message.
  */
 export const PingedSchema: GenMessage<Pinged> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 28);
+  messageDesc(file_tomeandtile_v1_session, 30);
 
 /**
  * @generated from message tomeandtile.v1.Event
@@ -1219,7 +1353,7 @@ export type Event = Message<"tomeandtile.v1.Event"> & {
  * Use `create(EventSchema)` to create a new message.
  */
 export const EventSchema: GenMessage<Event> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 29);
+  messageDesc(file_tomeandtile_v1_session, 31);
 
 /**
  * First message on a new socket.
@@ -1266,7 +1400,7 @@ export type Hello = Message<"tomeandtile.v1.Hello"> & {
  * Use `create(HelloSchema)` to create a new message.
  */
 export const HelloSchema: GenMessage<Hello> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 30);
+  messageDesc(file_tomeandtile_v1_session, 32);
 
 /**
  * @generated from message tomeandtile.v1.Member
@@ -1298,7 +1432,7 @@ export type Member = Message<"tomeandtile.v1.Member"> & {
  * Use `create(MemberSchema)` to create a new message.
  */
 export const MemberSchema: GenMessage<Member> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 31);
+  messageDesc(file_tomeandtile_v1_session, 33);
 
 /**
  * Reply to Hello: everything this viewer may see, as of `seq`.
@@ -1383,13 +1517,14 @@ export type Snapshot = Message<"tomeandtile.v1.Snapshot"> & {
  * Use `create(SnapshotSchema)` to create a new message.
  */
 export const SnapshotSchema: GenMessage<Snapshot> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 32);
+  messageDesc(file_tomeandtile_v1_session, 34);
 
 /**
  * The server refused an intent outright (not permitted, malformed). Rule
  * violations are warnings on events, not rejections, except the ones later
  * ADRs made refusals: not_your_turn (ADR 0018), bad_slot_level and
- * over_target_limit (ADR 0020).
+ * over_target_limit (ADR 0020), and blocked_by_wall (ADR 0021: a player's
+ * move whose path touches a wall that blocks movement; see MoveTokenIntent).
  *
  * Any client message after Hello (an intent or a MediaTokenRequest) can also
  * be refused with code "rate_limited" (#136): each connection has a token
@@ -1425,7 +1560,7 @@ export type IntentRejected = Message<"tomeandtile.v1.IntentRejected"> & {
  * Use `create(IntentRejectedSchema)` to create a new message.
  */
 export const IntentRejectedSchema: GenMessage<IntentRejected> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 33);
+  messageDesc(file_tomeandtile_v1_session, 35);
 
 /**
  * @generated from message tomeandtile.v1.ClientMessage
@@ -1460,7 +1595,7 @@ export type ClientMessage = Message<"tomeandtile.v1.ClientMessage"> & {
  * Use `create(ClientMessageSchema)` to create a new message.
  */
 export const ClientMessageSchema: GenMessage<ClientMessage> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 34);
+  messageDesc(file_tomeandtile_v1_session, 36);
 
 /**
  * Sent by the server about every 2 seconds on a joined connection, the first
@@ -1480,7 +1615,7 @@ export type Heartbeat = Message<"tomeandtile.v1.Heartbeat"> & {
  * Use `create(HeartbeatSchema)` to create a new message.
  */
 export const HeartbeatSchema: GenMessage<Heartbeat> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 35);
+  messageDesc(file_tomeandtile_v1_session, 37);
 
 /**
  * @generated from message tomeandtile.v1.ServerMessage
@@ -1527,5 +1662,5 @@ export type ServerMessage = Message<"tomeandtile.v1.ServerMessage"> & {
  * Use `create(ServerMessageSchema)` to create a new message.
  */
 export const ServerMessageSchema: GenMessage<ServerMessage> = /*@__PURE__*/
-  messageDesc(file_tomeandtile_v1_session, 36);
+  messageDesc(file_tomeandtile_v1_session, 38);
 

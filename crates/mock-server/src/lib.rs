@@ -682,7 +682,9 @@ impl Game {
             Some(intent::Kind::EndEncounter(e)) => self.end_encounter(user_id, e),
             Some(intent::Kind::Ping(p)) => self.ping(user_id, p, now_ms()).map(Group::one),
             None => Err(("malformed_intent", "the intent has no kind".to_string())),
-            Some(intent::Kind::SetControllers(_)) => Err((
+            Some(intent::Kind::SetControllers(_))
+            | Some(intent::Kind::SetWalls(_))
+            | Some(intent::Kind::SetDoor(_)) => Err((
                 "not_supported_by_mock",
                 "the mock server does not support this intent".to_string(),
             )),

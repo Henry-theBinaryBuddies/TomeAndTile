@@ -54,24 +54,43 @@ message Level {
   AssetRef background = 4;
 }
 
+// What a wall is. For token movement (ADR 0021): WALL, WINDOW and TERRAIN
+// always block, DOOR blocks while it is closed (Wall.open false), and
+// UNSPECIFIED, or any number this build does not know, blocks like WALL.
+// Which kinds block sight is decided with sight (#220 Part B).
 enum WallKind {
+  // Refused by SetWallsIntent (bad_wall). Blocks movement like WALL_KIND_WALL
+  // if a seed holds one.
   WALL_KIND_UNSPECIFIED = 0;
   WALL_KIND_WALL = 1;
+  // Blocks movement while closed. An open door blocks nothing.
   WALL_KIND_DOOR = 2;
+  // Blocks movement: nobody walks through a window. Sight is left to Part B.
   WALL_KIND_WINDOW = 3;
   // Blocks movement but not sight (a low wall, a pit edge).
   WALL_KIND_TERRAIN = 4;
 }
 
-// A line segment that blocks movement, sight or both. Built after the class;
-// defined now so map importers have somewhere to put wall data.
+// A straight wall segment on one level of a scene, from `a` to `b` in scene
+// units (the units of Token.position). A player's token move whose path
+// touches a wall that blocks movement (see WallKind) is refused with
+// blocked_by_wall; the rule is on MoveTokenIntent (ADR 0021). Walls come
+// from seeds and from SetWallsIntent; SetDoorIntent opens and closes doors.
+// Walls are public: every viewer receives all of them, unfiltered. A wall
+// with a missing endpoint, or a coordinate that is not finite or is beyond
+// 1,000,000 units, blocks nothing; the intents refuse such walls. Sight is
+// left to #220 Part B.
 message Wall {
+  // Minted by the server (SetWallsIntent). A seed names its own ids.
   string wall_id = 1;
+  // Empty: the scene's first level.
   string level_id = 2;
   Vec2 a = 3;
   Vec2 b = 4;
   WallKind kind = 5;
-  // Doors only.
+  // WALL_KIND_DOOR only: true when the door is open. The default, false, is
+  // closed. Ignored on every other kind (and refused there by
+  // SetWallsIntent).
   bool open = 6;
 }
 
@@ -81,6 +100,8 @@ message Scene {
   string name = 3;
   Grid grid = 4;
   repeated Level levels = 5;
+  // SetWallsIntent keeps a scene to at most 500 (ADR 0021); a seed is not
+  // checked at load. Every viewer receives all of them.
   repeated Wall walls = 6;
 }
 
