@@ -541,6 +541,13 @@ impl Campaign {
             intent::Kind::SetInitiative(s) => plain(self.set_initiative(is_gm, s))?,
             intent::Kind::EndEncounter(e) => plain(self.end_encounter(is_gm, e))?,
             intent::Kind::Ping(p) => plain(self.ping(actor_user_id, p, now_ms))?,
+            // Contract added for #220; handled in a later PR.
+            intent::Kind::SetWalls(_) | intent::Kind::SetDoor(_) => {
+                return Err(Rejection::new(
+                    "not_implemented",
+                    "walls are not handled yet",
+                ))
+            }
         };
         let mut events = Vec::with_capacity(kinds.len());
         let mut warnings = Some(warnings);
