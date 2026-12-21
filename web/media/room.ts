@@ -49,19 +49,45 @@ export class RoomFailure extends Error {
 	}
 }
 
+/** The message keeps the browser's own error text (for example `NotReadableError: Could not
+ * start video source`), so the video panel's "Details:" line can tell a busy device from a
+ * missing one, or a blocked prompt from a denied one (#250). The panel's plain-language line
+ * comes from the kind; the fixed strings here are only a fallback when the error has no text. */
 function classifyDeviceError(error: unknown): RoomFailure {
 	const failure = MediaDeviceFailure.getFailure(error);
+	const detail = describeDeviceError(error);
 	if (failure === MediaDeviceFailure.PermissionDenied) {
-		return new RoomFailure('permission_denied', 'Camera or microphone permission was denied.');
+		return new RoomFailure('permission_denied', detail || 'Camera or microphone permission was denied.');
 	}
 	if (failure === MediaDeviceFailure.NotFound || failure === MediaDeviceFailure.DeviceInUse) {
-		return new RoomFailure('no_device', 'No usable camera or microphone was found.');
+		return new RoomFailure('no_device', detail || 'No usable camera or microphone was found.');
 	}
-	return new RoomFailure('other', describeError(error));
+	return new RoomFailure('other', detail || describeError(error));
 }
 
 function describeError(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
+}
+
+/** A device error's name and message, such as `NotAllowedError: Permission denied`. The name
+ * (a DOMException's `NotAllowedError`, `NotFoundError`, `NotReadableError`, ...) is what tells
+ * the failures apart, so it is kept unless it is the generic `Error` or the message already
+ * starts with it. Empty when the error carries no text at all. */
+function describeDeviceError(error: unknown): string {
+	if (error == null) return '';
+	// Any object with a name, as livekit-client's own `getFailure` checks, not only an `Error`.
+	if (typeof error !== 'object') return String(error).trim();
+	const { name, message } = error as { name?: unknown; message?: unknown };
+	if (typeof name !== 'string' && typeof message !== 'string') return String(error).trim();
+	return joinNameAndMessage(
+		typeof name === 'string' ? name.trim() : '',
+		typeof message === 'string' ? message.trim() : ''
+	);
+}
+
+function joinNameAndMessage(name: string, message: string): string {
+	if (!name || name === 'Error' || message.startsWith(name)) return message;
+	return message ? `${name}: ${message}` : name;
 }
 
 function trackSource(kind: TrackKind) {
