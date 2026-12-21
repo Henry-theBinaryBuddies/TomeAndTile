@@ -484,6 +484,29 @@ impl Gpu {
                     disc_quad(&mut v, w, h, *cx, *cy, *r, *color, MODE_RING, inner);
                     None
                 }
+                DrawItem::Line {
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    width,
+                    color,
+                } => {
+                    let (dx, dy) = (*x1 - *x0, *y1 - *y0);
+                    let half_width = width.max(1.0) * 0.5;
+                    rotated_quad(
+                        &mut v,
+                        w,
+                        h,
+                        ((*x0 + *x1) * 0.5, (*y0 + *y1) * 0.5),
+                        ((dx * dx + dy * dy).sqrt() * 0.5 + half_width, half_width),
+                        dy.atan2(dx),
+                        *color,
+                        MODE_FLAT,
+                        0.0,
+                    );
+                    None
+                }
                 DrawItem::Glow {
                     shape,
                     cx,

@@ -39,6 +39,17 @@ pub enum DrawItem {
         thickness: f32,
         color: Color,
     },
+    /// A straight line from `(x0, y0)` to `(x1, y1)`, `width` pixels wide,
+    /// with square ends (each end reaches half the width past its point, so
+    /// lines that share a point join without a notch). Walls and routes.
+    Line {
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        width: f32,
+        color: Color,
+    },
     /// A soft procedural glow for spell and attack effects (see `effects`).
     /// The quad is centred at `(cx, cy)`, `half_len` along `angle` (radians,
     /// clockwise on screen) and `half_width` across it. `param` is per shape.
