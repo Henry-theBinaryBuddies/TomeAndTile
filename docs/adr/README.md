@@ -28,4 +28,4 @@ One file per group of related decisions. Each records what was chosen, why, and 
 | [0018](0018-moves-only-on-your-turn.md) | Players move only on their turn during an encounter | Accepted |
 | [0019](0019-hidden-combatants.md) | Hidden combatants in the turn order | Accepted |
 | [0020](0020-spell-target-limits-and-upcasting.md) | Spell target limits and explicit up-casting | Accepted |
-| [0021](0021-walls-block-movement.md) | Walls block token movement (Part A of #220) | Proposed |
+| [0021](0021-walls-block-movement.md) | Walls block token movement (Part A of #220) | Accepted |
