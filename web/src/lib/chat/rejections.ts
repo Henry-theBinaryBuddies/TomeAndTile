@@ -61,6 +61,12 @@ const TEXT: Record<string, string> = {
 	// Moving a token.
 	empty_path: 'That move has no destination. Try again.',
 	path_too_long: 'That move has too many steps. Move a shorter way.',
+	blocked_by_wall: 'A wall or closed door is in the way. Go around it or ask the GM.',
+	// Editing walls and opening doors (ADR 0021; GM only).
+	too_many_walls: 'That is too many walls for one map. A map can have at most 500.',
+	unknown_wall: 'That wall or door is not on the map any more. Reload the page and try again.',
+	bad_wall: 'One of those walls is not valid: check its two ends and its kind.',
+	not_a_door: 'That is a wall, not a door, so it cannot be opened or closed.',
 	// Pings (#218) and any message sent too fast (#136).
 	ping_throttled: 'Too many pings at once. Wait a moment and try again.',
 	rate_limited: 'You are sending too fast. Wait a moment and try again.',

@@ -9,6 +9,16 @@ export {
 	type ImportOutcome
 } from './import';
 export {
+	DOOR_PLACE_UNKNOWN,
+	NO_DOORS,
+	buildSetDoorKind,
+	doorActionLabel,
+	doorEntries,
+	doorPlace,
+	doorRefusal,
+	type DoorEntry
+} from './doors';
+export {
 	GRID_HEX,
 	GRID_NONE,
 	GRID_UNKNOWN,

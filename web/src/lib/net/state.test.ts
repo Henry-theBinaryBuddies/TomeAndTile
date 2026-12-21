@@ -13,6 +13,8 @@ import {
 	TargetOutcomeSchema,
 	TokenSchema,
 	Vec2Schema,
+	WallKind,
+	WallSchema,
 	WarningSchema
 } from '@tomeandtile/contracts';
 import {
@@ -196,6 +198,68 @@ describe('map target (where a map image goes)', () => {
 		let s = withScene(sceneOf('scene-1', 'camp-1', ['level-1'], 'asset-9'));
 		s = foldMessage(s, snapshotMessage(20n, [], []));
 		expect(s.mapTarget).toBeNull();
+	});
+});
+
+describe('doors of the active scene (ADR 0021)', () => {
+	const at = (x: number, y: number) => create(Vec2Schema, { x, y });
+	const wall = (wallId: string, kind: WallKind, open = false, levelId = '') =>
+		create(WallSchema, { wallId, levelId, kind, open, a: at(910, 840), b: at(1050, 840) });
+	const sceneWith = (sceneId: string, ...walls: ReturnType<typeof wall>[]) => {
+		const scene = sceneOf(sceneId, 'camp-1', ['ground', 'upper']);
+		scene.walls = walls;
+		return scene;
+	};
+	const withScene = (...scenes: ReturnType<typeof sceneOf>[]) =>
+		foldMessage(emptyState(), snapshotMessage(5n, [], scenes));
+
+	it('are none before a Snapshot, and none when the active scene is unknown or has no doors', () => {
+		expect(emptyState().doors).toEqual([]);
+		expect(withScene().doors).toEqual([]);
+		expect(withScene(sceneWith('other-scene', wall('d', WallKind.DOOR))).doors).toEqual([]);
+		expect(withScene(sceneWith('scene-1', wall('w', WallKind.WALL))).doors).toEqual([]);
+	});
+
+	it('come from the Snapshot: only the DOOR walls, on every level, with their ends and state', () => {
+		const s = withScene(
+			sceneWith('other-scene', wall('far-door', WallKind.DOOR)),
+			sceneWith(
+				'scene-1',
+				wall('w1', WallKind.WALL),
+				wall('door-1', WallKind.DOOR),
+				wall('win', WallKind.WINDOW, true),
+				wall('door-2', WallKind.DOOR, true, 'upper'),
+				wall('odd', 99 as WallKind)
+			)
+		);
+		expect(s.doors).toEqual([
+			{ wallId: 'door-1', a: { x: 910, y: 840 }, b: { x: 1050, y: 840 }, open: false },
+			{ wallId: 'door-2', a: { x: 910, y: 840 }, b: { x: 1050, y: 840 }, open: true }
+		]);
+	});
+
+	it('keep an end the server left out as unknown, not as zero', () => {
+		const door = create(WallSchema, { wallId: 'd', kind: WallKind.DOOR, b: at(1, 2) });
+		const s = withScene(sceneWith('scene-1', door));
+		expect(s.doors).toEqual([{ wallId: 'd', a: null, b: { x: 1, y: 2 }, open: false }]);
+	});
+
+	it('follow a scene update for the active scene, and ignore other scenes', () => {
+		let s = withScene(sceneWith('scene-1', wall('door-1', WallKind.DOOR)));
+		s = fold(s, 6n, sceneUpsertedKind(sceneWith('scene-1', wall('door-1', WallKind.DOOR, true))));
+		expect(s.doors.map((d) => [d.wallId, d.open])).toEqual([['door-1', true]]);
+		s = fold(s, 7n, sceneUpsertedKind(sceneWith('elsewhere', wall('door-x', WallKind.DOOR))));
+		expect(s.doors.map((d) => d.wallId)).toEqual(['door-1']);
+		// The update is the whole scene: a door it no longer has is gone.
+		s = fold(s, 8n, sceneUpsertedKind(sceneWith('scene-1', wall('w', WallKind.WALL))));
+		expect(s.doors).toEqual([]);
+		expect(s.seq).toBe(8n);
+	});
+
+	it('are replaced by a new Snapshot', () => {
+		let s = withScene(sceneWith('scene-1', wall('door-1', WallKind.DOOR)));
+		s = foldMessage(s, snapshotMessage(20n, [], []));
+		expect(s.doors).toEqual([]);
 	});
 });
 

@@ -2,9 +2,10 @@
 // server's messages. Nothing here opens a socket or changes game state: it only
 // records what the server said. Full tokens, creatures and ability resolutions are
 // kept by id, because the initiative bar, the chat log and the character sheet read
-// them. Scenes are not kept here (apart from the map target for the map image
-// control); the map renderer takes scenes and token positions from the raw frames.
-import { GridKind, Role } from '@tomeandtile/contracts';
+// them. Scenes are not kept here, apart from the map target for the map image
+// control and the active scene's doors for the doors control (ADR 0021); the map
+// renderer takes scenes, walls and token positions from the raw frames.
+import { GridKind, Role, WallKind } from '@tomeandtile/contracts';
 import type {
 	Creature,
 	Encounter,
@@ -61,6 +62,31 @@ export interface MapTarget {
 	gridKind: GridKind;
 }
 
+/**
+ * One door of the active scene (a wall of kind DOOR, ADR 0021), as the server last sent it. An
+ * end the server left out is null: unknown, never a guess.
+ */
+export interface DoorState {
+	wallId: string;
+	a: { x: number; y: number } | null;
+	b: { x: number; y: number } | null;
+	/** True when the door is open. The server's default, false, is closed. */
+	open: boolean;
+}
+
+/** The doors of a scene, in the order the server sent them. Other walls are left out. */
+export function doorsOf(scene: Scene | undefined): DoorState[] {
+	if (!scene) return [];
+	return scene.walls
+		.filter((w) => w.kind === WallKind.DOOR)
+		.map((w) => ({
+			wallId: w.wallId,
+			a: w.a ? { x: w.a.x, y: w.a.y } : null,
+			b: w.b ? { x: w.b.x, y: w.b.y } : null,
+			open: w.open
+		}));
+}
+
 /** The first level of a scene. Single-level maps, the only kind in M1, have exactly one. */
 export function mapTargetOf(scene: Scene | undefined): MapTarget | null {
 	const level = scene?.levels[0];
@@ -92,6 +118,8 @@ export interface PanelState {
 	activeSceneId: string;
 	/** Where a map image goes, or null if the active scene is not known or has no level. */
 	mapTarget: MapTarget | null;
+	/** The active scene's doors, on every level. Empty when it has none or is not known. */
+	doors: DoorState[];
 	/** Chat lines and dice rolls in the order the server sent them. */
 	log: LogEntry[];
 	encounters: Encounter[];
@@ -128,6 +156,7 @@ export function emptyState(): PanelState {
 		members: [],
 		activeSceneId: '',
 		mapTarget: null,
+		doors: [],
 		log: [],
 		encounters: [],
 		tokens: {},
@@ -149,6 +178,7 @@ const HISTORY_KINDS = new Set(['chatPosted', 'diceRolled', 'resolutionUpdated', 
  * the Snapshot's own tokens and encounters.
  */
 export function applySnapshot(snapshot: Snapshot): PanelState {
+	const active = snapshot.scenes.find((x) => x.sceneId === snapshot.activeSceneId);
 	const start: PanelState = {
 		joined: true,
 		seq: 0n,
@@ -157,7 +187,8 @@ export function applySnapshot(snapshot: Snapshot): PanelState {
 		role: snapshot.role,
 		members: [...snapshot.members],
 		activeSceneId: snapshot.activeSceneId,
-		mapTarget: mapTargetOf(snapshot.scenes.find((x) => x.sceneId === snapshot.activeSceneId)),
+		mapTarget: mapTargetOf(active),
+		doors: doorsOf(active),
 		log: [],
 		encounters: [...snapshot.encounters],
 		tokens: Object.fromEntries(snapshot.tokens.map((t) => [t.tokenId, t])),
@@ -344,7 +375,7 @@ export function applyEvent(state: PanelState, event: Event): PanelState {
 		case 'sceneUpserted': {
 			const scene = kind.value.scene;
 			if (!scene || scene.sceneId !== state.activeSceneId) return base;
-			return { ...base, mapTarget: mapTargetOf(scene) };
+			return { ...base, mapTarget: mapTargetOf(scene), doors: doorsOf(scene) };
 		}
 		case 'eventUndone':
 			return {
