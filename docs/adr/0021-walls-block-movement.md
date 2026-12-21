@@ -1,13 +1,13 @@
 # 0021: Walls block token movement (Part A of #220)
 
-Status: Proposed (2026-12-21). Amends [0005](0005-rules-engine.md) for token movement only, as [0018](0018-moves-only-on-your-turn.md) did. This is Part A of #220 (movement). Sight (Part B), hidden encounters under sight (#133) and the GM layer (#175) are left to a later ADR.
+Status: Proposed (2026-12-21). Amends [0005](0005-rules-engine.md) for token movement only, as [0018](0018-moves-only-on-your-turn.md) did, and amends 0018 §3: the mock gains a second named exception (§9). This is Part A of #220 (movement). Sight (Part B), hidden encounters under sight (#133) and the GM layer (#175) are left to a later ADR.
 
 ## Context
 
 In the live check on 2026-12-06 the team asked for walls that stop tokens. On the demo map the walls exist only in the picture (`contracts/fixtures/seeds/demo-campaign.README.md:57`), so tokens walk through them.
 
 - The contract already has `Wall` and `WallKind` on `Scene.walls`, commented "Built after the class" (`scene.proto:57-85`). Snapshot and `SceneUpserted` already send walls to every viewer (`view.rs:258`, `:479`).
-- No intent edits walls or opens a door (`session.proto:350-371`), `move_token` checks no walls (`campaign.rs:1216-1309`), and the renderer has no line primitive (`draw.rs:9-57`) and lists walls as not done (`crates/renderer/README.md:188`).
+- No intent edits walls or opens a door (`session.proto:350-371`), `move_token` checks no walls (`campaign.rs:1216-1309`), and the renderer has no line primitive (`draw.rs:8-57`) and lists walls as not done (`crates/renderer/README.md:188`).
 - A drag sends only its destination (`model.rs:1610-1622`), so a straight-line check would refuse fair moves around a corner. The contract already allows waypoints: "Waypoints in order; the last is the destination" (`session.proto:33`). The server already measures distance over every leg from the stored position (`campaign.rs:1290-1291`, `:2530-2547`) and echoes the client's path (`campaign.rs:1302-1305`).
 
 ## Decision
@@ -41,13 +41,14 @@ In the live check on 2026-12-06 the team asked for walls that stop tokens. On th
 - any one endpoint has orientation 0 about the other segment and lies inside that segment's bounding box. This covers touching at an end, collinear overlap and zero-length segments.
 
 **Legs.** The path is the polyline P0 -> path[0] -> ... -> path[n-1]. P0 is the token's stored position, or path[0] if it has none, the same start the distance uses (`campaign.rs:1290`).
-- Leg k >= 1 is blocked by a blocking wall W when the two touch.
-- Leg 0 is blocked when it shares any point with W other than P0:
+- Zero-length legs at the start of the path (points equal to P0 after rounding) are clear and are skipped. The first leg after them is the opening leg. This lets a chained keyboard step `[from, dest]` (§5) leave a wall the token stands on, as `[dest]` alone would.
+- Every leg after the opening leg is blocked by a blocking wall W when the two touch.
+- The opening leg is blocked when it shares any point with W other than P0:
   - If P0 is not on W, this is the same as touching.
-  - If P0 is on W, a zero-length leg is clear and a leg that leaves W's line is clear.
+  - If P0 is on W, a leg that leaves W's line is clear.
   - A leg along W's line is blocked, unless P0 is an end of W and the leg points away from W (the dot product of the leg's direction and the vector from P0 toward the other end is <= 0).
 - If P0 has no integer form and any blocking wall applies, the move is blocked (fail closed).
-- Path points always have an integer form, because `bad_coordinate` refuses the rest first (`campaign.rs:1266-1272`).
+- A path point with no integer form blocks (fail closed). On the server `bad_coordinate` refuses such a path first (`campaign.rs:1266-1272`), so this matters only to the mock and renderer copies; the shared vectors use NaN and inf only in wall endpoints and P0.
 
 **Which walls apply.**
 - Only walls on the token's scene.
@@ -58,7 +59,7 @@ In the live check on 2026-12-06 the team asked for walls that stop tokens. On th
 - (a) Crossing a wall's interior is blocked.
 - (b) A leg that ends on a wall line is blocked, so a player can never stop on a wall.
 - (c) Grazing a wall's end is blocked. Passing 1/256 unit beyond it is clear.
-- (d) Running along a wall is blocked. A parallel path at any non-zero distance is clear.
+- (d) Running along a wall is blocked. A parallel path whose rounded points are off the wall's line (at least 1/256 unit away) is clear.
 - (e) A diagonal through a point where walls meet (an L or a T) is blocked: no squeezing past a wall end or a door jamb diagonally.
 - (f) A token whose centre lies on a wall can step off to either side but not along it. This happens after a GM drop on a wall line, or when a door is closed on a Large token standing in a doorway: the crypt doorway's corner point (980, 840) lies on the door segment.
 - (g) Token size is ignored. Only the centre line is checked. In practice:
