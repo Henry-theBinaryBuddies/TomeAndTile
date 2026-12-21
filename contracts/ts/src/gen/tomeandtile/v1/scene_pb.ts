@@ -225,7 +225,8 @@ export type Scene = Message<"tomeandtile.v1.Scene"> & {
   levels: Level[];
 
   /**
-   * At most 500 (ADR 0021). Every viewer receives all of them.
+   * SetWallsIntent keeps a scene to at most 500 (ADR 0021); a seed is not
+   * checked at load. Every viewer receives all of them.
    *
    * @generated from field: repeated tomeandtile.v1.Wall walls = 6;
    */

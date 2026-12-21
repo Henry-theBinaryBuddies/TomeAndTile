@@ -42,10 +42,11 @@ export const file_tomeandtile_v1_session: GenFile = /*@__PURE__*/
  * path is the polyline from the token's position (path[0] if it has none)
  * through every point of `path`, and every leg is checked. Touching counts
  * as crossing: a leg that crosses a wall, ends on it, grazes one of its ends
- * or runs along it is refused. The only exception is the first leg's start:
- * a token standing on a wall may step off it to either side, but not along
- * it, unless it stands on one of the wall's ends and moves away from the
- * wall. Later legs get no exception. Coordinates are compared as whole 1/256
+ * or runs along it is refused. The only exception is the opening leg (the
+ * first leg of non-zero length; leading points equal to the start are
+ * skipped): a token standing on a wall may step off it to either side, but
+ * not along it, unless it stands on one of the wall's ends and moves away
+ * from the wall. Later legs get no exception. Coordinates are compared as whole 1/256
  * units in integer arithmetic, with no tolerance. The walls checked are those
  * on the token's level and, when level_id names another level, those on that
  * level too. The server never searches for a route: a client that wants to
@@ -1000,7 +1001,7 @@ export const TokenRemovedSchema: GenMessage<TokenRemoved> = /*@__PURE__*/
  * (ADR 0021). distance_feet is the total length of the legs, from the
  * token's position before the move (path[0] if it had none) through each
  * point of path. Undoing a move sends a TokenMoved whose path is only the
- * earlier position.
+ * earlier position, and only when the token had one.
  *
  * @generated from message tomeandtile.v1.TokenMoved
  */

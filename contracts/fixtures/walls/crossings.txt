@@ -27,7 +27,7 @@ waypoint_on_wall_then_off WALL 0 100 100 200 100 blocked 150 50 150 100 120 50
 # Leg 0 stays clear above W, leg 1 crosses it.
 later_leg_crosses WALL 0 100 100 200 100 blocked 150 50 150 90 150 150
 
-# --- Starting on the wall (the start exemption, leg 0 only)
+# --- Starting on the wall (the start exemption, opening leg only)
 
 # P0 on W's interior, steps straight off upwards: shares only P0 with W.
 start_on_wall_step_off_up WALL 0 100 100 200 100 clear 150 100 150 50
@@ -55,10 +55,12 @@ start_at_end_b_off_line WALL 0 100 100 200 100 clear 200 100 200 50
 start_on_wall_then_cross WALL 0 100 100 200 100 blocked 150 100 150 50 150 150
 # P0 on W, leg 0 steps off, leg 1 ends back on W.
 start_on_wall_off_then_back_on WALL 0 100 100 200 100 blocked 150 100 150 50 160 100
-# P0 on W and path[0] = P0 (a chained keyboard step sends [from, dest]): leg 0
-# has zero length and is clear, but leg 1 starts on W and is judged by the
-# plain touch rule, so it is blocked. The exemption is for leg 0 only.
-start_on_wall_repeated_then_off WALL 0 100 100 200 100 blocked 150 100 150 100 150 50
+# P0 on W and path[0] = P0 (a chained keyboard step sends [from, dest]): the
+# zero-length leading leg is skipped, so the next leg is the opening leg and
+# gets the start exemption. It leaves W's line: clear.
+start_on_wall_repeated_then_off WALL 0 100 100 200 100 clear 150 100 150 100 150 50
+# The same, but the opening leg runs along W: blocked.
+start_on_wall_repeated_then_along WALL 0 100 100 200 100 blocked 150 100 150 100 180 100
 # P0 = (150, 100.001) rounds onto W (100.001 * 256 rounds to 25600), so the
 # exemption applies and moving along W's line is blocked.
 start_rounds_onto_wall_along WALL 0 100 100 200 100 blocked 150 100.001 180 100.001
@@ -174,7 +176,7 @@ nan_start_nan_wall WALL 0 NaN 100 200 100 clear NaN NaN 500 500
 # 200.001 (f32 200.0010070...) * 256 = 51200.26 rounds to 51200, the same
 # point as B's 200: the leg grazes B.
 same_point_after_rounding WALL 0 100 100 200 100 blocked 200.001 50 200.001 150
-# 200.003 (f32 200.0029983...) * 256 = 51200.77 rounds to 51201: clear of B.
+# 200.003 (f32 200.0030059814453) * 256 = 51200.77 rounds to 51201: clear of B.
 rounds_past_end WALL 0 100 100 200 100 clear 200.003 50 200.003 150
 # 200 + 1/512: * 256 = 51200.5 rounds away from zero to 51201: clear.
 # (Rounding half to even would give 51200 and graze B.)

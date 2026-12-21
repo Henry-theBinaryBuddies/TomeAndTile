@@ -100,7 +100,8 @@ message Scene {
   string name = 3;
   Grid grid = 4;
   repeated Level levels = 5;
-  // At most 500 (ADR 0021). Every viewer receives all of them.
+  // SetWallsIntent keeps a scene to at most 500 (ADR 0021); a seed is not
+  // checked at load. Every viewer receives all of them.
   repeated Wall walls = 6;
 }
 
