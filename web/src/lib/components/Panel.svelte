@@ -16,6 +16,7 @@
 	import CreatureImport from './CreatureImport.svelte';
 	import PlaceCreature from './PlaceCreature.svelte';
 	import RemoveToken from './RemoveToken.svelte';
+	import DoorsControl from './DoorsControl.svelte';
 	import { canUseGmTools } from '../gmtools';
 	import VideoPanel from './VideoPanel.svelte';
 	import SheetPanel from './SheetPanel.svelte';
@@ -143,6 +144,7 @@
 						<CreatureImport />
 						<PlaceCreature />
 						<RemoveToken />
+						<DoorsControl />
 					</div>
 				{/if}
 			{:else if id === 'video'}
