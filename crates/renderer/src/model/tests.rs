@@ -4,6 +4,7 @@ use tt_contracts::v1::{
     EffectStep, Event, EventUndone, Grid, GridKind, HitOutcome, IntentRejected, Level, PingIntent,
     Pinged, Resolution, ResolutionState, ResolutionUpdated, Role, RollResult, Scene, SceneUpserted,
     ServerMessage, Snapshot, TargetOutcome, Token, TokenMoved, TokenRemoved, TokenUpserted, Vec2,
+    Wall, WallKind,
 };
 
 use super::*;
@@ -857,9 +858,12 @@ fn preview_times_out() {
 
 // ------------------------------------------------------------ keyboard steps
 
+/// The destination of a keyboard step: the path's last point (a chained step
+/// sends `[from, destination]`).
 fn nudge_path(bytes: &[u8]) -> (f32, f32) {
     let (_, mv) = decode_move(bytes);
-    (mv.path[0].x, mv.path[0].y)
+    let dest = mv.path.last().expect("a destination");
+    (dest.x, dest.y)
 }
 
 fn select_at(m: &mut Model, x: f64, y: f64) {
@@ -3071,4 +3075,615 @@ fn a_ping_elsewhere_or_with_reduced_motion_draws_nothing() {
     m.apply_event(pinged(10, "p2", "L1", 300.0, 200.0));
     assert!(!m.is_animating());
     assert!(ping_rings(&m.draw_list()).is_empty());
+}
+
+// -------------------------------------------------------------------- walls
+
+/// The shared wall crossing vectors (ADR 0021 section 8).
+const WALL_VECTORS: &str = include_str!("../../../../contracts/fixtures/walls/crossings.txt");
+
+fn vector_kind(field: &str) -> i32 {
+    WallKind::from_str_name(&format!("WALL_KIND_{field}"))
+        .map(|k| k as i32)
+        .unwrap_or_else(|| field.parse().expect("a WallKind name or number"))
+}
+
+#[test]
+fn every_wall_vector_gives_its_answer() {
+    let mut count = 0;
+    for line in WALL_VECTORS
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let num = |s: &str| -> f32 {
+            s.parse()
+                .unwrap_or_else(|e| panic!("{}: {s:?} is not an f32: {e}", f[0]))
+        };
+        let w = Wall {
+            wall_id: f[0].into(),
+            level_id: String::new(),
+            a: v2(num(f[3]), num(f[4])),
+            b: v2(num(f[5]), num(f[6])),
+            kind: vector_kind(f[1]),
+            open: f[2] == "1",
+        };
+        let points: Vec<Vec2> = f[8..]
+            .chunks(2)
+            .map(|c| Vec2 {
+                x: num(c[0]),
+                y: num(c[1]),
+            })
+            .collect();
+        let got = walls::first_blocking(Some(&points[0]), &points[1..], &[&w]);
+        let want = f[7] == "blocked";
+        assert_eq!(got.is_some(), want, "{}: got {got:?}", f[0]);
+        if let Some((_, wall)) = got {
+            assert_eq!(wall, 0, "{}", f[0]);
+        }
+        count += 1;
+    }
+    assert!(count > 50, "only {count} vectors");
+}
+
+#[test]
+fn a_path_point_with_no_integer_form_blocks_when_a_wall_applies() {
+    let w = wall("w", WallKind::Wall, (100.0, 100.0), (200.0, 100.0));
+    let start = Vec2 { x: 0.0, y: 0.0 };
+    for bad in [f32::NAN, f32::INFINITY, 2.0e6] {
+        let path = [Vec2 { x: 10.0, y: 10.0 }, Vec2 { x: bad, y: 10.0 }];
+        assert_eq!(
+            walls::first_blocking(Some(&start), &path, &[&w]),
+            Some((1, 0)),
+            "{bad}"
+        );
+        // With no blocking wall nothing is judged here (the server refuses
+        // such a path as bad_coordinate first).
+        assert_eq!(walls::first_blocking(Some(&start), &path, &[]), None);
+    }
+    // Without a stored position the path starts at its first point.
+    let path = [Vec2 { x: 150.0, y: 50.0 }, Vec2 { x: 150.0, y: 150.0 }];
+    assert_eq!(walls::first_blocking(None, &path, &[&w]), Some((1, 0)));
+}
+
+fn wall(id: &str, kind: WallKind, a: (f32, f32), b: (f32, f32)) -> Wall {
+    Wall {
+        wall_id: id.into(),
+        level_id: String::new(),
+        a: v2(a.0, a.1),
+        b: v2(b.0, b.1),
+        kind: kind as i32,
+        open: false,
+    }
+}
+
+fn door(id: &str, a: (f32, f32), b: (f32, f32), open: bool) -> Wall {
+    Wall {
+        open,
+        ..wall(id, WallKind::Door, a, b)
+    }
+}
+
+/// Replace the scene's walls the way the server does: a `SceneUpserted`.
+fn set_walls(m: &mut Model, walls: Vec<Wall>) {
+    let mut sc = m.active_scene().expect("a scene").clone();
+    sc.walls = walls;
+    m.apply_event(event_of(event::Kind::SceneUpserted(SceneUpserted {
+        scene: Some(sc),
+    })));
+}
+
+/// A wall on the grid line x = 210 from y = 0 down to y = 280, between the
+/// player's token at (105, 105) and the cell centre (315, 105).
+fn corner_wall() -> Wall {
+    wall("corner", WallKind::Wall, (210.0, 0.0), (210.0, 280.0))
+}
+
+/// The four sides of the cell whose centre is (385, 385).
+fn sealed_cell() -> Vec<Wall> {
+    vec![
+        wall("n", WallKind::Wall, (350.0, 350.0), (420.0, 350.0)),
+        wall("e", WallKind::Wall, (420.0, 350.0), (420.0, 420.0)),
+        wall("s", WallKind::Wall, (350.0, 420.0), (420.0, 420.0)),
+        wall("w", WallKind::Wall, (350.0, 350.0), (350.0, 420.0)),
+    ]
+}
+
+/// A room from (280, 280) to (560, 560) whose only way in is a one-cell door
+/// on its north side, from (350, 280) to (420, 280).
+fn room_with_door(open: bool) -> Vec<Wall> {
+    vec![
+        wall("nw", WallKind::Wall, (280.0, 280.0), (350.0, 280.0)),
+        door("door", (350.0, 280.0), (420.0, 280.0), open),
+        wall("ne", WallKind::Wall, (420.0, 280.0), (560.0, 280.0)),
+        wall("e", WallKind::Wall, (560.0, 280.0), (560.0, 560.0)),
+        wall("s", WallKind::Wall, (280.0, 560.0), (560.0, 560.0)),
+        wall("w", WallKind::Wall, (280.0, 280.0), (280.0, 560.0)),
+    ]
+}
+
+fn line_items(list: &DrawList) -> Vec<(usize, [f32; 4], [f32; 4])> {
+    list.items
+        .iter()
+        .enumerate()
+        .filter_map(|(n, i)| match i {
+            DrawItem::Line {
+                x0,
+                y0,
+                x1,
+                y1,
+                color,
+                ..
+            } => Some((n, [*x0, *y0, *x1, *y1], *color)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn route_lines(m: &Model) -> usize {
+    line_items(&m.draw_list())
+        .iter()
+        .filter(|(_, _, c)| *c == ROUTE_COLOR)
+        .count()
+}
+
+fn red_ring(m: &Model) -> bool {
+    !rings_of(m, DROP_RING_BLOCKED_COLOR).is_empty()
+}
+
+/// Press on a token at `from` and drag it to `to`, without releasing.
+fn drag_to(m: &mut Model, from: (f64, f64), to: (f64, f64)) {
+    m.pointer_down(from.0, from.1, 0);
+    m.pointer_move((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0);
+    m.pointer_move(to.0, to.1);
+    assert!(m.is_dragging());
+}
+
+fn sent_path(bytes: &[u8]) -> Vec<Vec2> {
+    decode_move(bytes).1.path
+}
+
+fn start_of(m: &Model, id: &str) -> Vec2 {
+    m.token(id).unwrap().position.unwrap()
+}
+
+#[test]
+fn a_drag_around_a_corner_sends_a_route_whose_legs_are_clear() {
+    let mut m = player_model();
+    set_walls(&mut m, vec![corner_wall()]);
+    let w = corner_wall();
+    let start = start_of(&m, "mine");
+    let dest = Vec2 { x: 315.0, y: 105.0 };
+    // The straight move touches the wall.
+    assert!(walls::first_blocking(Some(&start), &[dest], &[&w]).is_some());
+
+    drag_to(&mut m, (105.0, 105.0), (315.0, 105.0));
+    // The route is drawn under the token and the drop ring stays white.
+    assert!(route_lines(&m) >= 2);
+    assert!(!red_ring(&m));
+    assert!(!rings_of(&m, DROP_RING_COLOR).is_empty());
+    let list = m.draw_list();
+    let last_route = line_items(&list)
+        .iter()
+        .filter(|(_, _, c)| *c == ROUTE_COLOR)
+        .map(|(n, _, _)| *n)
+        .max()
+        .unwrap();
+    let dragged_disc = list
+        .items
+        .iter()
+        .rposition(|i| matches!(i, DrawItem::Disc { .. }))
+        .unwrap();
+    assert!(last_route < dragged_disc);
+
+    let bytes = m.pointer_up(315.0, 105.0, 0.0).expect("a move");
+    let path = sent_path(&bytes);
+    assert!(path.len() > 1, "{path:?}");
+    assert!(path.len() <= walls::MAX_ROUTE_POINTS);
+    assert_eq!(path.last(), Some(&dest));
+    assert_eq!(walls::first_blocking(Some(&start), &path, &[&w]), None);
+    // Every waypoint is a cell centre, as the server would see it.
+    for p in &path {
+        assert_eq!(
+            ((p.x - 35.0) % 70.0, (p.y - 35.0) % 70.0),
+            (0.0, 0.0),
+            "{p:?}"
+        );
+    }
+    // The preview is the destination, as for any drag.
+    assert!(m.has_pending("mine"));
+    assert!(m
+        .draw_list()
+        .items
+        .iter()
+        .any(|i| matches!(i, DrawItem::Disc { cx, cy, .. } if (*cx, *cy) == (315.0, 105.0))));
+}
+
+#[test]
+fn a_large_token_routes_on_grid_corners() {
+    let mut m = model_as(
+        "p",
+        Role::Player,
+        vec![token("big", 140.0, 140.0, CreatureSize::Large, &["p"])],
+    );
+    set_walls(&mut m, vec![corner_wall()]);
+    drag_to(&mut m, (140.0, 140.0), (280.0, 140.0));
+    assert!(!red_ring(&m));
+    let bytes = m.pointer_up(280.0, 140.0, 0.0).unwrap();
+    let path = sent_path(&bytes);
+    assert!(path.len() > 1, "{path:?}");
+    assert_eq!(path.last(), Some(&Vec2 { x: 280.0, y: 140.0 }));
+    for p in &path {
+        assert_eq!((p.x % 70.0, p.y % 70.0), (0.0, 0.0), "{p:?}");
+    }
+    let w = corner_wall();
+    let start = Vec2 { x: 140.0, y: 140.0 };
+    assert_eq!(walls::first_blocking(Some(&start), &path, &[&w]), None);
+}
+
+#[test]
+fn a_straight_clear_drag_still_sends_only_the_destination() {
+    let mut m = player_model();
+    set_walls(&mut m, vec![corner_wall()]);
+    drag_to(&mut m, (105.0, 105.0), (105.0, 175.0));
+    assert_eq!(route_lines(&m), 0);
+    assert!(!red_ring(&m));
+    let bytes = m.pointer_up(105.0, 175.0, 0.0).unwrap();
+    assert_eq!(sent_path(&bytes), vec![Vec2 { x: 105.0, y: 175.0 }]);
+}
+
+#[test]
+fn a_sealed_room_still_sends_the_destination_and_shows_red() {
+    let mut m = player_model();
+    set_walls(&mut m, sealed_cell());
+    drag_to(&mut m, (105.0, 105.0), (385.0, 385.0));
+    assert!(red_ring(&m));
+    assert_eq!(route_lines(&m), 0);
+    let bytes = m.pointer_up(385.0, 385.0, 0.0).expect("still sent");
+    assert_eq!(sent_path(&bytes), vec![Vec2 { x: 385.0, y: 385.0 }]);
+    // The token waits for the server like any other move.
+    assert!(m.has_pending("mine"));
+}
+
+#[test]
+fn the_gm_drag_is_never_routed() {
+    let mut m = model_as(
+        "g",
+        Role::Gm,
+        vec![token("t", 105.0, 105.0, CreatureSize::Medium, &[])],
+    );
+    set_walls(&mut m, vec![corner_wall()]);
+    drag_to(&mut m, (105.0, 105.0), (315.0, 105.0));
+    assert_eq!(route_lines(&m), 0);
+    assert!(!red_ring(&m));
+    let bytes = m.pointer_up(315.0, 105.0, 0.0).unwrap();
+    assert_eq!(sent_path(&bytes), vec![Vec2 { x: 315.0, y: 105.0 }]);
+
+    // Nor is a GM's drop into a sealed room shown as refused.
+    let mut m = model_as(
+        "g",
+        Role::Gm,
+        vec![token("t", 105.0, 105.0, CreatureSize::Medium, &[])],
+    );
+    set_walls(&mut m, sealed_cell());
+    drag_to(&mut m, (105.0, 105.0), (385.0, 385.0));
+    assert!(!red_ring(&m));
+}
+
+#[test]
+fn an_open_door_routes_through() {
+    let start = Vec2 { x: 105.0, y: 105.0 };
+    let dest = Vec2 { x: 455.0, y: 455.0 };
+
+    // Closed: the room is sealed, so the drop shows red and sends [dest].
+    let mut m = player_model();
+    set_walls(&mut m, room_with_door(false));
+    drag_to(&mut m, (105.0, 105.0), (455.0, 455.0));
+    assert!(red_ring(&m));
+    // The GM opens the door mid-drag: the plan is made again at once.
+    set_walls(&mut m, room_with_door(true));
+    assert!(!red_ring(&m));
+    assert!(route_lines(&m) >= 2);
+    let bytes = m.pointer_up(455.0, 455.0, 0.0).unwrap();
+    let path = sent_path(&bytes);
+    assert!(path.len() > 1, "{path:?}");
+    assert_eq!(path.last(), Some(&dest));
+    let open = room_with_door(true);
+    let refs: Vec<&Wall> = open.iter().collect();
+    assert_eq!(walls::first_blocking(Some(&start), &path, &refs), None);
+    // The same path would be refused with the door closed: it goes through it.
+    let closed = room_with_door(false);
+    let refs: Vec<&Wall> = closed.iter().collect();
+    assert!(walls::first_blocking(Some(&start), &path, &refs).is_some());
+}
+
+/// A comb of `teeth` walls one cell apart inside a closed box, alternately
+/// open at the bottom and at the top, so any route from the first gap to the
+/// last turns twice at every tooth.
+fn comb(teeth: u16) -> Vec<Wall> {
+    let right = 70.0 * f32::from(teeth + 1);
+    let mut out = vec![
+        wall("top", WallKind::Wall, (0.0, 0.0), (right, 0.0)),
+        wall("bottom", WallKind::Wall, (0.0, 350.0), (right, 350.0)),
+        wall("left", WallKind::Wall, (0.0, 0.0), (0.0, 350.0)),
+        wall("right", WallKind::Wall, (right, 0.0), (right, 350.0)),
+    ];
+    for k in 1..=teeth {
+        let x = 70.0 * f32::from(k);
+        let (y0, y1) = if k % 2 == 1 {
+            (0.0, 280.0)
+        } else {
+            (70.0, 350.0)
+        };
+        out.push(wall(
+            &format!("tooth-{k}"),
+            WallKind::Wall,
+            (x, y0),
+            (x, y1),
+        ));
+    }
+    out
+}
+
+#[test]
+fn routes_stay_within_256_points() {
+    let start = Vec2 { x: 35.0, y: 35.0 };
+    let plan = |teeth: u16| -> Vec<Vec2> {
+        let mut m = model_as(
+            "p",
+            Role::Player,
+            vec![token("mine", 35.0, 35.0, CreatureSize::Medium, &["p"])],
+        );
+        set_walls(&mut m, comb(teeth));
+        // Wide enough to reach the far end of the comb on screen.
+        m.camera.zoom = 0.05;
+        let x = 70.0 * f64::from(teeth) + 35.0;
+        drag_to(&mut m, (35.0 * 0.05, 35.0 * 0.05), (x * 0.05, 35.0 * 0.05));
+        let red = red_ring(&m);
+        let bytes = m.pointer_up(x * 0.05, 35.0 * 0.05, 0.0).unwrap();
+        let path = sent_path(&bytes);
+        assert_eq!(red, path.len() == 1, "{teeth} teeth");
+        path
+    };
+    // Ten teeth: about twenty turns, well within the limit.
+    let short = plan(10);
+    assert!(short.len() > 10 && short.len() <= walls::MAX_ROUTE_POINTS);
+    let walls10 = comb(10);
+    let refs: Vec<&Wall> = walls10.iter().collect();
+    assert_eq!(walls::first_blocking(Some(&start), &short, &refs), None);
+    // 140 teeth need about 280 points: more than the server takes, so no
+    // route is sent and the drop shows red.
+    let long = plan(140);
+    assert_eq!(
+        long,
+        vec![Vec2 {
+            x: 70.0 * 140.0 + 35.0,
+            y: 35.0
+        }]
+    );
+}
+
+#[test]
+fn no_route_on_hex_or_gridless() {
+    for kind in [Some(GridKind::HexRows), Some(GridKind::HexColumns), None] {
+        let mut s = snapshot(
+            "p",
+            Role::Player,
+            vec![token("mine", 105.0, 105.0, CreatureSize::Medium, &["p"])],
+        );
+        match kind {
+            Some(k) => s.scenes[0].grid.as_mut().unwrap().kind = k as i32,
+            None => s.scenes[0].grid = None,
+        }
+        s.scenes[0].walls = vec![corner_wall()];
+        let mut m = Model::new(1);
+        m.apply_snapshot(s);
+        m.camera = Camera {
+            origin: Pt::new(0.0, 0.0),
+            zoom: 1.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        drag_to(&mut m, (105.0, 105.0), (315.0, 105.0));
+        assert!(red_ring(&m), "{kind:?}");
+        assert_eq!(route_lines(&m), 0, "{kind:?}");
+        let bytes = m.pointer_up(315.0, 105.0, 0.0).unwrap();
+        // No snapping off a square grid: the drop point itself is sent.
+        assert_eq!(
+            sent_path(&bytes),
+            vec![Vec2 { x: 315.0, y: 105.0 }],
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn walls_draw_between_grid_and_tokens() {
+    let mut m = player_model();
+    set_walls(
+        &mut m,
+        vec![corner_wall(), door("d", (350.0, 0.0), (420.0, 0.0), false)],
+    );
+    let list = m.draw_list();
+    let lines = line_items(&list);
+    assert_eq!(lines.len(), 2);
+    let last_grid = list
+        .items
+        .iter()
+        .rposition(|i| matches!(i, DrawItem::Rect { .. }))
+        .expect("grid lines");
+    let first_token = list
+        .items
+        .iter()
+        .position(|i| matches!(i, DrawItem::Disc { image: None, r, .. } if *r > DOOR_MARK_PX))
+        .expect("a token");
+    for (n, _, _) in &lines {
+        assert!(last_grid < *n && *n < first_token, "line at {n}");
+    }
+    // In screen space, through the camera.
+    assert_eq!(lines[0].1, [210.0, 0.0, 210.0, 280.0]);
+    m.camera.zoom = 2.0;
+    assert_eq!(line_items(&m.draw_list())[0].1, [420.0, 0.0, 420.0, 560.0]);
+}
+
+#[test]
+fn doors_draw_at_full_strength_for_players() {
+    let walls = vec![
+        wall("plain", WallKind::Wall, (0.0, 0.0), (70.0, 0.0)),
+        door("shut", (140.0, 0.0), (210.0, 0.0), false),
+        door("ajar", (280.0, 0.0), (350.0, 0.0), true),
+        wall("pane", WallKind::Window, (420.0, 0.0), (490.0, 0.0)),
+    ];
+    let alphas = |m: &Model| -> Vec<f32> {
+        line_items(&m.draw_list())
+            .iter()
+            .map(|(_, _, c)| c[3])
+            .collect()
+    };
+    let mut p = player_model();
+    set_walls(&mut p, walls.clone());
+    assert_eq!(alphas(&p), vec![0.5, 1.0, 1.0, 0.5]);
+    let mut g = model_as("g", Role::Gm, vec![]);
+    set_walls(&mut g, walls);
+    assert_eq!(alphas(&g), vec![1.0, 1.0, 1.0, 1.0]);
+
+    // Each door has a mark at its midpoint: filled while closed, a ring while
+    // open, so the two read apart by shape as well as colour.
+    let list = p.draw_list();
+    assert!(list.items.iter().any(|i| matches!(i,
+        DrawItem::Disc { cx, cy, r, .. } if (*cx, *cy, *r) == (175.0, 0.0, DOOR_MARK_PX))));
+    assert!(list.items.iter().any(|i| matches!(i,
+        DrawItem::Ring { cx, cy, r, .. } if (*cx, *cy, *r) == (315.0, 0.0, DOOR_MARK_PX))));
+    let colours: Vec<[f32; 4]> = line_items(&list).iter().map(|(_, _, c)| *c).collect();
+    assert_ne!(colours[1], colours[2]);
+}
+
+#[test]
+fn walls_on_another_level_neither_draw_nor_route() {
+    let mut m = player_model();
+    let mut w = corner_wall();
+    w.level_id = "L2".into();
+    set_walls(&mut m, vec![w]);
+    assert!(line_items(&m.draw_list()).is_empty());
+    drag_to(&mut m, (105.0, 105.0), (315.0, 105.0));
+    assert!(!red_ring(&m));
+    let bytes = m.pointer_up(315.0, 105.0, 0.0).unwrap();
+    assert_eq!(sent_path(&bytes).len(), 1);
+    // A wall naming the drawn level counts like one with no level.
+    let mut w = corner_wall();
+    w.level_id = "L1".into();
+    let mut m = player_model();
+    set_walls(&mut m, vec![w]);
+    assert_eq!(line_items(&m.draw_list()).len(), 1);
+}
+
+#[test]
+fn a_chained_keyboard_step_sends_from_and_dest() {
+    let mut m = player_model();
+    select_at(&mut m, 105.0, 105.0);
+    // Nothing in flight: the step sends only its destination.
+    let a = m.nudge_selected(1, 0, 0.0).unwrap();
+    assert_eq!(sent_path(&a), vec![Vec2 { x: 175.0, y: 105.0 }]);
+    // Chained on the unanswered step: from where the token is drawn.
+    let b = m.nudge_selected(0, 1, 1.0).unwrap();
+    assert_eq!(
+        sent_path(&b),
+        vec![Vec2 { x: 175.0, y: 105.0 }, Vec2 { x: 175.0, y: 175.0 }]
+    );
+    let c = m.nudge_selected(1, 0, 2.0).unwrap();
+    assert_eq!(
+        sent_path(&c),
+        vec![Vec2 { x: 175.0, y: 175.0 }, Vec2 { x: 245.0, y: 175.0 }]
+    );
+    // Once every step is answered the next one is a fresh, one-point step.
+    let (c_id, _) = decode_move(&c);
+    m.apply_event(moved_for("mine", 245.0, 175.0, &c_id));
+    assert!(!m.has_pending("mine"));
+    let d = m.nudge_selected(0, 1, 3.0).unwrap();
+    assert_eq!(sent_path(&d), vec![Vec2 { x: 245.0, y: 245.0 }]);
+}
+
+#[test]
+fn nan_and_huge_walls_do_not_panic() {
+    let weird = vec![
+        wall("nan", WallKind::Wall, (f32::NAN, 0.0), (210.0, 280.0)),
+        wall("inf", WallKind::Wall, (210.0, 0.0), (f32::INFINITY, 280.0)),
+        wall(
+            "neg-inf",
+            WallKind::Door,
+            (f32::NEG_INFINITY, 0.0),
+            (0.0, 0.0),
+        ),
+        wall("huge", WallKind::Wall, (-1.0e30, 105.0), (1.0e30, 105.0)),
+        wall("far", WallKind::Wall, (2.0e6, 0.0), (2.0e6, 1.0)),
+        wall("point", WallKind::Wall, (245.0, 245.0), (245.0, 245.0)),
+        Wall {
+            kind: 99,
+            open: true,
+            ..wall("kind-99", WallKind::Wall, (0.0, 0.0), (1.0, 1.0))
+        },
+        Wall {
+            a: None,
+            ..wall("no-end", WallKind::Wall, (0.0, 0.0), (1.0, 1.0))
+        },
+        Wall {
+            kind: -5,
+            ..wall(
+                "negative-kind",
+                WallKind::Wall,
+                (700.0, 0.0),
+                (700.0, 1.0e6),
+            )
+        },
+    ];
+    for role in [Role::Player, Role::Gm, Role::Spectator] {
+        let mut m = model_as(
+            "p",
+            role,
+            vec![token("mine", 105.0, 105.0, CreatureSize::Large, &["p"])],
+        );
+        set_walls(&mut m, weird.clone());
+        for zoom in [MIN_ZOOM, 1.0, MAX_ZOOM] {
+            m.camera.zoom = zoom;
+            for (_, ends, colour) in line_items(&m.draw_list()) {
+                assert!(ends.iter().chain(&colour).all(|v| v.is_finite()));
+            }
+        }
+        m.camera.zoom = 1.0;
+        // Only the walls with an integer form are drawn.
+        assert_eq!(line_items(&m.draw_list()).len(), 3, "{role:?}");
+        m.pointer_down(105.0, 105.0, 0);
+        for (x, y) in [
+            (500.0, 900.0),
+            (f64::NAN, 1.0),
+            (1.0e12, -1.0e12),
+            (420.0, 420.0),
+        ] {
+            m.pointer_move(x, y);
+            m.draw_list();
+        }
+        m.pointer_up(420.0, 420.0, 0.0);
+        m.nudge_selected(1, 1, 1.0);
+        m.draw_list();
+    }
+    // The route search never panics on hostile input either.
+    let refs: Vec<&Wall> = weird.iter().collect();
+    let lattice = walls::Lattice {
+        cell: 70.0,
+        offset: Pt::new(0.0, 0.0),
+        centred: true,
+    };
+    for (start, dest) in [
+        ((f32::NAN, 0.0), Pt::new(35.0, 35.0)),
+        ((35.0, 35.0), Pt::new(f64::INFINITY, 35.0)),
+        ((35.0, 35.0), Pt::new(1.0e7 + 35.0, 35.0)),
+        ((35.0, 35.0), Pt::new(36.0, 35.0)),
+    ] {
+        let s = Vec2 {
+            x: start.0,
+            y: start.1,
+        };
+        assert_eq!(walls::route(&lattice, &s, dest, &refs, None), None);
+    }
 }

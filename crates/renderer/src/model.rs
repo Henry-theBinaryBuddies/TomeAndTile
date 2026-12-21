@@ -14,12 +14,13 @@ use prost::Message as _;
 use tt_contracts::v1::{
     client_message, effect_step, event, intent, server_message, ClientMessage, Creature,
     CreatureSize, Event, GridKind, HealthState, Intent, Level, MoveTokenIntent, PingIntent,
-    Resolution, Role, Scene, ServerMessage, Snapshot, Token, Vec2,
+    Resolution, Role, Scene, ServerMessage, Snapshot, Token, Vec2, Wall, WallKind,
 };
 
 use crate::camera::{clamp_coord, Camera, Pt};
 use crate::draw::{color_for_id, DrawItem, DrawList};
 use crate::effects::{Effects, Placement, PlanInput};
+use crate::walls::{self, Lattice};
 
 /// Cell size used when a scene's grid size is missing or nonsense.
 pub const DEFAULT_CELL: f64 = 70.0;
@@ -87,6 +88,32 @@ pub const LABEL_WIDTH_STEP_PX: u32 = 20;
 /// Prefix of a label's image key. A key is never a fetchable URL: the first
 /// colon comes before any slash, so `loadable_url` refuses it.
 const LABEL_KEY_PREFIX: &str = "label:";
+/// Most walls of one level the renderer keeps, draws and checks moves
+/// against (ADR 0021). The server caps a scene at 500; only an unvalidated
+/// seed holds more, and the server still enforces the rest.
+pub const MAX_WALLS_KEPT: usize = 2000;
+/// Wall line widths on screen (CSS px), fixed so walls read at any zoom.
+pub const WALL_WIDTH_PX: f32 = 3.0;
+pub const DOOR_WIDTH_PX: f32 = 4.0;
+/// Radius (CSS px) of the mark at a door's midpoint: a filled disc while the
+/// door is closed, a ring while it is open.
+pub const DOOR_MARK_PX: f32 = 5.0;
+/// Players see plain walls (every kind but doors) at this fraction of full
+/// strength, because the map art already shows them. Doors, and everything
+/// the GM sees, are at full strength (ADR 0021 section 10).
+pub const PLAYER_WALL_STRENGTH: f32 = 0.5;
+const WALL_COLOR: [f32; 4] = [1.0, 0.6, 0.15, 1.0];
+const WINDOW_COLOR: [f32; 4] = [0.45, 0.8, 1.0, 1.0];
+const TERRAIN_COLOR: [f32; 4] = [0.6, 0.85, 0.35, 1.0];
+const DOOR_CLOSED_COLOR: [f32; 4] = [0.95, 0.25, 0.2, 1.0];
+const DOOR_OPEN_COLOR: [f32; 4] = [0.35, 0.9, 0.45, 1.0];
+/// The route a player's drag would send, drawn under the dragged token.
+const ROUTE_COLOR: [f32; 4] = [1.0, 1.0, 1.0, 0.6];
+pub const ROUTE_WIDTH_PX: f32 = 3.0;
+/// The drop ring while dragging: white, or red when the renderer's own check
+/// finds the drop blocked by a wall and no route round it.
+const DROP_RING_COLOR: [f32; 4] = [1.0, 1.0, 1.0, 0.7];
+const DROP_RING_BLOCKED_COLOR: [f32; 4] = [1.0, 0.2, 0.15, 0.95];
 
 /// Load state of an image the model wants drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -142,6 +169,22 @@ struct Pending {
     sent_ms: f64,
 }
 
+/// What a drop at `dest` would send, worked out once per snapped cell while a
+/// token is dragged (ADR 0021 section 5).
+#[derive(Clone, Debug, PartialEq)]
+struct DropPlan {
+    /// What the plan was made for: the token's stored position, the snapped
+    /// destination and `Model::walls_rev`. Any change makes it stale.
+    from: Option<Vec2>,
+    dest: Pt,
+    walls_rev: u64,
+    /// The path to send: a route round the walls, or just `[dest]`.
+    path: Vec<Pt>,
+    /// The renderer's own check finds `[dest]` blocked and no route exists.
+    /// The drop still sends `[dest]` and the server decides.
+    blocked: bool,
+}
+
 #[derive(Clone, Debug)]
 enum Interaction {
     Idle,
@@ -155,6 +198,8 @@ enum Interaction {
         start_screen: Pt,
         preview: Pt,
         moved: bool,
+        /// Made in `pointer_move` when the snapped cell changes.
+        plan: Option<DropPlan>,
     },
     /// Button 0 went down on a token while picking. A release here (with the
     /// pointer still under `PICK_SLOP_PX` from the press) picks the token; travel
@@ -224,6 +269,9 @@ pub struct Model {
     /// Encoded intents made outside a pointer call (a held press turning into a
     /// ping at `set_time`), waiting for the host to take them.
     outgoing: Vec<Vec<u8>>,
+    /// Bumped whenever the scenes (and so the walls) may have changed, so a
+    /// drag's `DropPlan` is made again.
+    walls_rev: u64,
 }
 
 impl Model {
@@ -257,6 +305,7 @@ impl Model {
             picks: Vec::new(),
             hold: None,
             outgoing: Vec::new(),
+            walls_rev: 0,
         }
     }
 
@@ -304,6 +353,7 @@ impl Model {
             .into_iter()
             .filter(|sc| !sc.scene_id.is_empty())
             .collect();
+        self.walls_rev = self.walls_rev.wrapping_add(1);
         self.active_scene_id = s.active_scene_id;
         self.tokens = s.tokens.into_iter().filter_map(sanitize_token).collect();
         self.creature_names.clear();
@@ -434,10 +484,14 @@ impl Model {
                         Some(slot) => *slot = sc,
                         None => self.scenes.push(sc),
                     }
+                    self.walls_rev = self.walls_rev.wrapping_add(1);
                 }
             }
             _ => {}
         }
+        // A wall edit, a door, or the dragged token moved under the pointer:
+        // the drop may now send something else.
+        self.refresh_drop_plan();
     }
 
     fn remember_creature(&mut self, c: Creature) {
@@ -748,13 +802,130 @@ impl Model {
         if !g.square || !p.is_finite() {
             return p;
         }
-        let even = cells >= 2.0 && (cells.round() as i64) % 2 == 0;
+        let even = even_size(cells);
         let axis = |v: f64, o: f64| {
             let u = (v - o) / g.cell;
             let s = if even { u.round() } else { u.floor() + 0.5 };
             clamp_coord(o + s * g.cell)
         };
         Pt::new(axis(p.x, g.offset.x), axis(p.y, g.offset.y))
+    }
+
+    // --------------------------------------------------------------- walls
+
+    /// The walls of the drawn scene on `level_id` (a wall with an empty level
+    /// belongs to the scene's first level), in scene order. Walls whose ends
+    /// are missing, not finite or beyond 1,000,000 units are left out (they
+    /// never block), and at most `MAX_WALLS_KEPT` are kept.
+    pub fn walls_on(&self, level_id: &str) -> Vec<&Wall> {
+        let Some(scene) = self.active_scene() else {
+            return Vec::new();
+        };
+        let first = scene.levels.first().map_or("", |l| l.level_id.as_str());
+        scene
+            .walls
+            .iter()
+            .filter(|w| {
+                let level = if w.level_id.is_empty() {
+                    first
+                } else {
+                    w.level_id.as_str()
+                };
+                level == level_id && walls::wall_segment(w).is_some()
+            })
+            .take(MAX_WALLS_KEPT)
+            .collect()
+    }
+
+    /// The level a move of `t` names: its own, or the drawn level when it has
+    /// none (the renderer always sends one).
+    fn move_level_id(&self, t: &Token) -> String {
+        if t.level_id.is_empty() {
+            self.current_level()
+                .map(|l| l.level_id.clone())
+                .unwrap_or_default()
+        } else {
+            t.level_id.clone()
+        }
+    }
+
+    /// What dropping `t` at the snapped point `dest` sends (ADR 0021 section
+    /// 5). The GM always sends `[dest]`. For a player the same check the
+    /// server runs is run on the exact `Vec2`s that would be sent: when the
+    /// straight move is blocked and the grid is square, a lattice route round
+    /// the walls is sent instead. With no route (or no square grid) the plan
+    /// still sends `[dest]`, marked blocked; the renderer never refuses a
+    /// drag itself.
+    fn plan_drop(&self, t: &Token, dest: Pt) -> DropPlan {
+        let mut plan = DropPlan {
+            from: t.position,
+            dest,
+            walls_rev: self.walls_rev,
+            path: vec![dest],
+            blocked: false,
+        };
+        if self.role == Role::Gm as i32 {
+            return plan;
+        }
+        let level = self.move_level_id(t);
+        let walls = self.walls_on(&level);
+        if walls::first_blocking(t.position.as_ref(), &[pt_to_vec2(dest)], &walls).is_none() {
+            return plan;
+        }
+        let g = self.grid();
+        if g.square {
+            let lattice = Lattice {
+                cell: g.cell,
+                offset: g.offset,
+                centred: !even_size(size_cells(t.size)),
+            };
+            let area = self
+                .map_size()
+                .map(|(w, h)| (Pt::new(0.0, 0.0), Pt::new(w, h)));
+            if let Some(path) = t
+                .position
+                .as_ref()
+                .and_then(|start| walls::route(&lattice, start, dest, &walls, area))
+            {
+                plan.path = path;
+                return plan;
+            }
+        }
+        plan.blocked = true;
+        plan
+    }
+
+    /// Is `plan` still right for dropping `t` at `dest`?
+    fn plan_is_current(&self, plan: &DropPlan, t: &Token, dest: Pt) -> bool {
+        plan.dest == dest && plan.from == t.position && plan.walls_rev == self.walls_rev
+    }
+
+    /// Make the drag's `DropPlan` again if it is missing or stale.
+    fn refresh_drop_plan(&mut self) {
+        let Interaction::Drag {
+            token_id,
+            preview,
+            moved: true,
+            plan,
+            ..
+        } = &self.interaction
+        else {
+            return;
+        };
+        let Some(t) = self.token(token_id) else {
+            return;
+        };
+        let dest = self.snap(*preview, size_cells(t.size));
+        if plan
+            .as_ref()
+            .is_some_and(|p| self.plan_is_current(p, t, dest))
+        {
+            return;
+        }
+        let fresh = self.plan_drop(t, dest);
+        if let Interaction::Drag { plan, .. } = &mut self.interaction {
+            *plan = Some(fresh);
+        }
     }
 
     // -------------------------------------------------------------- camera
@@ -935,6 +1106,7 @@ impl Model {
                 start_screen: s,
                 preview: c,
                 moved: false,
+                plan: None,
             };
         }
         // A token the viewer cannot move is selected, and the press pans.
@@ -992,11 +1164,14 @@ impl Model {
                 );
             }
         }
+        self.refresh_drop_plan();
     }
 
     /// Pointer released. If a drag ended on a different spot, returns the
     /// encoded `ClientMessage` carrying a `MoveTokenIntent` for the host to
-    /// send. The token itself does not move until the server's event arrives
+    /// send: its path is `[destination]`, or for a player whose straight move
+    /// a wall blocks, a route round the walls (see `plan_drop`). The token
+    /// itself does not move until the server's event arrives
     /// (ADR 0004); until then (or a rejection, or the timeout) it is drawn at
     /// the snapped destination. A release that ends a pick press queues the
     /// token for `take_picks` and returns `None`.
@@ -1016,6 +1191,7 @@ impl Model {
             token_id,
             preview,
             moved: true,
+            plan,
             ..
         } = interaction
         else {
@@ -1030,13 +1206,11 @@ impl Model {
         if (dest.x - here.x).abs() < 1e-3 && (dest.y - here.y).abs() < 1e-3 {
             return None;
         }
-        let level_id = if t.level_id.is_empty() {
-            self.current_level()
-                .map(|l| l.level_id.clone())
-                .unwrap_or_default()
-        } else {
-            t.level_id.clone()
+        let path = match plan {
+            Some(p) if self.plan_is_current(&p, t, dest) => p.path,
+            _ => self.plan_drop(t, dest).path,
         };
+        let level_id = self.move_level_id(t);
         let client_intent_id = format!("ci-{:x}-{}", self.nonce, self.next_intent);
         self.next_intent += 1;
         self.pending.retain(|p| p.token_id != token_id);
@@ -1046,13 +1220,16 @@ impl Model {
             dest,
             sent_ms: now_ms,
         });
-        Some(encode_move(client_intent_id, token_id, level_id, dest))
+        Some(encode_move(client_intent_id, token_id, level_id, &path))
     }
 
     /// Move the selected token `dx` columns and `dy` rows (positive is right and
     /// down; each clamped to +-`MAX_NUDGE_CELLS`) from where it is drawn, so steps
     /// sent before the server answers add up. Returns the encoded `ClientMessage`
-    /// for the host to send, like `pointer_up`; the token itself does not move
+    /// for the host to send, like `pointer_up`. Its path is `[destination]`, or
+    /// `[from, destination]` for a chained step (one taken while an earlier step
+    /// is unanswered), so the server checks the step from where the player saw
+    /// the token (ADR 0021 section 5). The token itself does not move
     /// until the server's event arrives (ADR 0004). Returns `None`, sending
     /// nothing, when target picking is on, nothing is selected, the viewer may not move the token, it is
     /// off the drawn scene or level, a drag is under way, it already has
@@ -1079,6 +1256,7 @@ impl Model {
             return None;
         }
         let cell = self.grid().cell;
+        let chained = self.has_pending(&token_id);
         let from = self.display_pos(t);
         let step = |d: i32| f64::from(d.clamp(-MAX_NUDGE_CELLS, MAX_NUDGE_CELLS)) * cell;
         let dest = self.snap(
@@ -1091,12 +1269,11 @@ impl Model {
         if (dest.x - from.x).abs() < 1e-3 && (dest.y - from.y).abs() < 1e-3 {
             return None;
         }
-        let level_id = if t.level_id.is_empty() {
-            self.current_level()
-                .map(|l| l.level_id.clone())
-                .unwrap_or_default()
+        let level_id = self.move_level_id(t);
+        let path = if chained {
+            vec![from, dest]
         } else {
-            t.level_id.clone()
+            vec![dest]
         };
         let client_intent_id = format!("ci-{:x}-{}", self.nonce, self.next_intent);
         self.next_intent += 1;
@@ -1106,7 +1283,7 @@ impl Model {
             dest,
             sent_ms: now_ms,
         });
-        Some(encode_move(client_intent_id, token_id, level_id, dest))
+        Some(encode_move(client_intent_id, token_id, level_id, &path))
     }
 
     /// The pointer was cancelled (focus lost, capture lost): abandon any drag.
@@ -1310,6 +1487,8 @@ impl Model {
         }
 
         self.push_grid(&mut items, map);
+        // Walls above the grid and below every token.
+        self.push_walls(&mut items);
 
         // Tokens in order, the dragged one last so it is on top.
         let dragged = match &self.interaction {
@@ -1331,16 +1510,40 @@ impl Model {
             .iter()
             .find(|t| Some(t.token_id.as_str()) == dragged)
         {
-            // Ring where it would land if released now.
-            if let Interaction::Drag { preview, .. } = &self.interaction {
+            // The route a drop would send, then the ring where it would land if
+            // released now: red when no route gets past the walls.
+            if let Interaction::Drag { preview, plan, .. } = &self.interaction {
                 let dest = self.snap(*preview, size_cells(t.size));
+                let plan = plan.as_ref().filter(|p| self.plan_is_current(p, t, dest));
+                if let (Some(p), Some(start)) = (
+                    plan.filter(|p| p.path.len() > 1),
+                    t.position.as_ref().and_then(vec2_to_pt),
+                ) {
+                    let mut prev = cam.world_to_screen(start);
+                    for &q in &p.path {
+                        let next = cam.world_to_screen(q);
+                        items.push(DrawItem::Line {
+                            x0: prev.x as f32,
+                            y0: prev.y as f32,
+                            x1: next.x as f32,
+                            y1: next.y as f32,
+                            width: ROUTE_WIDTH_PX,
+                            color: ROUTE_COLOR,
+                        });
+                        prev = next;
+                    }
+                }
                 let s = cam.world_to_screen(dest);
                 items.push(DrawItem::Ring {
                     cx: s.x as f32,
                     cy: s.y as f32,
                     r: (self.token_diameter(t) * 0.5 * cam.zoom).max(3.0) as f32,
                     thickness: 2.0,
-                    color: [1.0, 1.0, 1.0, 0.7],
+                    color: if plan.is_some_and(|p| p.blocked) {
+                        DROP_RING_BLOCKED_COLOR
+                    } else {
+                        DROP_RING_COLOR
+                    },
                 });
             }
             self.push_token(&mut items, t);
@@ -1388,6 +1591,66 @@ impl Model {
                 param: q.param,
                 additive: q.additive,
             });
+        }
+    }
+
+    /// Every wall of the drawn level as a line (ADR 0021 section 10). Players
+    /// see plain walls at `PLAYER_WALL_STRENGTH`, as the map art already shows
+    /// them; doors are at full strength for everyone, with a mark at the
+    /// midpoint (filled while closed, a ring while open). The GM sees every
+    /// wall at full strength.
+    fn push_walls(&self, items: &mut Vec<DrawItem>) {
+        let cam = &self.camera;
+        let gm = self.role == Role::Gm as i32;
+        let level = self.current_level().map_or("", |l| l.level_id.as_str());
+        for w in self.walls_on(level) {
+            let (Some(a), Some(b)) = (
+                w.a.as_ref().and_then(vec2_to_pt),
+                w.b.as_ref().and_then(vec2_to_pt),
+            ) else {
+                continue;
+            };
+            let kind = WallKind::try_from(w.kind);
+            let door = kind == Ok(WallKind::Door);
+            let mut color = match kind {
+                Ok(WallKind::Door) if w.open => DOOR_OPEN_COLOR,
+                Ok(WallKind::Door) => DOOR_CLOSED_COLOR,
+                Ok(WallKind::Window) => WINDOW_COLOR,
+                Ok(WallKind::Terrain) => TERRAIN_COLOR,
+                _ => WALL_COLOR,
+            };
+            if !door && !gm {
+                color[3] *= PLAYER_WALL_STRENGTH;
+            }
+            let (sa, sb) = (cam.world_to_screen(a), cam.world_to_screen(b));
+            items.push(DrawItem::Line {
+                x0: sa.x as f32,
+                y0: sa.y as f32,
+                x1: sb.x as f32,
+                y1: sb.y as f32,
+                width: if door { DOOR_WIDTH_PX } else { WALL_WIDTH_PX },
+                color,
+            });
+            if door {
+                let (cx, cy) = (((sa.x + sb.x) * 0.5) as f32, ((sa.y + sb.y) * 0.5) as f32);
+                items.push(if w.open {
+                    DrawItem::Ring {
+                        cx,
+                        cy,
+                        r: DOOR_MARK_PX,
+                        thickness: 2.0,
+                        color,
+                    }
+                } else {
+                    DrawItem::Disc {
+                        cx,
+                        cy,
+                        r: DOOR_MARK_PX,
+                        color,
+                        image: None,
+                    }
+                });
+            }
         }
     }
 
@@ -1545,6 +1808,12 @@ fn grid_line_span(center: f64, dpr: f64) -> (f32, f32) {
     ((start / dpr) as f32, ((start + width) / dpr) as f32)
 }
 
+/// Do tokens this many cells across sit on grid corners (2 and 4) rather than
+/// in cell centres?
+fn even_size(cells: f64) -> bool {
+    cells >= 2.0 && (cells.round() as i64) % 2 == 0
+}
+
 /// Token width in grid cells for a creature size. `Unspecified` and unknown
 /// values count as one cell; Tiny is half a cell.
 pub fn size_cells(size: i32) -> f64 {
@@ -1587,7 +1856,9 @@ fn vec2_to_pt(v: &Vec2) -> Option<Pt> {
         .then(|| Pt::new(clamp_coord(p.x), clamp_coord(p.y)))
 }
 
-fn pt_to_vec2(p: Pt) -> Vec2 {
+/// The `Vec2` sent for a point. Moves are checked against walls on exactly
+/// these values (ADR 0021 section 5).
+pub(crate) fn pt_to_vec2(p: Pt) -> Vec2 {
     Vec2 {
         x: p.x as f32,
         y: p.y as f32,
@@ -1607,13 +1878,20 @@ fn sanitize_token(mut t: Token) -> Option<Token> {
     Some(t)
 }
 
-fn encode_move(client_intent_id: String, token_id: String, level_id: String, dest: Pt) -> Vec<u8> {
+/// A `MoveTokenIntent` along `path`: waypoints in order, the last being the
+/// destination.
+fn encode_move(
+    client_intent_id: String,
+    token_id: String,
+    level_id: String,
+    path: &[Pt],
+) -> Vec<u8> {
     ClientMessage {
         kind: Some(client_message::Kind::Intent(Intent {
             client_intent_id,
             kind: Some(intent::Kind::MoveToken(MoveTokenIntent {
                 token_id,
-                path: vec![pt_to_vec2(dest)],
+                path: path.iter().map(|&p| pt_to_vec2(p)).collect(),
                 level_id,
             })),
         })),
