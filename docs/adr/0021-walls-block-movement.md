@@ -63,13 +63,13 @@ In the live check on 2026-12-06 the team asked for walls that stop tokens. On th
 - (f) A token whose centre lies on a wall can step off to either side but not along it. This happens after a GM drop on a wall line, or when a door is closed on a Large token standing in a doorway: the crypt doorway's corner point (980, 840) lies on the door segment.
 - (g) Token size is ignored. Only the centre line is checked. In practice:
   - Tokens of odd size, on cell centres, pass any opening at least one cell wide.
-  - Large and Gargantuan tokens snap to grid corners (`model.rs:751-756`), so every lattice leg through a one-cell opening touches a jamb end and is refused. A two-cell opening drawn as one door segment, such as the crypt door, lets them through.
+  - Large and Gargantuan tokens snap to grid corners (`model.rs:751-756`). Every 8-neighbour lattice step through a one-cell opening touches a jamb end, so the renderer's route never goes through one; a straight drag whose line passes strictly between the jambs (for example a knight's move) is still accepted. A two-cell opening drawn as one door segment, such as the crypt door, lets them through.
   - Huge tokens (3 cells, centred) pass one-cell openings.
   - Token width is a later rule change and needs a new ADR.
 
 ### 4. Who is checked, the refusal code and its order
 
-- Only players are checked. The GM is never checked (0018 §1; `session.proto:28-29`). The check sits inside the same `if !is_gm` gate as `not_your_turn` (`campaign.rs:1236`). Spectators are already refused (`campaign.rs:478-482`).
+- Only players are checked. The GM is never checked (0018 §1; `session.proto:28-29`). The check is skipped for the GM by its own `if !is_gm`, as `not_your_turn` is (`campaign.rs:1236`), and sits after `unknown_level` (`campaign.rs:1275-1284`). Spectators are already refused (`campaign.rs:478-482`).
 - The new code is `blocked_by_wall`. It is a refusal, not a warning: nothing is applied, and state, `seq` and the log are untouched (`campaign.rs:4-5`). It goes to the sender only (`net.rs:515-536`).
 - Order of refusals: `not_permitted` / `unknown_token`, `not_your_turn`, `empty_path`, `path_too_long`, `bad_coordinate`, `unknown_level`, then `blocked_by_wall`. The wall check needs bounded points and a known level. `not_your_turn` keeps its priority, so the wall check reveals nothing a hidden turn would hide (0018 §1).
 - The message names the first blocking wall's id and the leg index. Walls are public, so this leaks nothing. The text is informative only: clients choose their text by code (`web/src/lib/chat/rejections.ts:1-2`), and Part B may drop the id for hidden walls.
@@ -146,7 +146,7 @@ The mock mirrors the wall check, the order and the two intents. This is the seco
 
 ### 11. Seed walls
 
-- The demo seed gets the crypt: four walls and one closed `DOOR` from (910, 840) to (1050, 840), on `level-ground`. It is hand-traced from the README's cells at 70 px per cell (`demo-campaign.README.md:30`). No map document exists for the chapel.
+- The demo seed gets the crypt: five wall segments (the north side split around the door) and one closed `DOOR` from (910, 840) to (1050, 840), six walls in all, on `level-ground`. It is hand-traced from the README's cells at 70 px per cell (`demo-campaign.README.md:30`). No map document exists for the chapel.
 - Other rooms are added only after a visual check against the picture.
 - `pregen-table.json` and `mock/snapshot.json` stay wall-free (`crates/mock-server/src/lib.rs:1382`).
 
