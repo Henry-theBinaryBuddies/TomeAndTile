@@ -26,6 +26,7 @@ mod encounter;
 mod tokens;
 mod undo;
 mod use_ability;
+mod walls;
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
@@ -47,7 +48,7 @@ use tt_contracts::v1::{
     client_message, event, intent, server_message, AssetRef, ChatPosted, ClientMessage, Creature,
     DiceRolled, Encounter, EncounterUpdated, Event, Heartbeat, Hello, Intent, IntentRejected, Role,
     RollResult, RollVisibility, SceneUpserted, ServerMessage, Snapshot, Token, TokenMoved,
-    TokenUpserted, Vec2, Warning,
+    TokenUpserted, Vec2, WallKind, Warning,
 };
 
 use dice::{Rng, XorShift64Star};
@@ -66,6 +67,9 @@ pub const MAX_LABEL_CHARS: usize = 120;
 pub const MAX_PATH_POINTS: usize = 256;
 /// Largest absolute coordinate accepted for a token position or path point.
 pub const MAX_COORDINATE: f32 = 1_000_000.0;
+/// Most walls `SetWallsIntent` accepts on one scene, as in `tt-server`
+/// (ADR 0021).
+pub const MAX_WALLS: usize = 500;
 /// Most pings one user may send in [`PING_WINDOW_MS`], as in `tt-server`
 /// (#218); more are refused with `ping_throttled`.
 pub const PING_BURST: usize = 3;
@@ -104,6 +108,8 @@ struct Game {
     next_token: u64,
     /// Count of encounters started; numbers `encounter-<n>`.
     next_encounter: u64,
+    /// Count of walls minted by `SetWallsIntent`; numbers `wall-<n>`.
+    next_wall: u64,
     rng: Box<dyn Rng + Send>,
     /// Uploaded assets by id; memory only.
     assets: HashMap<String, StoredAsset>,
@@ -153,6 +159,7 @@ impl Game {
             resolutions: 0,
             next_token: 0,
             next_encounter: 0,
+            next_wall: 0,
             rng,
             assets: HashMap::new(),
             groups: Vec::new(),
@@ -681,10 +688,10 @@ impl Game {
             Some(intent::Kind::SetConditions(c)) => self.set_conditions(user_id, c),
             Some(intent::Kind::EndEncounter(e)) => self.end_encounter(user_id, e),
             Some(intent::Kind::Ping(p)) => self.ping(user_id, p, now_ms()).map(Group::one),
+            Some(intent::Kind::SetWalls(w)) => self.set_walls(user_id, w).map(Group::one),
+            Some(intent::Kind::SetDoor(d)) => self.set_door(user_id, d).map(Group::one),
             None => Err(("malformed_intent", "the intent has no kind".to_string())),
-            Some(intent::Kind::SetControllers(_))
-            | Some(intent::Kind::SetWalls(_))
-            | Some(intent::Kind::SetDoor(_)) => Err((
+            Some(intent::Kind::SetControllers(_)) => Err((
                 "not_supported_by_mock",
                 "the mock server does not support this intent".to_string(),
             )),
@@ -1148,7 +1155,8 @@ impl Game {
     /// visible token that lists them; a missing one is `not_permitted` too),
     /// `unknown_token` (GM), `not_your_turn` (a player's combatant off its
     /// turn, #208), `empty_path`, `path_too_long`, `bad_coordinate`,
-    /// `unknown_level`.
+    /// `unknown_level`, `blocked_by_wall` (a player's path touches a wall
+    /// that blocks movement, ADR 0021; `mock-gm` is never checked).
     fn move_token(
         &mut self,
         user_id: &str,
@@ -1187,6 +1195,27 @@ impl Game {
                 }
             }
         }
+        let start = self.tokens[index].position.unwrap_or(m.path[0]);
+        // The wall check (ADR 0021), kept for parity: the second named
+        // exception to "no rules in the mock", after the turn check.
+        if user_id != GM_USER {
+            if let Some(scene) = scene {
+                let mut levels = vec![self.tokens[index].level_id.as_str()];
+                if !m.level_id.is_empty() {
+                    levels.push(m.level_id.as_str());
+                }
+                let applying = walls::walls_on_levels(scene, &levels);
+                if let Some((leg, wall)) = walls::first_blocking(Some(&start), &m.path, &applying) {
+                    return Err((
+                        "blocked_by_wall",
+                        format!(
+                            "wall {:?} blocks leg {leg} of the path",
+                            applying[wall].wall_id
+                        ),
+                    ));
+                }
+            }
+        }
         let (cell_size, feet_per_cell) = scene
             .and_then(|s| s.grid.as_ref())
             .map(|g| (g.cell_size, g.feet_per_cell))
@@ -1194,7 +1223,6 @@ impl Game {
         let destination = m.path[m.path.len() - 1];
         let token = &mut self.tokens[index];
         let before = token.clone();
-        let start = token.position.unwrap_or(m.path[0]);
         let distance_feet = path_distance_feet(&start, &m.path, cell_size, feet_per_cell);
         token.position = Some(destination);
         if !m.level_id.is_empty() {
@@ -1315,6 +1343,129 @@ impl Game {
             }
         };
         level.background = background;
+        Ok(event::Kind::SceneUpserted(SceneUpserted {
+            scene: Some(scene.clone()),
+        }))
+    }
+
+    /// GM only (ADR 0021): replace every wall of a scene, minting `wall-<n>`
+    /// for an empty `wall_id`. Refusals in the real server's order, each over
+    /// the whole list: `not_permitted`, `unknown_scene`, `too_many_walls`,
+    /// `unknown_wall` (an id not in the scene, or twice), `bad_coordinate`,
+    /// `bad_wall`, `unknown_level`. Not undoable.
+    fn set_walls(
+        &mut self,
+        user_id: &str,
+        s: &tt_contracts::v1::SetWallsIntent,
+    ) -> Result<event::Kind, Rejection> {
+        self.gm_only(user_id, "only the GM may set walls")?;
+        let Some(index) = self
+            .template
+            .scenes
+            .iter()
+            .position(|x| x.scene_id == s.scene_id)
+        else {
+            return Err(("unknown_scene", format!("no scene {:?}", s.scene_id)));
+        };
+        if s.walls.len() > MAX_WALLS {
+            return Err((
+                "too_many_walls",
+                format!("a scene may have at most {MAX_WALLS} walls"),
+            ));
+        }
+        let scene = &self.template.scenes[index];
+        let mut seen: Vec<&str> = Vec::new();
+        for (i, w) in s.walls.iter().enumerate() {
+            if w.wall_id.is_empty() {
+                continue;
+            }
+            if !scene.walls.iter().any(|x| x.wall_id == w.wall_id) || seen.contains(&&*w.wall_id) {
+                return Err((
+                    "unknown_wall",
+                    format!("walls[{i}]: unknown or repeated wall {:?}", w.wall_id),
+                ));
+            }
+            seen.push(&w.wall_id);
+        }
+        let in_range = |v: &Vec2| {
+            v.x.is_finite()
+                && v.y.is_finite()
+                && v.x.abs() <= MAX_COORDINATE
+                && v.y.abs() <= MAX_COORDINATE
+        };
+        if let Some(i) = s
+            .walls
+            .iter()
+            .position(|w| !w.a.iter().chain(w.b.iter()).all(in_range))
+        {
+            return Err((
+                "bad_coordinate",
+                format!("walls[{i}]: coordinates must be finite and within {MAX_COORDINATE} units"),
+            ));
+        }
+        let bad = |w: &tt_contracts::v1::Wall| match (w.a.as_ref(), w.b.as_ref()) {
+            (Some(a), Some(b)) => {
+                (walls::q(a.x), walls::q(a.y)) == (walls::q(b.x), walls::q(b.y))
+                    || !matches!(
+                        WallKind::try_from(w.kind),
+                        Ok(WallKind::Wall | WallKind::Door | WallKind::Window | WallKind::Terrain)
+                    )
+                    || (w.open && w.kind != WallKind::Door as i32)
+            }
+            _ => true,
+        };
+        if let Some(i) = s.walls.iter().position(bad) {
+            return Err(("bad_wall", format!("walls[{i}]: not a usable wall")));
+        }
+        if let Some(i) = s.walls.iter().position(|w| {
+            !w.level_id.is_empty() && !scene.levels.iter().any(|l| l.level_id == w.level_id)
+        }) {
+            return Err((
+                "unknown_level",
+                format!(
+                    "walls[{i}]: no level {:?} in this scene",
+                    s.walls[i].level_id
+                ),
+            ));
+        }
+        let mut list = s.walls.clone();
+        for w in &mut list {
+            if w.wall_id.is_empty() {
+                self.next_wall += 1;
+                w.wall_id = format!("wall-{}", self.next_wall);
+            }
+        }
+        let scene = &mut self.template.scenes[index];
+        scene.walls = list;
+        Ok(event::Kind::SceneUpserted(SceneUpserted {
+            scene: Some(scene.clone()),
+        }))
+    }
+
+    /// GM only (ADR 0021): open or close one door. Refusals:
+    /// `not_permitted`, `unknown_scene`, `unknown_wall`, `not_a_door`. Not
+    /// undoable.
+    fn set_door(
+        &mut self,
+        user_id: &str,
+        d: &tt_contracts::v1::SetDoorIntent,
+    ) -> Result<event::Kind, Rejection> {
+        self.gm_only(user_id, "only the GM may open or close doors")?;
+        let Some(scene) = self
+            .template
+            .scenes
+            .iter_mut()
+            .find(|x| x.scene_id == d.scene_id)
+        else {
+            return Err(("unknown_scene", format!("no scene {:?}", d.scene_id)));
+        };
+        let Some(wall) = scene.walls.iter_mut().find(|w| w.wall_id == d.wall_id) else {
+            return Err(("unknown_wall", format!("no wall {:?}", d.wall_id)));
+        };
+        if wall.kind != WallKind::Door as i32 {
+            return Err(("not_a_door", format!("wall {:?} is not a door", d.wall_id)));
+        }
+        wall.open = d.open;
         Ok(event::Kind::SceneUpserted(SceneUpserted {
             scene: Some(scene.clone()),
         }))

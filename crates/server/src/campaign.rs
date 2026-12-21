@@ -13,14 +13,16 @@ use tt_contracts::v1::{
     EndEncounterIntent, EndTurnIntent, Event, EventUndone, HitOutcome, Intent, Member, Modifier,
     MoveTokenIntent, PingIntent, Pinged, RemoveTokenIntent, ResolutionState, ResolutionUpdated,
     Role, RollDiceIntent, RollMode, RollPurpose, RollResult, RollVisibility, Scene, SceneUpserted,
-    SetConditionsIntent, SetControllersIntent, SetHitPointsIntent, SetInitiativeIntent,
-    SetLevelBackgroundIntent, Snapshot, StartEncounterIntent, Token, TokenMoved, TokenRemoved,
-    TokenResource, TokenUpserted, UndoIntent, UseAbilityIntent, Vec2, Warning,
+    SetConditionsIntent, SetControllersIntent, SetDoorIntent, SetHitPointsIntent,
+    SetInitiativeIntent, SetLevelBackgroundIntent, SetWallsIntent, Snapshot, StartEncounterIntent,
+    Token, TokenMoved, TokenRemoved, TokenResource, TokenUpserted, UndoIntent, UseAbilityIntent,
+    Vec2, WallKind, Warning,
 };
 use tt_rules::ability::{attack_step_count, plan_cast, resolve_ability_at, ResolveError};
 use tt_rules::conditions::expire_timers;
 use tt_rules::damage::health_state;
 use tt_rules::dice::{self, Expr};
+use tt_rules::walls;
 
 use crate::ids::IdSource;
 use crate::rng::RollSource;
@@ -35,6 +37,9 @@ pub const MAX_CHAT_CHARS: usize = 2000;
 pub const MAX_LABEL_CHARS: usize = 120;
 /// Most waypoints in one move.
 pub const MAX_PATH_POINTS: usize = 256;
+/// Most walls on one scene that `SetWallsIntent` accepts (ADR 0021). The
+/// whole list fits in one inbound message under the 64 KiB limit.
+pub const MAX_WALLS: usize = 500;
 /// Largest absolute coordinate accepted, in scene units. Keeps distance
 /// arithmetic far from overflow.
 pub const MAX_COORDINATE: f32 = 1_000_000.0;
@@ -493,6 +498,8 @@ impl Campaign {
                 | intent::Kind::RollDice(_)
                 | intent::Kind::SetLevelBackground(_)
                 | intent::Kind::Ping(_)
+                | intent::Kind::SetWalls(_)
+                | intent::Kind::SetDoor(_)
         );
         let (tokens_before, creatures_before) = if touches_stock {
             before_state(&self.tokens, &self.creatures)
@@ -541,13 +548,8 @@ impl Campaign {
             intent::Kind::SetInitiative(s) => plain(self.set_initiative(is_gm, s))?,
             intent::Kind::EndEncounter(e) => plain(self.end_encounter(is_gm, e))?,
             intent::Kind::Ping(p) => plain(self.ping(actor_user_id, p, now_ms))?,
-            // Contract added for #220; handled in a later PR.
-            intent::Kind::SetWalls(_) | intent::Kind::SetDoor(_) => {
-                return Err(Rejection::new(
-                    "not_implemented",
-                    "walls are not handled yet",
-                ))
-            }
+            intent::Kind::SetWalls(w) => plain(self.set_walls(is_gm, w, now_ms, ids))?,
+            intent::Kind::SetDoor(d) => plain(self.set_door(is_gm, d))?,
         };
         let mut events = Vec::with_capacity(kinds.len());
         let mut warnings = Some(warnings);
@@ -1210,7 +1212,7 @@ impl Campaign {
     /// `MoveTokenIntent`. Order of refusals: `not_permitted` (a player naming
     /// an uncontrolled, hidden or missing token) or `unknown_token` (the GM
     /// naming a missing one), `not_your_turn`, `empty_path`, `path_too_long`,
-    /// `bad_coordinate`, `unknown_level`.
+    /// `bad_coordinate`, `unknown_level`, `blocked_by_wall`.
     ///
     /// `not_your_turn` (#208, ADR 0018): a player's token that a running
     /// encounter lists as a combatant moves only while it is the current
@@ -1220,6 +1222,16 @@ impl Campaign {
     /// move freely, and the GM is never checked. Assumes a seed encounter's
     /// `turn_index` points at a combatant; if not, every player combatant in
     /// it is refused.
+    ///
+    /// `blocked_by_wall` (#220, ADR 0021): a player's path is refused when
+    /// it touches a wall that blocks movement, by the rule of
+    /// [`tt_rules::walls::first_blocking`], from the token's position
+    /// (`path[0]` if it has none). The walls checked are those of the
+    /// token's scene on its level and, when `level_id` names another level,
+    /// on that level too. The path is the client's; the server never
+    /// searches for a route. Last, so it needs bounded points and a known
+    /// level, and never speaks before `not_your_turn`. The GM is never
+    /// checked.
     fn move_token(&mut self, actor: &str, is_gm: bool, m: MoveTokenIntent) -> Outcome {
         let idx = self.tokens.iter().position(|t| t.token_id == m.token_id);
         let idx = match idx {
@@ -1289,12 +1301,30 @@ impl Campaign {
                 }
             }
         }
+        let start = token.position.unwrap_or(m.path[0]);
+        if !is_gm {
+            if let Some(scene) = scene {
+                let mut levels = vec![token.level_id.as_str()];
+                if !m.level_id.is_empty() {
+                    levels.push(m.level_id.as_str());
+                }
+                let applying = walls::walls_on_levels(scene, &levels);
+                if let Some((leg, wall)) = walls::first_blocking(Some(&start), &m.path, &applying) {
+                    return Err(Rejection::new(
+                        "blocked_by_wall",
+                        format!(
+                            "wall {:?} blocks leg {leg} of the path",
+                            applying[wall].wall_id
+                        ),
+                    ));
+                }
+            }
+        }
         let (cell_size, feet_per_cell) = scene
             .and_then(|s| s.grid.as_ref())
             .map(|g| (g.cell_size, g.feet_per_cell))
             .unwrap_or((0.0, 0.0));
         let destination = m.path[m.path.len() - 1];
-        let start = token.position.unwrap_or(m.path[0]);
         let distance_feet = path_distance_feet(&start, &m.path, cell_size, feet_per_cell);
         let scene_id = token.scene_id.clone();
 
@@ -2096,6 +2126,158 @@ impl Campaign {
 
         // Validated: mutate.
         self.scenes[scene_idx].levels[level_idx].background = background;
+        let scene = self.scenes[scene_idx].clone();
+        Ok((
+            scene.scene_id.clone(),
+            vec![event::Kind::SceneUpserted(SceneUpserted {
+                scene: Some(scene),
+            })],
+        ))
+    }
+
+    /// `SetWallsIntent` (GM only, ADR 0021): replace every wall of a scene.
+    /// An empty `wall_id` is minted; a non-empty one must name a wall the
+    /// scene has now and is kept. Refusals, each checked over the whole list
+    /// before the next: `not_permitted`, `unknown_scene`, `too_many_walls`
+    /// (more than [`MAX_WALLS`]), `unknown_wall` (an id not in the scene, or
+    /// listed twice), `bad_coordinate` (not finite or beyond
+    /// [`MAX_COORDINATE`]), `bad_wall` (a missing endpoint, both ends on the
+    /// same 1/256 point, kind unspecified or unknown, `open` on a kind that
+    /// is not a door), `unknown_level`. Answered with the whole scene in a
+    /// `SceneUpserted`; not undoable.
+    fn set_walls(
+        &mut self,
+        is_gm: bool,
+        s: SetWallsIntent,
+        now_ms: i64,
+        ids: &mut dyn IdSource,
+    ) -> Outcome {
+        if !is_gm {
+            return Err(Rejection::not_permitted());
+        }
+        let Some(scene_idx) = self.scenes.iter().position(|x| x.scene_id == s.scene_id) else {
+            return Err(Rejection::new(
+                "unknown_scene",
+                format!("no scene {:?}", s.scene_id),
+            ));
+        };
+        if s.walls.len() > MAX_WALLS {
+            return Err(Rejection::new(
+                "too_many_walls",
+                format!("a scene may have at most {MAX_WALLS} walls"),
+            ));
+        }
+        let scene = &self.scenes[scene_idx];
+        let mut seen: HashSet<&str> = HashSet::new();
+        for (i, w) in s.walls.iter().enumerate() {
+            if w.wall_id.is_empty() {
+                continue;
+            }
+            if !scene.walls.iter().any(|x| x.wall_id == w.wall_id) {
+                return Err(Rejection::new(
+                    "unknown_wall",
+                    format!("walls[{i}]: no wall {:?} in this scene", w.wall_id),
+                ));
+            }
+            if !seen.insert(w.wall_id.as_str()) {
+                return Err(Rejection::new(
+                    "unknown_wall",
+                    format!("walls[{i}]: wall {:?} is listed twice", w.wall_id),
+                ));
+            }
+        }
+        let in_range = |v: &Vec2| {
+            [v.x, v.y]
+                .iter()
+                .all(|c| c.is_finite() && c.abs() <= MAX_COORDINATE)
+        };
+        for (i, w) in s.walls.iter().enumerate() {
+            if !w.a.iter().chain(w.b.iter()).all(in_range) {
+                return Err(Rejection::new(
+                    "bad_coordinate",
+                    format!(
+                        "walls[{i}]: coordinates must be finite and within {MAX_COORDINATE} units"
+                    ),
+                ));
+            }
+        }
+        for (i, w) in s.walls.iter().enumerate() {
+            let bad = |why: &str| Err(Rejection::new("bad_wall", format!("walls[{i}]: {why}")));
+            let (Some(a), Some(b)) = (w.a.as_ref(), w.b.as_ref()) else {
+                return bad("a wall needs both endpoints");
+            };
+            if (walls::q(a.x), walls::q(a.y)) == (walls::q(b.x), walls::q(b.y)) {
+                return bad("the two ends are the same point");
+            }
+            let kind = match WallKind::try_from(w.kind) {
+                Ok(WallKind::Unspecified) | Err(_) => {
+                    return bad("the kind must be a wall, door, window or terrain")
+                }
+                Ok(k) => k,
+            };
+            if w.open && kind != WallKind::Door {
+                return bad("only a door can be open");
+            }
+        }
+        for (i, w) in s.walls.iter().enumerate() {
+            if !w.level_id.is_empty() && !scene.levels.iter().any(|l| l.level_id == w.level_id) {
+                return Err(Rejection::new(
+                    "unknown_level",
+                    format!("walls[{i}]: no level {:?} in this scene", w.level_id),
+                ));
+            }
+        }
+
+        // Validated: mutate.
+        let mut list = s.walls;
+        for w in &mut list {
+            if w.wall_id.is_empty() {
+                w.wall_id = ids.next_id(now_ms);
+            }
+        }
+        self.scenes[scene_idx].walls = list;
+        let scene = self.scenes[scene_idx].clone();
+        Ok((
+            scene.scene_id.clone(),
+            vec![event::Kind::SceneUpserted(SceneUpserted {
+                scene: Some(scene),
+            })],
+        ))
+    }
+
+    /// `SetDoorIntent` (GM only, ADR 0021): open or close one door. Refusals:
+    /// `not_permitted`, `unknown_scene`, `unknown_wall`, `not_a_door`.
+    /// Setting the state the door has is accepted. Answered with the whole
+    /// scene in a `SceneUpserted`; not undoable.
+    fn set_door(&mut self, is_gm: bool, d: SetDoorIntent) -> Outcome {
+        if !is_gm {
+            return Err(Rejection::not_permitted());
+        }
+        let Some(scene_idx) = self.scenes.iter().position(|x| x.scene_id == d.scene_id) else {
+            return Err(Rejection::new(
+                "unknown_scene",
+                format!("no scene {:?}", d.scene_id),
+            ));
+        };
+        let Some(wall_idx) = self.scenes[scene_idx]
+            .walls
+            .iter()
+            .position(|w| w.wall_id == d.wall_id)
+        else {
+            return Err(Rejection::new(
+                "unknown_wall",
+                format!("no wall {:?} in this scene", d.wall_id),
+            ));
+        };
+        if WallKind::try_from(self.scenes[scene_idx].walls[wall_idx].kind) != Ok(WallKind::Door) {
+            return Err(Rejection::new(
+                "not_a_door",
+                format!("wall {:?} is not a door", d.wall_id),
+            ));
+        }
+
+        // Validated: mutate.
+        self.scenes[scene_idx].walls[wall_idx].open = d.open;
         let scene = self.scenes[scene_idx].clone();
         Ok((
             scene.scene_id.clone(),

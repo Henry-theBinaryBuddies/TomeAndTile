@@ -4692,6 +4692,21 @@ mod encountering {
         assert_eq!(token_pos(&c, "t-alice"), Some(p(175.0, 105.0)));
     }
 
+    /// #220 (ADR 0021): the turn check comes first, so a wall never speaks
+    /// for a token whose turn it is not.
+    #[test]
+    fn not_your_turn_wins_over_a_wall() {
+        let mut c = world();
+        super::walls::walled(&mut c);
+        running(&mut c, &["t-goblin", "t-alice"], 1);
+        let through = || mv("t-alice", vec![p(175.0, 105.0)]);
+        let (seq, log, tokens) = (c.seq, c.log.len(), c.tokens.clone());
+        assert_eq!(code(run(&mut c, "alice", through())), "not_your_turn");
+        c.encounters[0].turn_index = 1;
+        assert_eq!(code(run(&mut c, "alice", through())), "blocked_by_wall");
+        assert_untouched(&c, seq, log, &tokens);
+    }
+
     #[test]
     fn only_the_current_one_of_several_combatants_moves() {
         let mut c = world();
@@ -7096,4 +7111,474 @@ fn rapid_pings_are_throttled_per_member() {
         code(run_at(&mut c, "alice", ping("l1", at), 9_000)),
         "ping_throttled"
     );
+}
+
+// ------------------------------------------------------------------- walls
+
+/// Walls block a player's moves (#220, ADR 0021). The rule itself is pinned
+/// by the shared vectors in `tt_rules::walls`; these tests cover the
+/// server's use of it and the two wall intents.
+mod walls {
+    use super::*;
+    use tt_contracts::v1 as pb;
+    use tt_contracts::v1::{Wall, WallKind};
+
+    pub(super) fn wall(id: &str, a: (f32, f32), b: (f32, f32), kind: WallKind) -> Wall {
+        Wall {
+            wall_id: id.into(),
+            level_id: String::new(),
+            a: Some(p(a.0, a.1)),
+            b: Some(p(b.0, b.1)),
+            kind: kind as i32,
+            open: false,
+        }
+    }
+
+    /// A line at x = 140 on s1 from y = 0 to y = 280, between t-alice at
+    /// (105, 105) and the rest of the map: wall "north" (140,0)-(140,70),
+    /// the closed door "door" (140,70)-(140,140), wall "south"
+    /// (140,140)-(140,280). An empty level id: the first level, l1.
+    pub(super) fn walled(c: &mut Campaign) {
+        c.scenes[0].walls = vec![
+            wall("north", (140.0, 0.0), (140.0, 70.0), WallKind::Wall),
+            wall("door", (140.0, 70.0), (140.0, 140.0), WallKind::Door),
+            wall("south", (140.0, 140.0), (140.0, 280.0), WallKind::Wall),
+        ];
+    }
+
+    fn world() -> Campaign {
+        let mut c = campaign();
+        walled(&mut c);
+        c
+    }
+
+    fn mv_to(token_id: &str, path: Vec<Vec2>, level_id: &str) -> Intent {
+        intent_of(intent::Kind::MoveToken(MoveTokenIntent {
+            token_id: token_id.into(),
+            path,
+            level_id: level_id.into(),
+        }))
+    }
+
+    fn set_walls(scene: &str, walls: Vec<Wall>) -> Intent {
+        intent_of(intent::Kind::SetWalls(pb::SetWallsIntent {
+            scene_id: scene.into(),
+            walls,
+        }))
+    }
+
+    fn set_door(scene: &str, wall_id: &str, open: bool) -> Intent {
+        intent_of(intent::Kind::SetDoor(pb::SetDoorIntent {
+            scene_id: scene.into(),
+            wall_id: wall_id.into(),
+            open,
+        }))
+    }
+
+    fn undo(seq: u64) -> Intent {
+        intent_of(intent::Kind::Undo(pb::UndoIntent { event_seq: seq }))
+    }
+
+    fn place(c: &mut Campaign, token_id: &str, at: Vec2) {
+        let t = c.tokens.iter_mut().find(|t| t.token_id == token_id);
+        t.expect("token").position = Some(at);
+    }
+
+    /// Refused with `expect`; state, log, scenes and groups untouched.
+    fn refuse(c: &mut Campaign, actor: &str, i: Intent, expect: &str) -> Rejection {
+        let (before, scenes) = (state_of(c), c.scenes.clone());
+        let r = run(c, actor, i).expect_err("expected a rejection");
+        assert_eq!(r.code, expect, "{}", r.message);
+        assert_eq!(state_of(c), before, "{expect}: state changed");
+        assert_eq!(c.scenes, scenes, "{expect}: scenes changed");
+        r
+    }
+
+    fn scene_of(e: &Event) -> &pb::Scene {
+        match e.kind.as_ref() {
+            Some(event::Kind::SceneUpserted(u)) => u.scene.as_ref().expect("a scene"),
+            other => panic!("not a scene event: {other:?}"),
+        }
+    }
+
+    fn moved(e: &Event) -> &pb::TokenMoved {
+        match e.kind.as_ref() {
+            Some(event::Kind::TokenMoved(m)) => m,
+            other => panic!("not a move: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_player_cannot_move_through_a_closed_door() {
+        let mut c = world();
+        let r = refuse(
+            &mut c,
+            "alice",
+            mv("t-alice", vec![p(175.0, 105.0)]),
+            "blocked_by_wall",
+        );
+        assert!(r.message.contains("\"door\""), "{}", r.message);
+        assert!(r.message.contains("leg 0"), "{}", r.message);
+        assert_eq!(token_pos(&c, "t-alice"), Some(p(105.0, 105.0)));
+        // Stopping on the door is refused too.
+        refuse(
+            &mut c,
+            "alice",
+            mv("t-alice", vec![p(140.0, 105.0)]),
+            "blocked_by_wall",
+        );
+    }
+
+    #[test]
+    fn the_gm_moves_through_a_closed_door() {
+        let mut c = world();
+        run(&mut c, "gm", mv("t-alice", vec![p(175.0, 105.0)])).unwrap();
+        assert_eq!(token_pos(&c, "t-alice"), Some(p(175.0, 105.0)));
+        // Even onto a wall.
+        run(&mut c, "gm", mv("t-alice", vec![p(140.0, 210.0)])).unwrap();
+    }
+
+    #[test]
+    fn an_open_door_lets_a_player_through() {
+        let mut c = world();
+        let events = run(&mut c, "gm", set_door("s1", "door", true)).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].scene_id, "s1");
+        assert!(scene_of(&events[0]).walls[1].open);
+        run(&mut c, "alice", mv("t-alice", vec![p(175.0, 105.0)])).unwrap();
+        assert_eq!(token_pos(&c, "t-alice"), Some(p(175.0, 105.0)));
+        // The walls beside it still block.
+        refuse(
+            &mut c,
+            "alice",
+            mv("t-alice", vec![p(105.0, 210.0)]),
+            "blocked_by_wall",
+        );
+    }
+
+    #[test]
+    fn a_route_around_a_corner_is_accepted_and_echoed_with_its_distance() {
+        let mut c = world();
+        let route = vec![p(105.0, -35.0), p(175.0, -35.0), p(175.0, 105.0)];
+        let events = run(&mut c, "alice", mv("t-alice", route.clone())).unwrap();
+        let m = moved(&events[0]);
+        assert_eq!(m.path, route);
+        // 140 + 70 + 140 units at 70 units and 5 ft per cell.
+        assert_eq!(m.distance_feet, 25.0);
+        assert_eq!(token_pos(&c, "t-alice"), Some(p(175.0, 105.0)));
+    }
+
+    #[test]
+    fn a_diagonal_past_a_wall_end_is_refused() {
+        let mut c = world();
+        place(&mut c, "t-alice", p(105.0, 35.0));
+        // Through the north wall's end (140, 0).
+        refuse(
+            &mut c,
+            "alice",
+            mv("t-alice", vec![p(175.0, -35.0)]),
+            "blocked_by_wall",
+        );
+        // Two straight steps around it.
+        run(
+            &mut c,
+            "alice",
+            mv("t-alice", vec![p(105.0, -35.0), p(175.0, -35.0)]),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_token_on_a_wall_steps_off_but_not_along() {
+        let mut c = world();
+        place(&mut c, "t-alice", p(140.0, 210.0));
+        for along in [p(140.0, 245.0), p(140.0, 175.0)] {
+            refuse(
+                &mut c,
+                "alice",
+                mv("t-alice", vec![along]),
+                "blocked_by_wall",
+            );
+        }
+        // A chained keyboard step repeats the start: still the opening leg.
+        refuse(
+            &mut c,
+            "alice",
+            mv("t-alice", vec![p(140.0, 210.0), p(140.0, 245.0)]),
+            "blocked_by_wall",
+        );
+        run(
+            &mut c,
+            "alice",
+            mv("t-alice", vec![p(140.0, 210.0), p(175.0, 210.0)]),
+        )
+        .unwrap();
+        place(&mut c, "t-alice", p(140.0, 210.0));
+        run(&mut c, "alice", mv("t-alice", vec![p(105.0, 210.0)])).unwrap();
+        // From the line's far end (140, 280), straight on away from it.
+        place(&mut c, "t-alice", p(140.0, 280.0));
+        run(&mut c, "alice", mv("t-alice", vec![p(140.0, 315.0)])).unwrap();
+    }
+
+    #[test]
+    fn naming_another_level_does_not_skip_this_levels_walls() {
+        let mut c = world();
+        c.scenes[0].levels.push(Level {
+            level_id: "l2".into(),
+            ..Default::default()
+        });
+        refuse(
+            &mut c,
+            "alice",
+            mv_to("t-alice", vec![p(175.0, 105.0)], "l2"),
+            "blocked_by_wall",
+        );
+        // The named level's walls apply too.
+        let mut upper = wall("upper", (70.0, 0.0), (70.0, 280.0), WallKind::Wall);
+        upper.level_id = "l2".into();
+        c.scenes[0].walls.push(upper);
+        refuse(
+            &mut c,
+            "alice",
+            mv_to("t-alice", vec![p(35.0, 105.0)], "l2"),
+            "blocked_by_wall",
+        );
+        // Without naming l2, the upper wall is not in the way.
+        run(&mut c, "alice", mv("t-alice", vec![p(35.0, 105.0)])).unwrap();
+    }
+
+    #[test]
+    fn a_chained_two_point_step_is_refused_after_a_refused_step() {
+        let mut c = world();
+        refuse(
+            &mut c,
+            "alice",
+            mv("t-alice", vec![p(175.0, 105.0)]),
+            "blocked_by_wall",
+        );
+        // The next held-key step names the square the player saw it leave.
+        refuse(
+            &mut c,
+            "alice",
+            mv("t-alice", vec![p(175.0, 105.0), p(245.0, 105.0)]),
+            "blocked_by_wall",
+        );
+        // After an accepted step the first leg has zero length.
+        run(&mut c, "alice", mv("t-alice", vec![p(105.0, 175.0)])).unwrap();
+        let events = run(
+            &mut c,
+            "alice",
+            mv("t-alice", vec![p(105.0, 175.0), p(105.0, 245.0)]),
+        )
+        .unwrap();
+        assert_eq!(moved(&events[0]).distance_feet, 5.0);
+    }
+
+    #[test]
+    fn refusal_order_puts_blocked_by_wall_last() {
+        let mut c = world();
+        let through = || vec![p(175.0, 105.0)];
+        refuse(&mut c, "bob", mv("t-alice", through()), "not_permitted");
+        refuse(&mut c, "alice", mv("t-alice", vec![]), "empty_path");
+        let long = vec![p(175.0, 105.0); MAX_PATH_POINTS + 1];
+        refuse(&mut c, "alice", mv("t-alice", long), "path_too_long");
+        refuse(
+            &mut c,
+            "alice",
+            mv("t-alice", vec![p(175.0, 105.0), p(f32::NAN, 0.0)]),
+            "bad_coordinate",
+        );
+        refuse(
+            &mut c,
+            "alice",
+            mv_to("t-alice", through(), "nope"),
+            "unknown_level",
+        );
+        refuse(&mut c, "alice", mv("t-alice", through()), "blocked_by_wall");
+    }
+
+    #[test]
+    fn set_walls_mints_and_keeps_ids() {
+        let mut c = campaign();
+        let mut ids = SequentialIds::new();
+        let mut rng = Scripted::new(&[0]);
+        let first = vec![
+            wall("", (0.0, 0.0), (70.0, 0.0), WallKind::Wall),
+            wall("", (70.0, 0.0), (140.0, 0.0), WallKind::Door),
+        ];
+        let events = c
+            .apply("gm", set_walls("s1", first), 1_000, &mut rng, &mut ids)
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].scene_id, "s1");
+        let minted: Vec<String> = scene_of(&events[0])
+            .walls
+            .iter()
+            .map(|w| w.wall_id.clone())
+            .collect();
+        assert_eq!(minted.len(), 2);
+        assert!(minted.iter().all(|id| !id.is_empty()));
+        assert_ne!(minted[0], minted[1]);
+        assert_eq!(c.scenes[0].walls, scene_of(&events[0]).walls);
+
+        // Keep the door (now open), drop the wall, add a window.
+        let mut door = c.scenes[0].walls[1].clone();
+        door.open = true;
+        let second = vec![
+            wall("", (0.0, 70.0), (70.0, 70.0), WallKind::Window),
+            door.clone(),
+        ];
+        let events = c
+            .apply("gm", set_walls("s1", second), 1_000, &mut rng, &mut ids)
+            .unwrap();
+        let walls = &scene_of(&events[0]).walls;
+        assert_eq!(walls.len(), 2);
+        assert!(!minted.contains(&walls[0].wall_id));
+        assert_eq!(walls[1], door);
+        assert_eq!(&c.scenes[0].walls, walls);
+
+        // An empty list removes them all.
+        run(&mut c, "gm", set_walls("s1", vec![])).unwrap();
+        assert!(c.scenes[0].walls.is_empty());
+    }
+
+    #[test]
+    fn set_walls_refusals_in_order() {
+        let mut c = world();
+        let good = || wall("", (0.0, 0.0), (70.0, 0.0), WallKind::Wall);
+        refuse(
+            &mut c,
+            "alice",
+            set_walls("s1", vec![good()]),
+            "not_permitted",
+        );
+        refuse(
+            &mut c,
+            "gm",
+            set_walls("nope", vec![good()]),
+            "unknown_scene",
+        );
+        // Over the cap, even with every other problem present.
+        let mut many = vec![wall("ghost", (0.0, 0.0), (0.0, 0.0), WallKind::Unspecified); 501];
+        refuse(
+            &mut c,
+            "gm",
+            set_walls("nope", many.clone()),
+            "unknown_scene",
+        );
+        refuse(
+            &mut c,
+            "gm",
+            set_walls("s1", many.clone()),
+            "too_many_walls",
+        );
+        many.truncate(500);
+        many.iter_mut().for_each(|w| *w = good());
+        run(&mut c, "gm", set_walls("s1", many)).unwrap();
+        walled(&mut c);
+
+        // One list with a problem of each later kind, fixed one at a time.
+        let mut list = vec![
+            wall("", (f32::INFINITY, 0.0), (70.0, 0.0), WallKind::Wall),
+            wall("", (0.0, 0.0), (0.0, 0.0), WallKind::Wall),
+            wall("ghost", (0.0, 0.0), (70.0, 0.0), WallKind::Wall),
+            wall("door", (140.0, 70.0), (140.0, 140.0), WallKind::Door),
+        ];
+        list[3].level_id = "nope".into();
+        let r = refuse(&mut c, "gm", set_walls("s1", list.clone()), "unknown_wall");
+        assert!(r.message.contains("walls[2]"), "{}", r.message);
+        list[2].wall_id = "door".into();
+        let r = refuse(&mut c, "gm", set_walls("s1", list.clone()), "unknown_wall");
+        assert!(r.message.contains("walls[3]"), "{}", r.message);
+        list[2].wall_id = "north".into();
+        let r = refuse(
+            &mut c,
+            "gm",
+            set_walls("s1", list.clone()),
+            "bad_coordinate",
+        );
+        assert!(r.message.contains("walls[0]"), "{}", r.message);
+        list[0].a = Some(p(-1_000_000.0, 0.0));
+        let r = refuse(&mut c, "gm", set_walls("s1", list.clone()), "bad_wall");
+        assert!(r.message.contains("walls[1]"), "{}", r.message);
+        list[1].b = Some(p(0.001, 0.0));
+        refuse(&mut c, "gm", set_walls("s1", list.clone()), "bad_wall");
+        list[1].b = Some(p(0.004, 0.0));
+        let r = refuse(&mut c, "gm", set_walls("s1", list.clone()), "unknown_level");
+        assert!(r.message.contains("walls[3]"), "{}", r.message);
+        list[3].level_id = "l1".into();
+        run(&mut c, "gm", set_walls("s1", list.clone())).unwrap();
+
+        // Each bad_wall case alone.
+        let mut missing = good();
+        missing.b = None;
+        let mut unspecified = good();
+        unspecified.kind = WallKind::Unspecified as i32;
+        let mut unknown = good();
+        unknown.kind = 99;
+        let mut open_wall = good();
+        open_wall.open = true;
+        for bad in [missing, unspecified, unknown, open_wall] {
+            refuse(&mut c, "gm", set_walls("s1", vec![good(), bad]), "bad_wall");
+        }
+        // Every kind but UNSPECIFIED, and an open door, are accepted.
+        let mut open_door = good();
+        open_door.kind = WallKind::Door as i32;
+        open_door.open = true;
+        let kinds = [WallKind::Wall, WallKind::Window, WallKind::Terrain];
+        let mut list: Vec<Wall> = kinds
+            .iter()
+            .map(|k| wall("", (0.0, 0.0), (70.0, 0.0), *k))
+            .collect();
+        list.push(open_door);
+        run(&mut c, "gm", set_walls("s1", list)).unwrap();
+    }
+
+    #[test]
+    fn set_door_refuses_a_plain_wall_with_not_a_door() {
+        let mut c = world();
+        refuse(
+            &mut c,
+            "alice",
+            set_door("s1", "door", true),
+            "not_permitted",
+        );
+        refuse(
+            &mut c,
+            "gm",
+            set_door("nope", "door", true),
+            "unknown_scene",
+        );
+        refuse(&mut c, "gm", set_door("s2", "door", true), "unknown_wall");
+        refuse(&mut c, "gm", set_door("s1", "ghost", true), "unknown_wall");
+        refuse(&mut c, "gm", set_door("s1", "north", true), "not_a_door");
+        // The state it already has is accepted.
+        run(&mut c, "gm", set_door("s1", "door", false)).unwrap();
+        run(&mut c, "gm", set_door("s1", "door", true)).unwrap();
+        assert!(c.scenes[0].walls[1].open);
+        run(&mut c, "gm", set_door("s1", "door", false)).unwrap();
+        assert!(!c.scenes[0].walls[1].open);
+    }
+
+    #[test]
+    fn wall_edits_are_not_undoable() {
+        let mut c = world();
+        let events = run(&mut c, "gm", set_door("s1", "door", true)).unwrap();
+        refuse(&mut c, "gm", undo(events[0].seq), "not_undoable");
+        let list = c.scenes[0].walls.clone();
+        let events = run(&mut c, "gm", set_walls("s1", list)).unwrap();
+        refuse(&mut c, "gm", undo(events[0].seq), "not_undoable");
+    }
+
+    #[test]
+    fn undo_of_a_move_returns_through_a_wall() {
+        let mut c = world();
+        run(&mut c, "gm", set_door("s1", "door", true)).unwrap();
+        let events = run(&mut c, "alice", mv("t-alice", vec![p(175.0, 105.0)])).unwrap();
+        run(&mut c, "gm", set_door("s1", "door", false)).unwrap();
+        // Walls never move tokens.
+        assert_eq!(token_pos(&c, "t-alice"), Some(p(175.0, 105.0)));
+        run(&mut c, "gm", undo(events[0].seq)).unwrap();
+        assert_eq!(token_pos(&c, "t-alice"), Some(p(105.0, 105.0)));
+    }
 }

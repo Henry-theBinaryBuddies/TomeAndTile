@@ -101,7 +101,7 @@ There are no accounts yet (ADR 0008). For anything reachable from the internet u
 ## Behaviour
 
 - Reconnect (#126): see "Reconnect and chat history" below.
-- An intent copies the tokens and creatures (for undo and change detection) only when it could change them. Chat, dice rolls, `set_level_background` and pings never do, so they skip the copy (#136, #218); every other intent keeps it.
+- An intent copies the tokens and creatures (for undo and change detection) only when it could change them. Chat, dice rolls, `set_level_background`, pings, `set_walls` and `set_door` never do, so they skip the copy (#136, #218, #220); every other intent keeps it.
 - Events are broadcast unfiltered inside the process; each connection filters for its own viewer (using current state, under a brief lock) before encoding. Rejections go only to the sender.
 - Heartbeat (#209): a joined connection gets an empty `Heartbeat` every `HEARTBEAT_EVERY` = 2 s (`net.rs`), the first right after the Snapshot or the last replayed event, so a resume with nothing missed still gets a "caught up" signal. The timer starts only after that first reply (tokio interval, `MissedTickBehavior::Delay`); a failed send ends the connection. A socket that has not sent a valid Hello gets none. It carries nothing, so there is nothing to filter. The server does not watch for client silence; the client uses the heartbeat to notice a dead connection, and the steady traffic keeps the Cloudflare tunnel from closing a quiet socket.
 - The event log is in memory only; nothing is persisted. It keeps the newest `MAX_LOG_EVENTS` = 5000 events (`campaign.rs`, #136): older ones are dropped, together with the undo groups whose first event was dropped, so `undo` of such an event answers `unknown_event`. A resume that needs a dropped event gets a Snapshot, and the chat history (the newest 200 chat-log events) works as before. Recent history is all undo needs.
@@ -163,7 +163,7 @@ Order of refusals:
 
 Visibility (#207, ADR 0019): a non-GM gets their own copy of the encounter in `EncounterUpdated` and the Snapshot, without the hidden combatants (see the filtering section); an update that leaves their copy unchanged is not sent to them, and they get nothing while every combatant is hidden. `EncounterEnded` reaches a non-GM who had a copy (the campaign remembers that when the encounter ends), and initiative and recharge rolls follow the `DiceRolled` filter. A hidden combatant's initiative roll is `GM_ONLY`, every other one `PUBLIC`. Action economy flags stay false; combatants cannot be added or removed in a running encounter.
 
-Moves during an encounter (#208, [ADR 0018](../../docs/adr/0018-moves-only-on-your-turn.md)): a player's `move_token` of a token that an encounter lists as a combatant is refused with `not_your_turn` unless that combatant is the current one in the player's copy of the encounter (`turn_token_for` in `view.rs`, the one answer to "whose turn is it, as this viewer sees it"). A player with several combatants moves only the current one; a token with two controllers moves for either of them on its turn. While a hidden combatant has the turn no one is current in the players' copy, so no player combatant moves, with the same code and message as any other turn that is not theirs (the message names no token). Tokens no encounter lists (not ticked, or created after the start) move freely, and the GM is never checked. The rule looks for the encounter that lists the token, not the active scene's; at most one can (combatants are on the encounter's scene, one encounter per scene, a move never changes scene). Levels play no part. Order of refusals for a move: `not_permitted` (a player naming an uncontrolled, hidden or missing token) or `unknown_token` (the GM naming a missing one), `not_your_turn`, `empty_path`, `path_too_long`, `bad_coordinate`, `unknown_level`. The refusal goes to the sender only and changes nothing. Only movement is gated: abilities, End turn and hit points stay track-and-warn. Encounters loaded from a seed are not validated; one whose `turn_index` points at nobody refuses every player combatant in it.
+Moves during an encounter (#208, [ADR 0018](../../docs/adr/0018-moves-only-on-your-turn.md)): a player's `move_token` of a token that an encounter lists as a combatant is refused with `not_your_turn` unless that combatant is the current one in the player's copy of the encounter (`turn_token_for` in `view.rs`, the one answer to "whose turn is it, as this viewer sees it"). A player with several combatants moves only the current one; a token with two controllers moves for either of them on its turn. While a hidden combatant has the turn no one is current in the players' copy, so no player combatant moves, with the same code and message as any other turn that is not theirs (the message names no token). Tokens no encounter lists (not ticked, or created after the start) move freely, and the GM is never checked. The rule looks for the encounter that lists the token, not the active scene's; at most one can (combatants are on the encounter's scene, one encounter per scene, a move never changes scene). Levels play no part. Order of refusals for a move: `not_permitted` (a player naming an uncontrolled, hidden or missing token) or `unknown_token` (the GM naming a missing one), `not_your_turn`, `empty_path`, `path_too_long`, `bad_coordinate`, `unknown_level`, `blocked_by_wall` (see "Walls" below). The refusal goes to the sender only and changes nothing. Only movement is gated: abilities, End turn and hit points stay track-and-warn. Encounters loaded from a seed are not validated; one whose `turn_index` points at nobody refuses every player combatant in it.
 
 ## Live state: template and token
 
@@ -301,13 +301,26 @@ With `TT_DEV_AUTH=1` anyone who can reach the server can claim to be the GM and 
 
 Refusals, in order: `not_permitted`, `unknown_level` (no scene has a level with that id), `bad_coordinate` (no position, or not finite and within 1,000,000 units), `ping_throttled`. The throttle (`PING_BURST` = 3 pings in `PING_WINDOW_MS` = 1000 ms per member, `Campaign.recent_pings`) counts only accepted pings, by the server clock passed to `apply`; a clock that steps back counts the later stamps as recent. It sits under the per-socket bucket (`rate_limited`), which still bounds everything else.
 
+## Walls (#220 Part A, ADR 0021)
+
+A scene's `walls` block a player's token moves; the GM is never checked. The rule is `tt_rules::walls`, pinned by the shared vectors in `contracts/fixtures/walls/crossings.txt` (the mock and the renderer have their own copies, read against the same file).
+
+- Which walls block: `WALL`, `WINDOW`, `TERRAIN`, `UNSPECIFIED` and any unknown kind always; `DOOR` while `open` is false. A wall with a missing endpoint or a coordinate that is not finite or beyond 1,000,000 units blocks nothing (only an unvalidated seed can hold one).
+- Which walls apply: those of the token's scene on the token's level and, when the move's `level_id` names another level, on that level too. An empty `level_id` (wall or token) means the scene's first level.
+- The path is the polyline from the token's position (`path[0]` if it has none) through every point of `path`. Coordinates become whole 1/256 units (halves away from zero) and every test is exact `i64` geometry, with no tolerance. Touching is crossing: a leg that crosses a wall, ends on it, grazes an end or runs along it is refused, so nobody stops on a wall and a diagonal past a wall end is refused. The opening leg (leading points equal to the start are skipped, so a chained keyboard step `[from, dest]` behaves like `[dest]`) may share its start with a wall: a token on a wall steps off it to either side, but not along it unless it stands on the wall's end and moves away from the wall. Token size plays no part.
+- `blocked_by_wall` is a refusal, last in the move order (after `unknown_level`, so `not_your_turn` keeps its priority), sent to the sender only; nothing changes. Its message names the first blocking wall's id and the leg (the index of its end point in `path`).
+- The server never searches for a route: a client that wants to go around a corner sends the waypoints, `TokenMoved.path` echoes them and `distance_feet` sums every leg.
+- `set_walls` (GM only) replaces every wall of a scene: an empty `wall_id` is minted, a non-empty one must name a wall the scene has and is kept, walls left out are removed. Refusals, each checked over the whole list before the next: `not_permitted`, `unknown_scene`, `too_many_walls` (more than `MAX_WALLS` = 500), `unknown_wall`, `bad_coordinate`, `bad_wall`, `unknown_level`; messages name `walls[i]`. `set_door` (GM only) opens or closes one door: `not_permitted`, `unknown_scene`, `unknown_wall`, `not_a_door`; setting the state it has is accepted. Both answer with one `SceneUpserted` carrying the whole scene, skip the before-state copy and cannot be undone (`not_undoable`). Undoing a move puts the token back with no wall check, and walls never move tokens.
+- Walls are public: every viewer gets all of them in the Snapshot and `SceneUpserted`, unfiltered. A seed's walls are neither capped nor validated at load.
+
 ## Rejection codes (`IntentRejected.code`)
 
 | Code | When |
 |---|---|
 | `rate_limited` | any message after Hello (an intent or a `MediaTokenRequest`) over the connection's rate limit (#136): a token bucket of `RATE_BURST` = 40 that refills at `RATE_PER_SEC` = 20 per second, one bucket per socket. The message is not applied and uses no `seq`; `client_intent_id` is echoed (empty for a media request). A connection with more than 200 such refusals in 10 seconds (`RATE_FLOOD_REJECTIONS`, `RATE_FLOOD_WINDOW`) is closed |
-| `not_permitted` | spectator or non-member sending anything; (for `MediaTokenRequest`, see above); player moving a token (or using an ability of a source token, or setting its hit points) they do not control, that is hidden, or that does not exist; non-GM `set_controllers`, `set_level_background`, `set_conditions`, `create_token`, `remove_token`, `undo`, `start_encounter`, `set_initiative` or `end_encounter`; `end_turn` by a player who does not control the current combatant's visible token or who cannot see the encounter |
+| `not_permitted` | spectator or non-member sending anything; (for `MediaTokenRequest`, see above); player moving a token (or using an ability of a source token, or setting its hit points) they do not control, that is hidden, or that does not exist; non-GM `set_controllers`, `set_level_background`, `set_walls`, `set_door`, `set_conditions`, `create_token`, `remove_token`, `undo`, `start_encounter`, `set_initiative` or `end_encounter`; `end_turn` by a player who does not control the current combatant's visible token or who cannot see the encounter |
 | `not_your_turn` | player moving a token that a running encounter lists as a combatant when it is not that combatant's turn in the player's copy of the encounter, including every hidden combatant's turn (#208, ADR 0018); checked after `not_permitted` and before the path checks. Never sent to the GM |
+| `blocked_by_wall` | player's move whose path touches a wall that blocks movement (#220, ADR 0021; see "Walls"); checked last, after `unknown_level`. Never sent to the GM |
 | `malformed_intent` | the intent has no kind |
 | `not_implemented` | `use_ability`: a plugin step, several attack steps together with a save or flat step, or ability data the engine cannot use (including dice that do not parse) |
 | `unknown_token` | GM names a token that does not exist (move, set_controllers, set_hit_points, set_conditions, remove_token, the source of use_ability), or `start_encounter` lists one that is missing or on another scene |
@@ -330,14 +343,14 @@ Refusals, in order: `not_permitted`, `unknown_level` (no scene has a level with 
 | `unknown_target` | `use_ability`: a target token that does not exist, is hidden from a player sender, or has no creature |
 | `unknown_event` | `undo`: no event with that `seq` in the log (the log keeps the newest 5000 events, so an old group is unknown too) |
 | `not_first_event` | `undo`: the event belongs to a group but is not its first |
-| `not_undoable` | `undo`: the group is a chat, roll, set controllers, set level background, ping, encounter intent or undo |
+| `not_undoable` | `undo`: the group is a chat, roll, set controllers, set level background, set walls, set door, ping, encounter intent or undo |
 | `already_undone` | `undo`: the group was already undone |
 | `undo_blocked` | `undo`: a later group not undone changed one of the same tokens or creatures; the message names its first `seq` |
 | `campaign_full` | creature import: the creatures would total over 16 MiB (`MAX_CREATURE_BYTES_TOTAL`); HTTP 409 (#136) |
 | `empty_path` | move with no waypoints |
 | `path_too_long` | more than 256 waypoints |
-| `bad_coordinate` | NaN, infinite, or beyond 1,000,000 units (also `create_token` or `ping` with no position) |
-| `unknown_level` | `level_id` not a level of the token's scene (move) or of the named scene (set_level_background, create_token), or of any scene (ping) |
+| `bad_coordinate` | NaN, infinite, or beyond 1,000,000 units (also `create_token` or `ping` with no position, and a wall endpoint in `set_walls`) |
+| `unknown_level` | `level_id` not a level of the token's scene (move) or of the named scene (set_level_background, create_token, a wall's non-empty `level_id` in set_walls), or of any scene (ping) |
 | `ping_throttled` | `ping`: the sender already had 3 accepted pings in the last second (#218) |
 | `empty_chat` | blank after trimming |
 | `chat_too_long` | over 2000 characters |
@@ -346,12 +359,16 @@ Refusals, in order: `not_permitted`, `unknown_level` (no scene has a level with 
 | `rng_unavailable` | the OS gave no entropy; nothing changed, nothing was rolled |
 | `unknown_user` | `set_controllers` or `create_token` names a non-member |
 | `invalid_controller` | `set_controllers` or `create_token` names a spectator |
-| `unknown_scene` | `set_level_background`, `create_token` or `start_encounter` names a scene that does not exist |
+| `unknown_scene` | `set_level_background`, `create_token`, `start_encounter`, `set_walls` or `set_door` names a scene that does not exist |
 | `no_combatants` | `start_encounter` with no token ids |
 | `encounter_running` | `start_encounter`: the scene already has a running encounter |
 | `unknown_encounter` | `end_turn` (GM), `set_initiative` or `end_encounter` names an encounter that does not exist |
 | `unknown_combatant` | `set_initiative`: the token is not in the encounter |
 | `unknown_asset` | `set_level_background` names an `asset_id` this server never issued (empty clears) |
+| `too_many_walls` | `set_walls`: more than 500 walls |
+| `unknown_wall` | `set_walls`: a non-empty `wall_id` that is not a wall of the scene, or the same id twice. `set_door`: no wall with that id in the scene |
+| `bad_wall` | `set_walls`: a missing endpoint, both ends on the same 1/256 unit point, kind `UNSPECIFIED` or unknown, or `open` on a kind that is not a door |
+| `not_a_door` | `set_door`: the wall is not a `DOOR` |
 
 ## Filtering rules and judgement calls
 
@@ -390,7 +407,7 @@ The core is tested in `src/tests.rs`. `tests/serve.rs` checks `/healthz` and `/`
 
 - a client that stops reading is dropped (broadcast lag, found by flooding until the socket buffers fill; 12000 chats of 2000 characters).
 
-`tests/parity.rs` runs the same scripted intents (pregen seed, fixed dice, about 130 scenarios) through `Campaign` and through `tt-mock-server`'s game logic and compares refusal codes, event bodies, warning codes, per-viewer filtering and the final Snapshots, so the web, built against the mock, sees what this server does (#135). `tt-mock-server` is a dev-dependency for that test only; the mock never depends on this crate. Its last test connects both servers' sockets and compares the answers to a `media_token_request` and an intent with no kind. `tests/imports.rs` covers creature import over HTTP and the socket: the five Anvil fixtures, re-import, auth and size errors, the five Cauldron samples (200, notes on the reply and the event, re-import, 413 over 256 KiB, mapped 400/415 codes),  bad creatures changing nothing, the GM's event, a player receiving nothing, and a token taking the creature's hit points. The 120 s timeout and the 503 `busy` answer are not tested end to end.
+`tests/parity.rs` runs the same scripted intents (pregen seed, fixed dice, about 130 scenarios) through `Campaign` and through `tt-mock-server`'s game logic and compares refusal codes, event bodies, warning codes, per-viewer filtering and the final Snapshots (tokens, encounters and each scene's walls; wall ids the servers mint are named `$WALL0`, `$WALL1`, ...), so the web, built against the mock, sees what this server does (#135). `tt-mock-server` is a dev-dependency for that test only; the mock never depends on this crate. Its last test connects both servers' sockets and compares the answers to a `media_token_request` and an intent with no kind. `tests/imports.rs` covers creature import over HTTP and the socket: the five Anvil fixtures, re-import, auth and size errors, the five Cauldron samples (200, notes on the reply and the event, re-import, 413 over 256 KiB, mapped 400/415 codes),  bad creatures changing nothing, the GM's event, a player receiving nothing, and a token taking the creature's hit points. The 120 s timeout and the 503 `busy` answer are not tested end to end.
 
 "Nothing arrives" is asserted with a sentinel chat that must be the next message, never with a sleep.
 

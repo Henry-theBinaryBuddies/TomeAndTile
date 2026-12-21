@@ -12,6 +12,8 @@
 //! Conditions, immunity, timers and the roll effects of the SRD conditions are
 //! in [`conditions`]; its docs list which ids change rolls and which are
 //! labels.
+//!
+//! Walls that block token movement (ADR 0021) are in [`walls`].
 
 pub mod ability;
 pub mod attack;
@@ -19,3 +21,4 @@ pub mod conditions;
 pub mod damage;
 pub mod dice;
 pub mod distance;
+pub mod walls;

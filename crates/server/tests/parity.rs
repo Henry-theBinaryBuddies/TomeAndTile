@@ -9,10 +9,12 @@
 //! * for every intent: accepted or the rejection code, and for each event its
 //!   `seq`, actor, intent id, scene, warning codes and body, as the GM and as
 //!   the player receive it (or "hidden" when the filter withholds it);
-//! * at the end: the GM's and the player's Snapshot of tokens and encounters.
+//! * at the end: the GM's and the player's Snapshot of tokens, encounters
+//!   and each scene's walls.
 //!
-//! Ids the two servers mint differently (roll ids, resolution ids, token and
-//! encounter ids, `at_ms`) are left out or named `$NEW` and `$ENC`. What the
+//! Ids the two servers mint differently (roll ids, resolution ids, token,
+//! encounter and wall ids, `at_ms`) are left out or named `$NEW`, `$ENC` and
+//! `$WALL0`, `$WALL1`, ... (walls in the order `SetWalls` minted them). What the
 //! mock does not do on purpose is listed in [`UNMOCKED_WARNINGS`] and the
 //! scenarios avoid it (no resistances, no condition timers, no recharge
 //! rolls). A scenario table in this file covers every item of #135; a
@@ -33,8 +35,9 @@ use tt_contracts::v1::{
     ClientMessage, CreateTokenIntent, Creature, EffectStep, EndEncounterIntent, EndTurnIntent,
     Event, FlatStep, Hello, Intent, MediaTokenRequest, MoveTokenIntent, PingIntent,
     RemoveTokenIntent, Role, RollDiceIntent, RollMode, RollResult, RollVisibility, SaveStep,
-    SetConditionsIntent, SetHitPointsIntent, SetInitiativeIntent, StartEncounterIntent,
-    TargetShape, Targeting, Token, UndoIntent, UseAbilityIntent, Vec2, Warning,
+    SetConditionsIntent, SetDoorIntent, SetHitPointsIntent, SetInitiativeIntent, SetWallsIntent,
+    StartEncounterIntent, TargetShape, Targeting, Token, UndoIntent, UseAbilityIntent, Vec2, Wall,
+    WallKind, Warning,
 };
 use tt_mock_server::parity::ParityGame;
 use tt_server::auth::AuthMode;
@@ -306,6 +309,52 @@ fn hp(t: &str, c: i32, tmp: i32) -> Option<intent::Kind> {
 
 fn chat(text: &str) -> Option<intent::Kind> {
     Some(intent::Kind::Chat(ChatIntent { text: text.into() }))
+}
+
+/// A wall on the seed's first level (an empty `level_id`).
+fn wall(id: &str, a: (f32, f32), b: (f32, f32), kind: WallKind, open: bool) -> Wall {
+    Wall {
+        wall_id: id.into(),
+        level_id: String::new(),
+        a: Some(Vec2 { x: a.0, y: a.1 }),
+        b: Some(Vec2 { x: b.0, y: b.1 }),
+        kind: kind as i32,
+        open,
+    }
+}
+
+/// A line at x = 140 from y = 0 to 280, between Aria at (105, 105) and the
+/// rest of the cellar: a wall (minted `$WALL0`), a closed door from y = 70
+/// to 140 (`$WALL1`), and a wall (`$WALL2`).
+fn crypt() -> Vec<Wall> {
+    vec![
+        wall("", (140.0, 0.0), (140.0, 70.0), WallKind::Wall, false),
+        wall("", (140.0, 70.0), (140.0, 140.0), WallKind::Door, false),
+        wall("", (140.0, 140.0), (140.0, 280.0), WallKind::Wall, false),
+    ]
+}
+
+fn set_walls_on(scene: &str, walls: Vec<Wall>) -> Option<intent::Kind> {
+    Some(intent::Kind::SetWalls(SetWallsIntent {
+        scene_id: scene.into(),
+        walls,
+    }))
+}
+
+fn set_walls(walls: Vec<Wall>) -> Option<intent::Kind> {
+    set_walls_on("scene-mock", walls)
+}
+
+fn set_door_on(scene: &str, wall_id: &str, open: bool) -> Option<intent::Kind> {
+    Some(intent::Kind::SetDoor(SetDoorIntent {
+        scene_id: scene.into(),
+        wall_id: wall_id.into(),
+        open,
+    }))
+}
+
+fn set_door(wall_id: &str, open: bool) -> Option<intent::Kind> {
+    set_door_on("scene-mock", wall_id, open)
 }
 
 fn plugin(cs: &mut [Creature], c: &str, a: &str) {
@@ -1171,6 +1220,186 @@ fn scenarios() -> Vec<Scenario> {
                 (PL, mv("token-aria", vec![(105.0, 175.0)], "")),
             ],
         ),
+        // ---- Walls (#220, ADR 0021). Added by a GM SetWalls step; the seed
+        // has none.
+        s(
+            "W01 gm sets walls: minted, kept and removed",
+            &c0,
+            none,
+            vec![
+                (GM, set_walls(crypt())),
+                // Keep the first wall, open the door, drop the last, add a window.
+                (
+                    GM,
+                    set_walls(vec![
+                        wall("$WALL0", (140.0, 0.0), (140.0, 70.0), WallKind::Wall, false),
+                        wall(
+                            "$WALL1",
+                            (140.0, 70.0),
+                            (140.0, 140.0),
+                            WallKind::Door,
+                            true,
+                        ),
+                        wall("", (0.0, 280.0), (140.0, 280.0), WallKind::Window, false),
+                    ]),
+                ),
+            ],
+        ),
+        s(
+            "W02 player: a straight move through the closed door is refused",
+            &c0,
+            none,
+            vec![
+                (GM, set_walls(crypt())),
+                (PL, mv("token-aria", vec![(175.0, 105.0)], "")),
+                // Stopping on the door, and a chained step from the same start.
+                (PL, mv("token-aria", vec![(140.0, 105.0)], "")),
+                (
+                    PL,
+                    mv("token-aria", vec![(105.0, 105.0), (175.0, 105.0)], ""),
+                ),
+                // Naming the level does not skip its walls.
+                (PL, mv("token-aria", vec![(175.0, 105.0)], "level-ground")),
+                // A diagonal through the wall end (140, 0).
+                (PL, mv("token-aria", vec![(105.0, 35.0)], "")),
+                (PL, mv("token-aria", vec![(175.0, -35.0)], "")),
+            ],
+        ),
+        s(
+            "W03 player: a route around the corner is accepted",
+            &c0,
+            none,
+            vec![
+                (GM, set_walls(crypt())),
+                (
+                    PL,
+                    mv(
+                        "token-aria",
+                        vec![(105.0, -35.0), (175.0, -35.0), (175.0, 105.0)],
+                        "",
+                    ),
+                ),
+                // A chained keyboard step: the first leg has zero length.
+                (
+                    PL,
+                    mv("token-aria", vec![(175.0, 105.0), (245.0, 105.0)], ""),
+                ),
+            ],
+        ),
+        s(
+            "W04 an open door lets the player through; the GM passes a closed one",
+            &c0,
+            none,
+            vec![
+                (GM, set_walls(crypt())),
+                (GM, set_door("$WALL1", true)),
+                (PL, mv("token-aria", vec![(175.0, 105.0)], "")),
+                (GM, set_door("$WALL1", false)),
+                // Walls never move tokens; undo puts Aria back through it.
+                (GM, undo(3)),
+                (GM, mv("token-aria", vec![(175.0, 105.0)], "")),
+                (PL, mv("token-aria", vec![(105.0, 105.0)], "")),
+                (GM, set_door("$WALL1", false)),
+            ],
+        ),
+        s(
+            "W05 wall intents: permission and refusals in order",
+            &c0,
+            none,
+            vec![
+                (GM, set_walls(crypt())),
+                (PL, set_walls(crypt())),
+                (PL, set_door("$WALL1", true)),
+                (GM, undo(1)),
+                (GM, set_walls_on("nope", crypt())),
+                (
+                    GM,
+                    set_walls(vec![
+                        wall(
+                            "ghost",
+                            (0.0, 0.0),
+                            (0.0, 0.0),
+                            WallKind::Unspecified,
+                            true
+                        );
+                        501
+                    ]),
+                ),
+                (
+                    GM,
+                    set_walls(vec![
+                        wall("", (f32::NAN, 0.0), (0.0, 0.0), WallKind::Wall, false),
+                        wall("ghost", (0.0, 0.0), (70.0, 0.0), WallKind::Wall, false),
+                    ]),
+                ),
+                (
+                    GM,
+                    set_walls(vec![
+                        wall("$WALL0", (0.0, 0.0), (70.0, 0.0), WallKind::Wall, false),
+                        wall("$WALL0", (0.0, 0.0), (70.0, 0.0), WallKind::Wall, false),
+                    ]),
+                ),
+                (
+                    GM,
+                    set_walls(vec![
+                        wall("", (0.0, 0.0), (0.001, 0.0), WallKind::Wall, false),
+                        wall("", (0.0, 0.0), (2.0e6, 0.0), WallKind::Wall, false),
+                    ]),
+                ),
+                (
+                    GM,
+                    set_walls(vec![wall(
+                        "",
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        WallKind::Wall,
+                        false,
+                    )]),
+                ),
+                (
+                    GM,
+                    set_walls(vec![wall(
+                        "",
+                        (0.0, 0.0),
+                        (70.0, 0.0),
+                        WallKind::Unspecified,
+                        false,
+                    )]),
+                ),
+                (
+                    GM,
+                    set_walls(vec![wall(
+                        "",
+                        (0.0, 0.0),
+                        (70.0, 0.0),
+                        WallKind::Wall,
+                        true,
+                    )]),
+                ),
+                (GM, {
+                    let mut w = wall("", (0.0, 0.0), (70.0, 0.0), WallKind::Wall, false);
+                    w.level_id = "nope".into();
+                    set_walls(vec![w])
+                }),
+                (GM, set_door_on("nope", "$WALL1", true)),
+                (GM, set_door("ghost", true)),
+                (GM, set_door("$WALL0", true)),
+            ],
+        ),
+        s(
+            "W06 not_your_turn wins over a wall",
+            &c0,
+            none,
+            vec![
+                (GM, set_walls(crypt())),
+                // All roll 1: the goblin acts first, then Aria.
+                (GM, start(&["token-goblin", "token-aria"])),
+                (PL, mv("token-aria", vec![(175.0, 105.0)], "")),
+                (GM, end_turn("$ENC")),
+                (PL, mv("token-aria", vec![(175.0, 105.0)], "")),
+                (PL, mv("token-aria", vec![(105.0, 175.0)], "")),
+            ],
+        ),
         // ---- CreateTokenIntent
         s(
             "T01 create, the GM as a controller",
@@ -1862,6 +2091,18 @@ fn encounter_line(e: &tt_contracts::v1::Encounter) -> String {
     )
 }
 
+fn wall_line(w: &Wall) -> String {
+    format!(
+        "{} level'{}' a{:?} b{:?} kind{} open{}",
+        w.wall_id,
+        w.level_id,
+        w.a.map(|p| (p.x, p.y)),
+        w.b.map(|p| (p.x, p.y)),
+        w.kind,
+        u8::from(w.open),
+    )
+}
+
 fn body_line(e: &Event) -> String {
     use event::Kind as K;
     let Some(kind) = e.kind.as_ref() else {
@@ -1930,7 +2171,14 @@ fn body_line(e: &Event) -> String {
                     .collect::<Vec<_>>()
             )
         }
-        K::SceneUpserted(_) => "scene_upserted".into(),
+        K::SceneUpserted(u) => {
+            let scene = u.scene.as_ref().expect("a scene");
+            format!(
+                "scene_upserted {} walls{:?}",
+                scene.scene_id,
+                scene.walls.iter().map(wall_line).collect::<Vec<_>>()
+            )
+        }
         K::EventUndone(u) => format!("event_undone {}", u.undone_seq),
         K::Pinged(p) => format!("pinged {} {:?}", p.level_id, p.position),
     };
@@ -1945,12 +2193,14 @@ fn body_line(e: &Event) -> String {
     )
 }
 
-/// The ids each side minted, named `$ENC` and `$NEW` in the output and in
-/// the intents.
+/// The ids each side minted, named `$ENC`, `$NEW` and `$WALL<n>` in the
+/// output and in the intents.
 #[derive(Default)]
 struct Names {
     encounter: String,
     token: String,
+    /// Wall ids in the order `SetWalls` minted them: `$WALL0`, `$WALL1`, ...
+    walls: Vec<String>,
 }
 
 impl Names {
@@ -1959,6 +2209,12 @@ impl Names {
             s.clone_from(&self.encounter);
         } else if s == "$NEW" {
             s.clone_from(&self.token);
+        } else if let Some(id) = s
+            .strip_prefix("$WALL")
+            .and_then(|n| n.parse::<usize>().ok())
+            .and_then(|n| self.walls.get(n))
+        {
+            s.clone_from(id);
         }
     }
 
@@ -1979,6 +2235,8 @@ impl Names {
                 self.fill(&mut s.encounter_id);
                 self.fill(&mut s.token_id);
             }
+            K::SetWalls(s) => s.walls.iter_mut().for_each(|w| self.fill(&mut w.wall_id)),
+            K::SetDoor(d) => self.fill(&mut d.wall_id),
             _ => {}
         }
     }
@@ -1997,6 +2255,13 @@ impl Names {
                         self.token.clone_from(&t.token_id);
                     }
                 }
+                (intent::Kind::SetWalls(_), Some(event::Kind::SceneUpserted(u))) => {
+                    for w in u.scene.iter().flat_map(|s| &s.walls) {
+                        if !self.walls.contains(&w.wall_id) {
+                            self.walls.push(w.wall_id.clone());
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -2010,6 +2275,12 @@ impl Names {
         }
         if !self.token.is_empty() {
             out = out.replace(&self.token, "$NEW");
+        }
+        // Longest first, so `wall-1` never eats into `wall-10`.
+        let mut walls: Vec<(usize, &String)> = self.walls.iter().enumerate().collect();
+        walls.sort_by_key(|(_, id)| std::cmp::Reverse(id.len()));
+        for (n, id) in walls {
+            out = out.replace(id.as_str(), &format!("$WALL{n}"));
         }
         out
     }
@@ -2060,6 +2331,11 @@ fn transcript(side: &mut dyn Side, scenario: &Scenario) -> Vec<String> {
         }
         for e in &snapshot.encounters {
             out.push(format!("  {}", encounter_line(e)));
+        }
+        for scene in &snapshot.scenes {
+            for w in &scene.walls {
+                out.push(format!("  wall on {}: {}", scene.scene_id, wall_line(w)));
+            }
         }
     }
     out.iter().map(|l| names.mask(l)).collect()
@@ -2208,6 +2484,79 @@ fn the_scenarios_cover_the_items_of_the_issue() {
     assert!(
         t.contains("step6 mock-player: REJECTED not_your_turn"),
         "{t}"
+    );
+    // #220 (ADR 0021): walls block a player's moves, in the last place.
+    let expect = |name: &str, steps: &[(&str, &str)]| {
+        let t = run(name);
+        for (step, result) in steps {
+            let line = t.lines().find(|l| l.starts_with(step)).expect("step");
+            assert!(
+                line.contains(result),
+                "{name}{step}: {line}
+{t}"
+            );
+        }
+    };
+    expect(
+        "W01 ",
+        &[("step1 ", "ok, 1 events"), ("step2 ", "ok, 1 events")],
+    );
+    let t = run("W01 ");
+    assert!(t.contains("wall on scene-mock: $WALL3 "), "{t}");
+    assert!(!t.contains("wall on scene-mock: $WALL2 "), "{t}");
+    let blocked = "REJECTED blocked_by_wall";
+    expect(
+        "W02 ",
+        &[
+            ("step2 ", blocked),
+            ("step3 ", blocked),
+            ("step4 ", blocked),
+            ("step5 ", blocked),
+            ("step6 ", "ok, 1 events"),
+            ("step7 ", blocked),
+        ],
+    );
+    expect(
+        "W03 ",
+        &[("step2 ", "ok, 1 events"), ("step3 ", "ok, 1 events")],
+    );
+    expect(
+        "W04 ",
+        &[
+            ("step3 ", "ok, 1 events"),
+            ("step5 ", "ok, 2 events"),
+            ("step6 ", "ok, 1 events"),
+            ("step7 ", blocked),
+            ("step8 ", "ok, 1 events"),
+        ],
+    );
+    expect(
+        "W05 ",
+        &[
+            ("step2 ", "REJECTED not_permitted"),
+            ("step3 ", "REJECTED not_permitted"),
+            ("step4 ", "REJECTED not_undoable"),
+            ("step5 ", "REJECTED unknown_scene"),
+            ("step6 ", "REJECTED too_many_walls"),
+            ("step7 ", "REJECTED unknown_wall"),
+            ("step8 ", "REJECTED unknown_wall"),
+            ("step9 ", "REJECTED bad_coordinate"),
+            ("step10 ", "REJECTED bad_wall"),
+            ("step11 ", "REJECTED bad_wall"),
+            ("step12 ", "REJECTED bad_wall"),
+            ("step13 ", "REJECTED unknown_level"),
+            ("step14 ", "REJECTED unknown_scene"),
+            ("step15 ", "REJECTED unknown_wall"),
+            ("step16 ", "REJECTED not_a_door"),
+        ],
+    );
+    expect(
+        "W06 ",
+        &[
+            ("step3 ", "REJECTED not_your_turn"),
+            ("step5 ", blocked),
+            ("step6 ", "ok, 1 events"),
+        ],
     );
     // #210: levelled spells, refusals before anything is rolled.
     let t = run("L01 ");
