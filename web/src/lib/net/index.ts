@@ -19,7 +19,9 @@ export {
 	foldMessage,
 	resumePoint,
 	mapTargetOf,
+	doorsOf,
 	MAX_LOG_ENTRIES,
+	type DoorState,
 	type LogEntry,
 	type MapTarget,
 	type PanelState
